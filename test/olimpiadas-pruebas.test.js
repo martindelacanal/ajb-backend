@@ -368,7 +368,7 @@ test('maratón: las medallas elegidas conservan el tiempo, los empates y los pun
   }
 });
 
-test('natación suma la mejor medalla de cada departamental dentro de cada categoría de sexo y edad', () => {
+test('natación conserva cada prueba por sexo, edad y distancia, con las postas, otros puestos y disciplinas por separado', () => {
   const prueba = (id, nombre, descripcion = null, disciplina_id = 4, disciplina_nombre = 'Natación') =>
     ({ id, nombre, descripcion, disciplina_id, disciplina_nombre });
   const pruebas = [prueba(1, 'Femenino C (40 a 49 años) 25mts.'), prueba(2, 'Masculino A (hasta 29 años) 25mts.'),
@@ -385,8 +385,42 @@ test('natación suma la mejor medalla de cada departamental dentro de cada categ
   const medallas = [medalla(1, 1, 5, 2), medalla(2, 2, 5, 1), medalla(3, 3, 5, 3), medalla(4, 4, 5, 3, 'MANUAL'),
     medalla(5, 5, 5, 3), medalla(6, 4, 7, 3), medalla(7, 3, 5, 4), medalla(8, 6, 5, 2),
     medalla(9, null, 5, 1, 'MANUAL'), medalla(10, 10, 5, 3)];
-  assert.deepEqual(P.medallasComputables(medallas, grupos).map(m => m.id), [1, 2, 4, 6, 7, 8, 9, 10]);
+  assert.equal(P.descartesNatacion(medallas, grupos, []).size, 0, 'no se presume que dos medallas de la misma departamental son de la misma persona');
   assert.equal(medallas.length, 10, 'las adjudicaciones originales se conservan');
+});
+
+test('natación conserva la mejor presea de cada persona y luego la de su departamental en cada prueba', () => {
+  const grupos = new Map([[25, '4:masculin:c'], [50, '4:masculin:c']]);
+  const nadador = (id, prueba_id, nombre, inscripcion_id) => ({ id, prueba_id, nombre, inscripcion_id, departamental_id: 5, disciplina_id: 4 });
+  const medalla = (id, prueba_id, participante_id, puesto) => ({ id, prueba_id, participante_id, puesto, departamental_id: 5, origen: 'AUTO' });
+  const personas = [nadador(11, 25, 'A', 1), nadador(21, 50, 'Otro nombre', 1), nadador(12, 25, 'B', 2),
+    nadador(22, 50, 'B', 2), nadador(13, 25, 'C', 3)];
+  const a25 = medalla(1, 25, 11, 1), a50 = medalla(2, 50, 21, 2), b25 = medalla(3, 25, 12, 3),
+    b50 = medalla(4, 50, 22, 3), c25 = medalla(5, 25, 13, 3);
+  const descartes = P.descartesNatacion([a25, a50, b25, b50, c25], grupos, personas);
+  assert.deepEqual([...descartes.entries()], [[a50, 'PERSONA'], [b25, 'PERSONA'], [c25, 'DEPARTAMENTAL']]);
+  // Si A también gana oro en 50, puede aportar allí y dejar que el bronce de C compute en 25.
+  const oro50 = { ...a50, puesto: 1 };
+  for (const filas of [[a25, oro50, c25], [c25, oro50, a25]]) {
+    assert.deepEqual([...P.descartesNatacion(filas, grupos, personas)], [[a25, 'PERSONA']]);
+  }
+});
+
+test('natación identifica cargas a mano por un resultado único y respeta homónimos, empates y adjudicaciones sin resultado', () => {
+  const grupos = new Map([[25, '4:femenin:a'], [50, '4:femenin:a']]);
+  const persona = (id, prueba_id, nombre, tiempo_ms, inscripcion_id) => ({ id, prueba_id, nombre, tiempo_ms, inscripcion_id, departamental_id: 5, disciplina_id: 4 });
+  const manual = (prueba_id, puesto) => ({ id: prueba_id, prueba_id, puesto, departamental_id: 5, origen: 'MANUAL' });
+  const oro = manual(25, 1), plata = manual(50, 2);
+  const primera = persona(1, 25, 'María  Díaz', 1000, 100);
+  const otra = { ...persona(2, 50, 'Otra nadadora', 1000, 101), departamental_id: 6 };
+  const segunda = persona(3, 50, ' MARIA DIAZ ', 2000, null);
+  const descartes = personas => [...P.descartesNatacion([oro, plata], grupos, personas)];
+  assert.deepEqual(descartes([primera, otra, segunda]), [[plata, 'PERSONA']]);
+  assert.deepEqual(descartes([{ ...primera, inscripcion_id: null }, otra, segunda]), [[plata, 'PERSONA']]);
+  assert.deepEqual(descartes([primera, otra, { ...segunda, inscripcion_id: 200 }]), [], 'inscripciones distintas con igual nombre');
+  assert.deepEqual(descartes([primera, persona(4, 25, 'María Díaz', 1800, 200), otra, segunda]), [], 'homónimas y registro sin inscripción');
+  assert.deepEqual(descartes([primera, otra, segunda, persona(4, 50, 'Tercera nadadora', 2000, 300)]), [], 'empatan por el puesto y la adjudicación no distingue a quién premiaron');
+  assert.deepEqual(descartes([primera, otra]), [], 'la adjudicación de la organización se respeta aunque no coincida con los tiempos');
 });
 
 test('medallero de pesca: cada categoría suma a sus ganadores, y la misma persona puede ganar dos', () => {

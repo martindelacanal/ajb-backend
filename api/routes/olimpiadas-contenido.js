@@ -17,7 +17,7 @@ const {
 } = require("../services/olimpiadas-fotos");
 const { SECCIONES_INICIALES } = require("../data/olimpiadas-plantillas");
 const pruebasLectura = require("./olimpiadas-pruebas");
-const { FORMATOS: FORMATOS_COMPETENCIA, esMaraton, gruposNatacion25o50, medallasComputables, sumaMedallero } = require("../services/olimpiadas-pruebas");
+const { FORMATOS: FORMATOS_COMPETENCIA, esMaraton, gruposNatacion25o50, descartesNatacion, sumaMedallero } = require("../services/olimpiadas-pruebas");
 const { verificarAccesoCompeticion, exigirDisciplinaVoluntario, exigirEdicionVoluntario, esVoluntario, puedeEditarEdicion } = require('../security/olimpiadas-voluntarios');
 const { filtrarVeedoresManuales, filtrarContactosVeedores } = require('../services/olimpiadas-visibilidad-veedores');
 const {
@@ -2815,7 +2815,7 @@ async function armarMedallero(conexion, olimpiada, { gestion = false } = {}) {
   const [filasMedallas] = await conexion.query(
     `SELECT m.id, m.disciplina_id, d.nombre AS disciplina_nombre, m.puesto, m.departamental_id, dep.nombre,
             m.equipo_id, e.nombre AS equipo_nombre, m.origen, m.puntos_manual${conCategorias ? `,
-            m.prueba_id, m.criterio, pr.nombre AS prueba_nombre, pp.nombre AS participante_nombre` : ""}
+            m.prueba_id, m.participante_id, m.criterio, pr.nombre AS prueba_nombre, pp.nombre AS participante_nombre` : ""}
      FROM olimpiada_medalla m
      INNER JOIN olimpiada_disciplina d ON d.id = m.disciplina_id
      INNER JOIN departamental dep ON dep.id = m.departamental_id
@@ -2832,11 +2832,17 @@ async function armarMedallero(conexion, olimpiada, { gestion = false } = {}) {
     detalle: [prueba_nombre, criterio === "PIEZAS" ? "piezas" : criterio === "PESO" ? "peso" : null, participante_nombre].filter(Boolean).join(" · ") || null,
   }));
   const natacion25o50 = gruposNatacion25o50(categorias);
-  const computables = medallasComputables(medallas, natacion25o50);
+  const [nadadores] = medallas.some(m => natacion25o50.has(Number(m.prueba_id))) ? await conexion.query(
+    `SELECT p.id, p.prueba_id, p.disciplina_id, p.departamental_id, p.inscripcion_id, p.nombre, p.tiempo_ms
+     FROM olimpiada_prueba_participante p WHERE p.olimpiada_id = ? AND p.prueba_id IN (?) AND p.eliminado = 0`,
+    [olimpiada.id, [...natacion25o50.keys()]]
+  ) : [[]];
+  const descartes = descartesNatacion(medallas, natacion25o50, nadadores);
+  const computables = medallas.filter(medalla => !descartes.has(medalla));
   const opciones = { puntos: puestos, division };
   const agrupadas = agruparMedallasPorDisciplina(disciplinas, computables, opciones);
   if (conCargaManual) {
-    const computablesIds = new Set(computables.map(medalla => Number(medalla.id)));
+    const motivoPorId = new Map([...descartes].map(([medalla, motivo]) => [Number(medalla.id), motivo]));
     for (const disciplina of agrupadas) {
       const propias = categorias.filter(categoria => Number(categoria.disciplina_id) === disciplina.disciplina_id);
       if (!propias.length) continue;
@@ -2850,7 +2856,11 @@ async function armarMedallero(conexion, olimpiada, { gestion = false } = {}) {
         const [grupo] = agruparMedallasPorDisciplina(referencia, filas.filter(medalla => Number(medalla.prueba_id) === id), opciones);
         for (const puesto of grupo.puestos) {
           for (const ganador of puesto.ganadores) {
-            for (const aporte of ganador.departamentales) aporte.computa = computablesIds.has(Number(aporte.medalla_id));
+            for (const aporte of ganador.departamentales) {
+              const motivo = motivoPorId.get(Number(aporte.medalla_id));
+              aporte.computa = !motivo;
+              if (motivo) aporte.motivo_no_computa = motivo;
+            }
           }
         }
         return { id, nombre: categoria.nombre, manual: Number(categoria.medallero_manual) === 1,

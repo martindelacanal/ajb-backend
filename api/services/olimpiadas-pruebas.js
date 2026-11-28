@@ -267,25 +267,93 @@ function gruposNatacion25o50(categorias) {
   return grupos;
 }
 
-/** Cada departamental suma su mejor medalla en cada categoría individual de natación. */
-function medallasComputables(medallas, gruposNatacion) {
-  const mejorPorDepartamental = new Map();
-  const computables = new Set();
-  for (const medalla of medallas) {
-    const grupo = gruposNatacion.get(Number(medalla.prueba_id));
-    if (grupo === undefined || Number(medalla.puesto) > MEDALLAS.length) {
-      computables.add(medalla);
-      continue;
-    }
-    const clave = `${grupo}:${Number(medalla.departamental_id)}`;
-    const mejor = mejorPorDepartamental.get(clave);
-    if (!mejor || Number(medalla.puesto) < Number(mejor.puesto)
-      || (Number(medalla.puesto) === Number(mejor.puesto) && medalla.origen === 'MANUAL' && mejor.origen !== 'MANUAL')) {
-      mejorPorDepartamental.set(clave, medalla);
+// Cada distancia tiene su propia fila de participante, aunque sea la misma persona.
+// Las adjudicaciones a mano pueden tener sólo la departamental. Se reconoce al nadador
+// cuando hay un único resultado con ese puesto y departamental en la misma prueba.
+function identificarNadadores(participantes, grupos) {
+  const porId = new Map(), porPrueba = new Map(), porPodio = new Map(), nombres = new Map();
+  const claveNombre = p => {
+    const nombre = sinAcentos(p.nombre).replace(/\s+/g, ' ');
+    return nombre && `${grupos.get(Number(p.prueba_id))}:${p.departamental_id}:${nombre}`;
+  };
+  for (const p of participantes) {
+    porId.set(Number(p.id), p);
+    const prueba = Number(p.prueba_id);
+    if (!porPrueba.has(prueba)) porPrueba.set(prueba, []);
+    porPrueba.get(prueba).push(p);
+    const nombre = claveNombre(p);
+    if (!nombre) continue;
+    if (!nombres.has(nombre)) nombres.set(nombre, { inscripciones: new Set(), pruebas: new Set(), homonimos: false });
+    const ficha = nombres.get(nombre);
+    if (p.inscripcion_id) ficha.inscripciones.add(Number(p.inscripcion_id));
+    if (ficha.pruebas.has(prueba)) ficha.homonimos = true;
+    ficha.pruebas.add(prueba);
+  }
+  const clavePodio = m => `${m.prueba_id}:${m.puesto}:${m.departamental_id}`;
+  for (const filas of porPrueba.values()) {
+    for (const p of clasificarTiempo(filas)) {
+      if (!p.medalla) continue;
+      const clave = clavePodio(p);
+      porPodio.set(clave, porPodio.has(clave) ? null : p);
     }
   }
-  for (const medalla of mejorPorDepartamental.values()) computables.add(medalla);
-  return medallas.filter(medalla => computables.has(medalla));
+  return medalla => {
+    const p = medalla.participante_id ? porId.get(Number(medalla.participante_id))
+      : medalla.origen === 'MANUAL' ? porPodio.get(clavePodio(medalla)) : null;
+    if (!p || Number(p.prueba_id) !== Number(medalla.prueba_id) || Number(p.departamental_id) !== Number(medalla.departamental_id)) return null;
+    const claveInscripcion = id => `${p.disciplina_id}:I${id}`;
+    if (p.inscripcion_id) return claveInscripcion(p.inscripcion_id);
+    const nombre = claveNombre(p), ficha = nombres.get(nombre);
+    if (!ficha || ficha.homonimos || ficha.inscripciones.size > 1) return null;
+    return ficha.inscripciones.size ? claveInscripcion([...ficha.inscripciones][0]) : nombre;
+  };
+}
+
+function descartesNatacion(medallas, grupos, participantes) {
+  const nadador = identificarNadadores(participantes, grupos);
+  const podios = medallas.filter(m => grupos.has(Number(m.prueba_id)) && Number(m.puesto) <= MEDALLAS.length)
+    .sort((a, b) => Number(a.puesto) - Number(b.puesto) || Number(b.origen === 'MANUAL') - Number(a.origen === 'MANUAL') || Number(a.id) - Number(b.id));
+  const descartes = new Map(), opcionesPorPersona = new Map();
+  for (const m of podios) {
+    // Una adjudicación sin identidad comprobable puede aportar en su prueba.
+    const persona = nadador(m) ?? m;
+    if (!opcionesPorPersona.has(persona)) opcionesPorPersona.set(persona, []);
+    const opciones = opcionesPorPersona.get(persona);
+    if (opciones.length && Number(m.puesto) > Number(opciones[0].puesto)) descartes.set(m, 'PERSONA');
+    else opciones.push(m);
+  }
+
+  // Cada persona conserva sólo sus mejores preseas (pueden empatar a dos distancias).
+  // Cada prueba admite una por departamental. Si un puesto está ocupado, su titular
+  // sólo puede moverse a otra prueba con una medalla igual, sin perder su aporte.
+  const porPrueba = new Map();
+  const lugar = m => `${m.prueba_id}:${m.departamental_id}`;
+  function asignar(opciones, visitadas) {
+    for (const m of opciones) {
+      if (porPrueba.has(lugar(m))) continue;
+      porPrueba.set(lugar(m), { medalla: m, opciones });
+      return true;
+    }
+    for (const m of opciones) {
+      const clave = lugar(m);
+      if (visitadas.has(clave)) continue;
+      visitadas.add(clave);
+      if (asignar(porPrueba.get(clave).opciones, visitadas)) {
+        porPrueba.set(clave, { medalla: m, opciones });
+        return true;
+      }
+    }
+    return false;
+  }
+  // El orden de las personas viene de sus puestos: primero oro, después plata y bronce.
+  for (const opciones of opcionesPorPersona.values()) asignar(opciones, new Set());
+  for (const opciones of opcionesPorPersona.values()) {
+    const elegida = opciones.find(m => porPrueba.get(lugar(m))?.medalla === m);
+    for (const m of opciones) {
+      if (m !== elegida) descartes.set(m, elegida && Number(elegida.prueba_id) !== Number(m.prueba_id) ? 'PERSONA' : 'DEPARTAMENTAL');
+    }
+  }
+  return descartes;
 }
 
 /**
@@ -450,6 +518,6 @@ module.exports = {
   formatoSugerido, esPorCategorias, esMaraton, nombreGrupo, sinAcentos,
   leerTiempo, formatearTiempo, leerMarca, leerGanadores, describirGanadores,
   puestosSegun, medallaDe, clasificarTiempo, clasificarMesa, clasificar, ganadoresDePrueba, ganadoresDeCarrera,
-  leerSumaMedallero, sumaMedallero, gruposNatacion25o50, medallasComputables, medallasDeDisciplina, lugarDeMedalla, heredarAjustes,
+  leerSumaMedallero, sumaMedallero, gruposNatacion25o50, descartesNatacion, medallasDeDisciplina, lugarDeMedalla, heredarAjustes,
   participantePublico, armarDisciplina, horarioComun,
 };
