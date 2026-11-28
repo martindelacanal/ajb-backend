@@ -21,7 +21,11 @@ test('Natación: guarda, puntúa y restablece adjudicaciones por categoría sin 
   const medallas = [{ id: 1, disciplina_id: 4, disciplina_nombre: 'Natación', prueba_id: null, puesto: 3, departamental_id: 6,
     nombre: 'Dolores', origen: 'MANUAL', puntos_manual: 3 }];
   let ultimoId = 1;
+  let ajustesEscritos = 0;
   const query = async (sql, args = []) => {
+    if (sql.includes('FROM olimpiada_medalla m WHERE m.id = ? FOR UPDATE')) {
+      return [medallas.filter(m => m.id === args[0]).map(m => ({ ...m, olimpiada_id: 7, departamental_nombre: m.nombre }))];
+    }
     if (/r\.nombre AS rol/.test(sql)) return [[admin]];
     if (/FROM olimpiada WHERE/.test(sql)) return [args[0] === 7 ? [edicion] : []];
     if (/FROM olimpiada_puntos_puesto/.test(sql)) return [[]];
@@ -48,6 +52,9 @@ test('Natación: guarda, puntúa y restablece adjudicaciones por categoría sin 
         prueba_id, origen: 'MANUAL', nombre: departamento.get(departamental_id), prueba_nombre: categorias.find(c => c.id === prueba_id)?.nombre });
     } else if (/UPDATE olimpiada_prueba SET medallero_manual/.test(sql)) {
       categorias.find(p => p.id === args[0]).medallero_manual = sql.includes('= 1') ? 1 : 0;
+    } else if (sql.includes('UPDATE olimpiada_medalla SET puntos_manual = ? WHERE id = ?')) {
+      medallas.find(m => m.id === args[1]).puntos_manual = args[0];
+      ajustesEscritos++;
     } else if (!/INSERT INTO olimpiada_historial/.test(sql)) assert.fail(`Consulta no prevista: ${sql}`);
     return [{ affectedRows: 1 }];
   };
@@ -86,6 +93,50 @@ test('Natación: guarda, puntúa y restablece adjudicaciones por categoría sin 
   assert.equal(estadoPublico, 200);
   assert.deepEqual(resultadoPublico.tabla.map(m => m.puntos), [10, 3]);
   assert.equal(resultadoPublico.disciplinas[0].categorias, undefined);
+
+  const ajustar = (id, puntos_manual) => pedir(`medallas/${id}/puntos`, { method: 'PUT', body: JSON.stringify({ puntos_manual }) });
+  const aportesDePuestos = puestos => puestos.flatMap(p => p.ganadores.flatMap(g => g.departamentales));
+  const plataId = medallas.find(m => m.prueba_id === 20).id;
+  // Agregamos también una fila excluida por departamental en la prueba del oro.
+  assert.equal((await categoria(10, [ganador(1, 5), ganador(3, 5)]))[0], 200);
+  const bronceId = medallas.find(m => m.prueba_id === 10 && m.puesto === 3).id;
+  async function verificarAjuste(id, valor, total, efectivo, motivo) {
+    const [estado, cuerpo] = await ajustar(id, valor);
+    assert.equal(estado, 200, JSON.stringify(cuerpo));
+    const [estadoPublico, publico] = await pedir('publico/7/medallero');
+    assert.equal(estadoPublico, 200);
+    for (const medallero of [cuerpo.medallero, publico]) {
+      const fila = medallero.tabla.find(f => f.departamental_id === 5);
+      assert.deepEqual([fila.puntos, fila.oro, fila.plata, fila.bronce], [total, 1, 0, 0]);
+      const aportes = aportesDePuestos(medallero.disciplinas[0].puestos).filter(a => a.id === 5);
+      assert.equal(aportes.reduce((suma, a) => suma + a.puntos, 0), total);
+      const coincidencias = aportes.filter(a => a.medalla_id === id);
+      assert.equal(coincidencias.length, motivo ? 0 : 1);
+      if (!motivo) {
+        assert.equal(coincidencias[0].puntos, efectivo);
+        assert.equal(!!coincidencias[0].solo_puntos, id !== oroId);
+      }
+    }
+    const categorias = cuerpo.medallero.disciplinas[0].categorias;
+    const aporte = categorias.flatMap(c => aportesDePuestos(c.puestos)).find(a => a.medalla_id === id);
+    assert.equal(aporte.computa, !motivo);
+    assert.equal(aporte.puntos_manual, efectivo);
+    assert.equal(aporte.motivo_no_computa, motivo);
+  }
+  await verificarAjuste(plataId, '7,25', 17.25, 7.25);
+  await verificarAjuste(plataId, 0, 10, 0);
+  await verificarAjuste(plataId, 0, 10, 0);
+  assert.equal(ajustesEscritos, 2, 'reintentar no vuelve a guardar el ajuste');
+  await verificarAjuste(plataId, null, 10, null, 'PERSONA');
+  await verificarAjuste(bronceId, 1000, 1010, 1000);
+  await verificarAjuste(bronceId, '', 10, null, 'DEPARTAMENTAL');
+  await verificarAjuste(oroId, 0, 0, 0);
+  // Limpiar el oro restaura sus diez puntos sin promover otra medalla al ponerlo en cero.
+  const [limpio, restaurado] = await ajustar(oroId, ' ');
+  assert.equal(limpio, 200);
+  assert.equal(restaurado.medallero.tabla[0].puntos, 10);
+  for (const invalido of [-1, '1000,01', 'x']) assert.equal((await ajustar(plataId, invalido))[0], 400);
+  assert.equal((await ajustar(999, 4))[0], 404);
 
   assert.equal((await categoria(10, [ganador(1, 5)]))[0], 200);
   assert.equal(medallas.find(m => m.prueba_id === 10).id, oroId, 'el reintento conserva la adjudicación');

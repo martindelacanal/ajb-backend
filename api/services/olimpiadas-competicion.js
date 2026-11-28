@@ -408,6 +408,7 @@ function puntosPorPuestoDe(puntos) {
  * interdepartamental: cada departamental suma la medalla y los puntos del puesto se reparten entre
  * ellas según la regla de la edición. Sin `equipo_id` cada fila es un ganador distinto (por ejemplo
  * dos bronces) y se lleva los puntos completos. `puntos_manual` pisa el cálculo de esa fila.
+ * Una fila `solo_puntos` aporta un ajuste de la organización sin sumar otra presea olímpica.
  */
 function calcularTablaMedallero(medallas, puntos, { division = 'EXACTA' } = {}) {
   const puntosPorPuesto = puntosPorPuestoDe(puntos);
@@ -422,12 +423,13 @@ function calcularTablaMedallero(medallas, puntos, { division = 'EXACTA' } = {}) 
     const id = Number(medalla.departamental_id);
     if (!tabla.has(id)) tabla.set(id, { departamental_id: id, nombre: medalla.nombre, oro: 0, plata: 0, bronce: 0, otros: 0, puntos: 0 });
     const fila = tabla.get(id);
+    fila.puntos += puntosDeMedalla(medalla, puntosPorPuesto, integrantes, division);
+    if (medalla.solo_puntos) continue;
     const puesto = Number(medalla.puesto);
     if (puesto === 1) fila.oro += 1;
     else if (puesto === 2) fila.plata += 1;
     else if (puesto === 3) fila.bronce += 1;
     else fila.otros += 1;
-    fila.puntos += puntosDeMedalla(medalla, puntosPorPuesto, integrantes, division);
   }
   return [...tabla.values()]
     .map((fila) => ({ ...fila, puntos: redondear2(fila.puntos) }))
@@ -441,15 +443,21 @@ function calcularTablaMedallero(medallas, puntos, { division = 'EXACTA' } = {}) 
     );
 }
 
+function puntosManualesDe(medalla) {
+  const valor = medalla.puntos_manual;
+  return valor == null || valor === '' ? null : Number(valor) || 0;
+}
+
 function puntosDeMedalla(medalla, puntosPorPuesto, integrantes, division) {
-  if (medalla.puntos_manual !== null && medalla.puntos_manual !== undefined && medalla.puntos_manual !== '') return Number(medalla.puntos_manual) || 0;
+  const manual = puntosManualesDe(medalla);
+  if (manual !== null) return manual;
   const delPuesto = puntosPorPuesto.get(Number(medalla.puesto)) || 0;
   const cantidad = medalla.equipo_id ? integrantes.get(`${medalla.disciplina_id}:${medalla.puesto}:${medalla.equipo_id}`) || 1 : 1;
   return repartirPuntos(delPuesto, cantidad, division);
 }
 
 // Detalle por disciplina: todos los puestos con puntos (como mínimo los tres primeros) y sus ganadores.
-function agruparMedallasPorDisciplina(disciplinas, medallas, { puntos = null, division = 'EXACTA' } = {}) {
+function agruparMedallasPorDisciplina(disciplinas, medallas, { puntos = null, division = 'EXACTA', indicarComputo = false } = {}) {
   const puntosPorPuesto = puntosPorPuestoDe(puntos || {});
   const maxPuesto = Math.max(3, ...puntosPorPuesto.keys(), ...(medallas || []).map(m => Number(m.puesto) || 0));
   const integrantes = new Map();
@@ -474,7 +482,12 @@ function agruparMedallasPorDisciplina(disciplinas, medallas, { puntos = null, di
     const departamental = { id: Number(medalla.departamental_id), nombre: medalla.nombre };
     puesto.departamentales.push(departamental);
     const puntosFila = redondear2(puntosDeMedalla(medalla, puntosPorPuesto, integrantes, division));
-    const detalle = { ...departamental, medalla_id: medalla.id ?? null, puntos: puntosFila, puntos_manual: medalla.puntos_manual === null || medalla.puntos_manual === undefined ? null : Number(medalla.puntos_manual) };
+    const detalle = { ...departamental, medalla_id: medalla.id ?? null, puntos: puntosFila, puntos_manual: puntosManualesDe(medalla) };
+    if (medalla.solo_puntos) detalle.solo_puntos = true;
+    if (indicarComputo) {
+      detalle.computa = !medalla.motivo_no_computa;
+      if (medalla.motivo_no_computa) detalle.motivo_no_computa = medalla.motivo_no_computa;
+    }
     const equipoId = normalizarIdPositivo(medalla.equipo_id);
     let ganador = equipoId ? puesto.ganadores.find(g => g.equipo_id === equipoId) : null;
     if (!ganador) {
@@ -641,5 +654,5 @@ module.exports = {
   partidoPublico, partidosPublicos, permitePuntosNegativos, marcadorNumerico, calcularPosiciones, criterioPosiciones, listarTorneos, listarEquipos, filtroId,
   normalizarSets, leerParciales, normalizarCuartos, tipoMarcadorDisciplina, tipoTanda, contarSets, estaEnVivo, conEnVivo,
   normalizarNombre, competidorDe, resolverClasificacion, hayCiclo, nombreZona,
-  nombrePuesto, repartirPuntos, calcularTablaMedallero, agruparMedallasPorDisciplina, detectarTriangular, puestosSegunResultados,
+  nombrePuesto, repartirPuntos, puntosManualesDe, calcularTablaMedallero, agruparMedallasPorDisciplina, detectarTriangular, puestosSegunResultados,
 };

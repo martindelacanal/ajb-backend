@@ -24,7 +24,7 @@ const {
   permitePuntosNegativos, marcadorNumerico,
   CAMPOS_PARTIDO_EXTRA, TIPOS_ORIGEN, TIPOS_MARCADOR, REGLAS_DIVISION, MAX_PUESTOS, calcularPosiciones, listarTorneos, listarEquipos, filtroId,
   normalizarSets, contarSets, leerParciales, normalizarCuartos, tipoMarcadorDisciplina, tipoTanda, conEnVivo, normalizarNombre, resolverClasificacion, hayCiclo,
-  nombrePuesto, calcularTablaMedallero, agruparMedallasPorDisciplina, detectarTriangular, puestosSegunResultados,
+  nombrePuesto, puntosManualesDe, calcularTablaMedallero, agruparMedallasPorDisciplina, detectarTriangular, puestosSegunResultados,
 } = require('../services/olimpiadas-competicion');
 const {
   verifyToken,
@@ -2838,31 +2838,29 @@ async function armarMedallero(conexion, olimpiada, { gestion = false } = {}) {
     [olimpiada.id, [...natacion25o50.keys()]]
   ) : [[]];
   const descartes = descartesNatacion(medallas, natacion25o50, nadadores);
-  const computables = medallas.filter(medalla => !descartes.has(medalla));
+  // Los ajustes actúan sobre el aporte después de seleccionar las preseas de la edición.
+  const aportes = medallas.map(medalla => {
+    const motivo = descartes.get(medalla);
+    if (!motivo) return medalla;
+    return puntosManualesDe(medalla) === null
+      ? { ...medalla, motivo_no_computa: motivo }
+      : { ...medalla, solo_puntos: true };
+  });
+  const computables = aportes.filter(aporte => !aporte.motivo_no_computa);
   const opciones = { puntos: puestos, division };
   const agrupadas = agruparMedallasPorDisciplina(disciplinas, computables, opciones);
   if (conCargaManual) {
-    const motivoPorId = new Map([...descartes].map(([medalla, motivo]) => [Number(medalla.id), motivo]));
     for (const disciplina of agrupadas) {
       const propias = categorias.filter(categoria => Number(categoria.disciplina_id) === disciplina.disciplina_id);
       if (!propias.length) continue;
       const referencia = [{ id: disciplina.disciplina_id, nombre: disciplina.disciplina_nombre }];
-      const filas = medallas.filter(medalla => Number(medalla.disciplina_id) === disciplina.disciplina_id);
+      const filas = aportes.filter(aporte => Number(aporte.disciplina_id) === disciplina.disciplina_id);
       const [general] = agruparMedallasPorDisciplina(referencia, filas.filter(medalla => medalla.prueba_id == null), opciones);
       disciplina.automatico = general.automatico;
       disciplina.puestos_generales = general.puestos;
       disciplina.categorias = propias.map(categoria => {
         const id = Number(categoria.id);
-        const [grupo] = agruparMedallasPorDisciplina(referencia, filas.filter(medalla => Number(medalla.prueba_id) === id), opciones);
-        for (const puesto of grupo.puestos) {
-          for (const ganador of puesto.ganadores) {
-            for (const aporte of ganador.departamentales) {
-              const motivo = motivoPorId.get(Number(aporte.medalla_id));
-              aporte.computa = !motivo;
-              if (motivo) aporte.motivo_no_computa = motivo;
-            }
-          }
-        }
+        const [grupo] = agruparMedallasPorDisciplina(referencia, filas.filter(medalla => Number(medalla.prueba_id) === id), { ...opciones, indicarComputo: true });
         return { id, nombre: categoria.nombre, manual: Number(categoria.medallero_manual) === 1,
           suma_medallero: sumaMedallero(categoria), mejor_por_departamental: natacion25o50.has(id), puestos: grupo.puestos };
       });
@@ -3121,29 +3119,32 @@ router.put("/olimpiadas/medallas/:medallaId(\\d+)/puntos", verifyToken, async (r
   if (!cabecera) return;
   try {
     const medallaId = idDeRuta(req.params.medallaId);
-    const [[medalla]] = await db.query(
-      `SELECT m.*, dep.nombre AS departamental_nombre, d.nombre AS disciplina_nombre FROM olimpiada_medalla m
-       INNER JOIN departamental dep ON dep.id = m.departamental_id INNER JOIN olimpiada_disciplina d ON d.id = m.disciplina_id WHERE m.id = ?`,
-      [medallaId]
-    );
-    if (!medalla) return res.status(404).json("La medalla ya no existe. Recargá el medallero.");
-    const olimpiada = await cargarOlimpiada(db, medalla.olimpiada_id, cabecera);
-    const valor = req.body?.puntos_manual;
+    const valor = String(req.body?.puntos_manual ?? "").trim();
     let puntos = null;
-    if (valor !== null && valor !== undefined && valor !== "") {
-      puntos = Number(String(valor).replace(",", "."));
+    if (valor !== "") {
+      puntos = Number(valor.replace(",", "."));
       if (!Number.isFinite(puntos) || puntos < 0 || puntos > 1000) return res.status(400).json("Los puntos deben estar entre 0 y 1000");
       puntos = Math.round(puntos * 100) / 100;
     }
-    await enTransaccion(async (connection) => {
+    const olimpiada = await enTransaccion(async (connection) => {
+      const [[medalla]] = await connection.query(
+        `SELECT m.*, (SELECT nombre FROM departamental WHERE id = m.departamental_id) AS departamental_nombre,
+         (SELECT nombre FROM olimpiada_disciplina WHERE id = m.disciplina_id) AS disciplina_nombre
+         FROM olimpiada_medalla m WHERE m.id = ? FOR UPDATE`, [medallaId]
+      );
+      if (!medalla) throw crearErrorHttp("La medalla ya no existe. Recargá el medallero.", 404);
+      const edicion = await cargarOlimpiada(connection, medalla.olimpiada_id, cabecera);
+      const anterior = medalla.puntos_manual === null ? null : Number(medalla.puntos_manual);
+      if (anterior === puntos) return edicion;
       await connection.query("UPDATE olimpiada_medalla SET puntos_manual = ? WHERE id = ?", [puntos, medallaId]);
       await historial(connection, cabecera, {
         entidad: "MEDALLA", entidad_id: medalla.disciplina_id, olimpiada_id: medalla.olimpiada_id, tipo_operacion: "UPDATE",
         campo_modificado: "puntos_manual",
-        valor_anterior: medalla.puntos_manual === null ? "Cálculo automático" : Number(medalla.puntos_manual),
+        valor_anterior: anterior ?? "Cálculo automático",
         valor_nuevo: puntos === null ? "Cálculo automático" : puntos,
         observacion: `${medalla.disciplina_nombre} · ${nombrePuesto(Number(medalla.puesto))} · ${medalla.departamental_nombre}`,
       });
+      return edicion;
     });
     res.status(200).json({ success: true, message: puntos === null ? "Los puntos vuelven a calcularse solos" : "Puntos ajustados a mano", medallero: await armarMedallero(db, olimpiada, { gestion: true }) });
   } catch (error) {
