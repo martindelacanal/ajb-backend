@@ -247,27 +247,41 @@ function sumaMedallero(prueba) {
   return prueba?.suma_medallero === 'NADA' ? 'NADA' : 'TODO';
 }
 
-function esNatacion25o50(categoria) {
-  const disciplina = sinAcentos(categoria.disciplina_nombre);
-  const nombre = sinAcentos(`${categoria.nombre || ''} ${categoria.descripcion || ''}`);
-  return /\bnatacion\b/.test(disciplina) && !/\b(?:postas?|relevos?)\b/.test(nombre)
-    && /\b(?:25|50)\s*m(?:ts?|tos?|etros?)?\b/.test(nombre);
+// Las dos distancias individuales comparten una categoría de sexo y edad.
+// Los registros anteriores sólo tienen nombre y descripción, sin un identificador de categoría común.
+function gruposNatacion25o50(categorias) {
+  const grupos = new Map();
+  const distancia = /\b(?:25|50)\s*m(?:ts?|tos?|etros?)?\b/g;
+  for (const categoria of categorias) {
+    if (!/\bnatacion\b/.test(sinAcentos(categoria.disciplina_nombre))) continue;
+    const nombre = sinAcentos(`${categoria.nombre || ''} ${categoria.descripcion || ''}`);
+    const sinDistancia = nombre.replace(distancia, ' ');
+    if (sinDistancia === nombre || /\b(?:postas?|relevos?)\b/.test(nombre)) continue;
+    const rotulo = sinDistancia.replace(/[^a-z0-9]+/g, ' ').trim();
+    const categoriaOficial = /\b(femenin|masculin)[oa]\s+(?:categoria\s+)?([a-d])\b/.exec(rotulo);
+    // Si sólo se nombraron las distancias se conserva el grupo común de esa disciplina.
+    // Con otros rótulos se agrupan las etiquetas equivalentes sin mezclar categorías distintas.
+    const grupo = categoriaOficial ? `${categoriaOficial[1]}:${categoriaOficial[2]}` : rotulo;
+    grupos.set(Number(categoria.id), `${categoria.disciplina_id}:${grupo}`);
+  }
+  return grupos;
 }
 
-/** Las adjudicaciones se conservan; para sumar sólo se toma la mejor medalla de cada departamental. */
-function medallasComputables(medallas, categoriasNatacion) {
+/** Cada departamental suma su mejor medalla en cada categoría individual de natación. */
+function medallasComputables(medallas, gruposNatacion) {
   const mejorPorDepartamental = new Map();
   const computables = new Set();
   for (const medalla of medallas) {
-    if (!categoriasNatacion.has(Number(medalla.prueba_id)) || Number(medalla.puesto) > MEDALLAS.length) {
+    const grupo = gruposNatacion.get(Number(medalla.prueba_id));
+    if (grupo === undefined || Number(medalla.puesto) > MEDALLAS.length) {
       computables.add(medalla);
       continue;
     }
-    const id = Number(medalla.departamental_id);
-    const mejor = mejorPorDepartamental.get(id);
+    const clave = `${grupo}:${Number(medalla.departamental_id)}`;
+    const mejor = mejorPorDepartamental.get(clave);
     if (!mejor || Number(medalla.puesto) < Number(mejor.puesto)
       || (Number(medalla.puesto) === Number(mejor.puesto) && medalla.origen === 'MANUAL' && mejor.origen !== 'MANUAL')) {
-      mejorPorDepartamental.set(id, medalla);
+      mejorPorDepartamental.set(clave, medalla);
     }
   }
   for (const medalla of mejorPorDepartamental.values()) computables.add(medalla);
@@ -436,6 +450,6 @@ module.exports = {
   formatoSugerido, esPorCategorias, esMaraton, nombreGrupo, sinAcentos,
   leerTiempo, formatearTiempo, leerMarca, leerGanadores, describirGanadores,
   puestosSegun, medallaDe, clasificarTiempo, clasificarMesa, clasificar, ganadoresDePrueba, ganadoresDeCarrera,
-  leerSumaMedallero, sumaMedallero, esNatacion25o50, medallasComputables, medallasDeDisciplina, lugarDeMedalla, heredarAjustes,
+  leerSumaMedallero, sumaMedallero, gruposNatacion25o50, medallasComputables, medallasDeDisciplina, lugarDeMedalla, heredarAjustes,
   participantePublico, armarDisciplina, horarioComun,
 };

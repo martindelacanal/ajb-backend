@@ -17,7 +17,7 @@ const {
 } = require("../services/olimpiadas-fotos");
 const { SECCIONES_INICIALES } = require("../data/olimpiadas-plantillas");
 const pruebasLectura = require("./olimpiadas-pruebas");
-const { FORMATOS: FORMATOS_COMPETENCIA, esMaraton, esNatacion25o50, medallasComputables, sumaMedallero } = require("../services/olimpiadas-pruebas");
+const { FORMATOS: FORMATOS_COMPETENCIA, esMaraton, gruposNatacion25o50, medallasComputables, sumaMedallero } = require("../services/olimpiadas-pruebas");
 const { verificarAccesoCompeticion, exigirDisciplinaVoluntario, exigirEdicionVoluntario, esVoluntario, puedeEditarEdicion } = require('../security/olimpiadas-voluntarios');
 const { filtrarVeedoresManuales, filtrarContactosVeedores } = require('../services/olimpiadas-visibilidad-veedores');
 const {
@@ -2831,7 +2831,7 @@ async function armarMedallero(conexion, olimpiada, { gestion = false } = {}) {
     // «Femenino · Ana Pérez», «Costa · peso · Raúl Díaz» o, en póker, sólo la persona
     detalle: [prueba_nombre, criterio === "PIEZAS" ? "piezas" : criterio === "PESO" ? "peso" : null, participante_nombre].filter(Boolean).join(" · ") || null,
   }));
-  const natacion25o50 = new Set(categorias.filter(esNatacion25o50).map(categoria => Number(categoria.id)));
+  const natacion25o50 = gruposNatacion25o50(categorias);
   const computables = medallasComputables(medallas, natacion25o50);
   const opciones = { puntos: puestos, division };
   const agrupadas = agruparMedallasPorDisciplina(disciplinas, computables, opciones);

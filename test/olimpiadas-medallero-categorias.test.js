@@ -93,4 +93,29 @@ test('Natación: guarda, puntúa y restablece adjudicaciones por categoría sin 
   assert.equal((await categoria(99, [ganador(1, 5)]))[0], 404);
   assert.equal((await pedir('7/medallero/4/pruebas/20/automatico', { method: 'POST' }))[0], 200);
   assert.deepEqual(medallas.map(m => m.prueba_id), [null]);
+
+  // Un oro, una plata y dos bronces en tres categorías, con el bronce repetido a distinta distancia.
+  edicion.puntos_plata = 5;
+  const podios = [
+    ['Masculino A (hasta 29 años) 25mts.', 1],
+    ['Femenino C (40 a 49 años) 25mts.', 2],
+    ['Masculino C (40 a 49 años) 25mts.', 3],
+    ['Masculino C (40 a 49 años) 50mts.', 3],
+  ];
+  for (const [indice, [nombre, puesto]] of podios.entries()) {
+    const id = 100 + indice;
+    categorias.push({ id, nombre, disciplina_id: 4, disciplina_nombre: 'Natación', suma_medallero: 'TODO', medallero_manual: 0 });
+    assert.equal((await categoria(id, [ganador(puesto, 5)]))[0], 200);
+  }
+  for (const ruta of ['7/medallero', 'publico/7/medallero']) {
+    const [estado, resultado] = await pedir(ruta);
+    assert.equal(estado, 200);
+    const { oro, plata, bronce, puntos } = resultado.tabla.find(fila => fila.departamental_id === 5);
+    assert.deepEqual([oro, plata, bronce, puntos], [1, 1, 1, 19]);
+    if (ruta === '7/medallero') {
+      const categoriasNuevas = resultado.disciplinas[0].categorias.filter(c => c.id >= 100);
+      const aportes = categoriasNuevas.flatMap(c => c.puestos.flatMap(p => p.ganadores.flatMap(g => g.departamentales)));
+      assert.deepEqual(aportes.map(aporte => aporte.computa), [true, true, true, false]);
+    }
+  }
 });

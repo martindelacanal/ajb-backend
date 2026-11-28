@@ -368,17 +368,25 @@ test('maratón: las medallas elegidas conservan el tiempo, los empates y los pun
   }
 });
 
-test('natación de 25 y 50 metros aporta la mejor medalla por departamental, con las postas y el legado por separado', () => {
-  const prueba = (id, nombre, descripcion = null, disciplina_nombre = 'Natación') => ({ id, nombre, descripcion, disciplina_nombre });
-  const pruebas = [prueba(1, 'Femenino C (40 a 49 años) 25mts.'), prueba(2, 'Masculino D', '50 metros libres'),
-    prueba(3, 'Postas 50 mts'), prueba(4, 'Relevo 4 × 25 m'), prueba(5, '100 m'), prueba(6, '25 m', null, 'Maratón')];
-  const individuales = new Set(pruebas.filter(P.esNatacion25o50).map(p => p.id));
-  assert.deepEqual([...individuales], [1, 2]);
+test('natación suma la mejor medalla de cada departamental dentro de cada categoría de sexo y edad', () => {
+  const prueba = (id, nombre, descripcion = null, disciplina_id = 4, disciplina_nombre = 'Natación') =>
+    ({ id, nombre, descripcion, disciplina_id, disciplina_nombre });
+  const pruebas = [prueba(1, 'Femenino C (40 a 49 años) 25mts.'), prueba(2, 'Masculino A (hasta 29 años) 25mts.'),
+    prueba(3, 'Masculino C (40 a 49 años) 25mts.'), prueba(4, 'Masculino C (40 a 49 años) 50mts.'),
+    prueba(5, 'Femenina categoría C', '50 metros libres'), prueba(6, 'Postas 50 mts'), prueba(7, 'Relevo 4 × 25 m'),
+    prueba(8, '100 m'), prueba(9, '25 m', null, 8, 'Maratón'), prueba(10, 'Masculino C 25 m', null, 9),
+    prueba(11, '25mts.'), prueba(12, '50 metros'), prueba(13, 'Veteranos 25m'), prueba(14, 'Infantiles 25m')];
+  const grupos = P.gruposNatacion25o50(pruebas);
+  assert.deepEqual([...grupos.keys()], [1, 2, 3, 4, 5, 10, 11, 12, 13, 14]);
+  assert.equal(grupos.get(1), grupos.get(5));
+  assert.equal(grupos.get(11), grupos.get(12), 'la carga antigua sin sexo ni edad conserva su grupo');
+  assert.notEqual(grupos.get(13), grupos.get(14));
   const medalla = (id, prueba_id, departamental_id, puesto, origen = 'AUTO') => ({ id, prueba_id, departamental_id, puesto, origen });
-  const medallas = [medalla(1, 1, 5, 2, 'MANUAL'), medalla(2, 2, 5, 1), medalla(3, 1, 5, 1, 'MANUAL'),
-    medalla(4, 2, 7, 3), medalla(5, 3, 5, 1), medalla(6, null, 5, 1, 'MANUAL'), medalla(7, 6, 5, 2), medalla(8, 2, 5, 4)];
-  assert.deepEqual(P.medallasComputables(medallas, individuales).map(m => m.id), [3, 4, 5, 6, 7, 8]);
-  assert.equal(medallas.length, 8, 'las adjudicaciones originales se conservan');
+  const medallas = [medalla(1, 1, 5, 2), medalla(2, 2, 5, 1), medalla(3, 3, 5, 3), medalla(4, 4, 5, 3, 'MANUAL'),
+    medalla(5, 5, 5, 3), medalla(6, 4, 7, 3), medalla(7, 3, 5, 4), medalla(8, 6, 5, 2),
+    medalla(9, null, 5, 1, 'MANUAL'), medalla(10, 10, 5, 3)];
+  assert.deepEqual(P.medallasComputables(medallas, grupos).map(m => m.id), [1, 2, 4, 6, 7, 8, 9, 10]);
+  assert.equal(medallas.length, 10, 'las adjudicaciones originales se conservan');
 });
 
 test('medallero de pesca: cada categoría suma a sus ganadores, y la misma persona puede ganar dos', () => {
