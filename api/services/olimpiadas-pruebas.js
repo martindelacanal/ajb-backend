@@ -56,6 +56,10 @@ function esPorCategorias(formato) {
   return FORMATOS_POR_CATEGORIAS.includes(formato);
 }
 
+function esMaraton({ formato, nombre }) {
+  return formato === 'TIEMPO' && /\bmaraton\b/.test(sinAcentos(nombre));
+}
+
 // Cómo se llama cada grupo según el formato: las pantallas hablan de «categoría» o de «mesa».
 function nombreGrupo(formato) {
   return formato === 'MESAS' ? 'mesa' : 'categoría';
@@ -127,7 +131,7 @@ function leerMarca(valor) {
 }
 
 /**
- * Lee los ganadores de una categoría de pesca: hasta tres lugares (oro, plata, bronce), cada uno
+ * Lee los ganadores de una categoría: hasta tres lugares (oro, plata, bronce), cada uno
  * `{ participante_id, marca }` o null si queda sin definir. Devuelve [{ puesto, participante_id, marca }].
  */
 function leerGanadores(valor, normalizarId) {
@@ -177,18 +181,24 @@ function medallaDe(puesto) {
 const numero = valor => (valor === null || valor === undefined ? null : Number(valor));
 const porOrden = (a, b) => Number(a.orden) - Number(b.orden) || Number(a.id) - Number(b.id);
 
-function clasificarTiempo(participantes) {
-  const puestos = puestosSegun(participantes, p => p.tiempo_ms !== null && p.tiempo_ms !== undefined, (a, b) => Number(a.tiempo_ms) - Number(b.tiempo_ms));
+function clasificarTiempo(participantes, ganadores = []) {
+  const seleccion = new Map(ganadores.map(g => [g.participante_id, g.puesto]));
+  const puestos = puestosSegun(participantes,
+    p => p.tiempo_ms != null && !seleccion.has(Number(p.id)), (a, b) => Number(a.tiempo_ms) - Number(b.tiempo_ms));
+  // Con una selección manual, los tres puestos de medalla quedan reservados, aun si alguno está vacío.
+  const desplazamiento = seleccion.size ? MEDALLAS.length : 0;
   return participantes
     .map(p => {
-      const puesto = puestos.get(Number(p.id)) || null;
+      const id = Number(p.id);
+      const porTiempo = puestos.get(id);
+      const puesto = seleccion.get(id) ?? (porTiempo ? porTiempo + desplazamiento : null);
       return { ...p, tiempo_ms: numero(p.tiempo_ms), tiempo: formatearTiempo(p.tiempo_ms), puesto, medalla: medallaDe(puesto) };
     })
     .sort((a, b) => (a.puesto === null) - (b.puesto === null) || (a.puesto || 0) - (b.puesto || 0) || porOrden(a, b));
 }
 
 /**
- * Pesca: los ganadores de una categoría, tal como los eligió la organización. `ganadores` son las
+ * Los ganadores de una categoría, tal como los eligió la organización. `ganadores` son las
  * filas de olimpiada_prueba_ganador de la categoría y `porId` los participantes de la disciplina.
  */
 function ganadoresDePrueba(pruebaId, ganadores, porId) {
@@ -202,6 +212,11 @@ function ganadoresDePrueba(pruebaId, ganadores, porId) {
         departamental_id: numero(p.departamental_id), departamental_nombre: p.departamental_nombre || null, marca: g.marca || null,
       };
     });
+}
+
+function ganadoresDeCarrera(pruebaId, ganadores, participantes) {
+  const propios = participantes.filter(p => Number(p.prueba_id) === Number(pruebaId));
+  return ganadoresDePrueba(pruebaId, ganadores, new Map(propios.map(p => [Number(p.id), p])));
 }
 
 // Póker: el orden es el de la mesa y los puestos son los que eligió la organización.
@@ -267,11 +282,12 @@ function medallasComputables(medallas, categoriasNatacion) {
  * (el medallero es por departamental).
  *
  * `maxPuesto`: hasta qué puesto reparte puntos la edición (como mínimo los tres primeros).
- * `ganadores`: pesca, las filas de olimpiada_prueba_ganador de la disciplina.
+ * `ganadores`: pesca y maratón, las filas de olimpiada_prueba_ganador de la disciplina.
  * Devuelve [{ puesto, departamental_id, nombre, prueba_id, participante_id, criterio, clave_origen, detalle }].
  */
-function medallasDeDisciplina(formato, pruebas, participantes, { maxPuesto = 3, ganadores = [], soloPuntuables = true } = {}) {
+function medallasDeDisciplina(formato, pruebas, participantes, { maxPuesto = 3, ganadores = [], soloPuntuables = true, nombreDisciplina } = {}) {
   const tope = Math.max(3, Number(maxPuesto) || 3);
+  const maraton = esMaraton({ formato, nombre: nombreDisciplina });
   const medallas = [];
   const agregar = (p, puesto, prueba, clave) => {
     if (!puesto || puesto > tope || !p.departamental_id) return;
@@ -290,7 +306,8 @@ function medallasDeDisciplina(formato, pruebas, participantes, { maxPuesto = 3, 
       if (soloPuntuables && sumaMedallero(prueba) === 'NADA') continue;
       if (formato === 'TIEMPO') {
         const propios = participantes.filter(p => Number(p.prueba_id) === Number(prueba.id));
-        for (const p of clasificarTiempo(propios)) agregar(p, p.puesto, prueba);
+        const elegidos = maraton ? ganadoresDeCarrera(prueba.id, ganadores, propios) : [];
+        for (const p of clasificarTiempo(propios, elegidos)) agregar(p, p.puesto, prueba);
       } else if (formato === 'PESCA') {
         // La misma persona puede ganar varias categorías: la clave lleva también la categoría
         for (const g of ganadoresDePrueba(prueba.id, ganadores, porId)) {
@@ -346,10 +363,12 @@ function participantePublico(participante, formato, { gestion = false } = {}) {
 /**
  * Arma una disciplina con sus categorías (o mesas) ya ordenadas y con medallas.
  * `gestion` agrega lo que sólo sirve para cargar (jugadores sin mesa, inscripción de origen).
- * `ganadores`: pesca, las filas de olimpiada_prueba_ganador (de una o varias disciplinas).
+ * `ganadores`: pesca y maratón, las filas de olimpiada_prueba_ganador (de una o varias disciplinas).
  */
-function armarDisciplina(disciplina, pruebas, participantes, { gestion = false, ganadores = [] } = {}) {
+function armarDisciplina(disciplina, pruebas, participantes, { gestion = false, ganadores = [], permiteElegirMedallas = false } = {}) {
   const formato = disciplina.formato;
+  const maraton = esMaraton(disciplina);
+  const editarMedallas = gestion && maraton && permiteElegirMedallas;
   const deLaDisciplina = participantes.filter(p => Number(p.disciplina_id) === Number(disciplina.id));
   const clasificados = formato === 'MESAS' ? clasificarMesa(deLaDisciplina) : null;
   const porId = new Map(deLaDisciplina.map(p => [Number(p.id), p]));
@@ -359,20 +378,23 @@ function armarDisciplina(disciplina, pruebas, participantes, { gestion = false, 
     .map(prueba => {
       // En pesca las personas son de la disciplina: la categoría sólo lleva a sus ganadores
       const propios = formato === 'PESCA' ? [] : deLaDisciplina.filter(p => Number(p.prueba_id) === Number(prueba.id));
-      const lista = clasificar(formato, propios).map(p => participantePublico(p, formato, { gestion }));
-      const premiados = formato === 'PESCA' ? ganadoresDePrueba(prueba.id, ganadores, porId) : null;
+      const elegidos = maraton ? ganadoresDeCarrera(prueba.id, ganadores, propios) : [];
+      const resultados = formato === 'TIEMPO' ? clasificarTiempo(propios, elegidos) : clasificar(formato, propios);
+      const lista = resultados.map(p => participantePublico(p, formato, { gestion }));
+      const premiados = formato === 'PESCA' ? ganadoresDePrueba(prueba.id, ganadores, porId) : elegidos;
       return {
         id: Number(prueba.id), nombre: prueba.nombre, descripcion: prueba.descripcion || null, fecha: prueba.fecha || null,
         hora_inicio: prueba.hora_inicio || null, estado: prueba.estado, orden: Number(prueba.orden) || 0,
         // Qué le suma al medallero (sólo le sirve a quien carga)
         ...(gestion && formato !== 'MESAS' ? { suma_medallero: sumaMedallero(prueba) } : {}),
         participantes: lista,
-        ...(premiados ? { ganadores: premiados } : {}),
-        con_resultado: premiados ? premiados.length : lista.filter(p => formato === 'TIEMPO' && p.tiempo_ms !== null).length,
+        ...(formato === 'PESCA' || editarMedallas ? { ganadores: premiados } : {}),
+        con_resultado: formato === 'PESCA' ? premiados.length : lista.filter(p => formato === 'TIEMPO' && p.puesto !== null).length,
       };
     });
   const salida = {
     ...disciplina,
+    ...(editarMedallas ? { permite_elegir_medallas: true } : {}),
     grupo: nombreGrupo(formato),
     pruebas: grupos,
     participantes: deLaDisciplina.length,
@@ -411,9 +433,9 @@ function horarioComun(pruebas) {
 module.exports = {
   FORMATOS, FORMATOS_POR_CATEGORIAS, ESTADOS_PRUEBA, MEDALLAS, OPCIONES_MEDALLERO,
   MAX_TIEMPO_MS, MAX_MARCA, MAX_JUGADORES_MESA, MAX_PRUEBAS_DISCIPLINA, MAX_PARTICIPANTES_CARGA, MAX_PARTICIPANTES_DISCIPLINA,
-  formatoSugerido, esPorCategorias, nombreGrupo, sinAcentos,
+  formatoSugerido, esPorCategorias, esMaraton, nombreGrupo, sinAcentos,
   leerTiempo, formatearTiempo, leerMarca, leerGanadores, describirGanadores,
-  puestosSegun, medallaDe, clasificarTiempo, clasificarMesa, clasificar, ganadoresDePrueba,
+  puestosSegun, medallaDe, clasificarTiempo, clasificarMesa, clasificar, ganadoresDePrueba, ganadoresDeCarrera,
   leerSumaMedallero, sumaMedallero, esNatacion25o50, medallasComputables, medallasDeDisciplina, lugarDeMedalla, heredarAjustes,
   participantePublico, armarDisciplina, horarioComun,
 };

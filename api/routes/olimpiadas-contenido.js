@@ -17,7 +17,7 @@ const {
 } = require("../services/olimpiadas-fotos");
 const { SECCIONES_INICIALES } = require("../data/olimpiadas-plantillas");
 const pruebasLectura = require("./olimpiadas-pruebas");
-const { FORMATOS: FORMATOS_COMPETENCIA, esNatacion25o50, medallasComputables, sumaMedallero } = require("../services/olimpiadas-pruebas");
+const { FORMATOS: FORMATOS_COMPETENCIA, esMaraton, esNatacion25o50, medallasComputables, sumaMedallero } = require("../services/olimpiadas-pruebas");
 const { verificarAccesoCompeticion, exigirDisciplinaVoluntario, exigirEdicionVoluntario, esVoluntario, puedeEditarEdicion } = require('../security/olimpiadas-voluntarios');
 const { filtrarVeedoresManuales, filtrarContactosVeedores } = require('../services/olimpiadas-visibilidad-veedores');
 const {
@@ -1710,7 +1710,7 @@ async function listarDisciplinasFixture(conexion, olimpiadaId, { gestion = false
   );
   // Cómo se compite en cada una (partidos, categorías por tiempo, pesca o mesas) y cuántas categorías tiene
   const porCategorias = await pruebasLectura.resumenDisciplinas(conexion, olimpiadaId);
-  const { podios, podiosCategorias, triangulares } = await leerPodiosFixture(conexion, olimpiadaId, rows, porCategorias, await partidosCompletos);
+  const { podios, podiosCategorias, podiosGenerales, triangulares } = await leerPodiosFixture(conexion, olimpiadaId, rows, porCategorias, await partidosCompletos);
   const disciplinas = gestion ? rows : await filtrarVeedoresManuales(conexion, rows);
   return Promise.all(
     disciplinas.map(async (fila) => ({
@@ -1733,7 +1733,10 @@ async function listarDisciplinasFixture(conexion, olimpiadaId, { gestion = false
       veedores: veedores.filter((v) => Number(v.disciplina_id) === Number(fila.id) && v.nombre).map((v) => v.nombre),
       reglamento: fila.reglamento,
       podio: podios.get(Number(fila.id)) || [],
-      ...(!gestion && podiosCategorias.has(Number(fila.id)) ? { podios_categorias: podiosCategorias.get(Number(fila.id)) } : {}),
+      ...(!gestion && podiosCategorias.has(Number(fila.id)) ? {
+        podios_categorias: podiosCategorias.get(Number(fila.id)),
+        ...(podiosGenerales.has(Number(fila.id)) ? { podio_general: podiosGenerales.get(Number(fila.id)) } : {}),
+      } : {}),
       ...(gestion ? { triangular_detectado: triangulares.get(Number(fila.id)) || null } : {}),
       reglamento_url: await firmarSeguro(fila.reglamento_archivo),
       reglamento_archivo_nombre: fila.reglamento_archivo ? fila.reglamento_archivo_nombre || "Reglamento.pdf" : null,
@@ -2730,7 +2733,7 @@ async function leerPodiosFixture(conexion, olimpiadaId, disciplinas, porCategori
   // Una carga manual fija la disciplina entera, aunque sólo se haya adjudicado un puesto.
   const conCategorias = await pruebasLectura.esquemaDisponible(conexion) && await pruebasLectura.esquemaMedallero(conexion);
   const [guardadas] = await conexion.query(
-    `SELECT m.disciplina_id, m.puesto, m.departamental_id, dep.nombre, m.equipo_id, e.nombre AS equipo_nombre, m.origen
+    `SELECT m.disciplina_id, m.puesto, m.departamental_id, dep.nombre, m.equipo_id, e.nombre AS equipo_nombre, m.origen${conCategorias ? ", m.prueba_id" : ""}
      FROM olimpiada_medalla m INNER JOIN departamental dep ON dep.id = m.departamental_id
      LEFT JOIN olimpiada_equipo e ON e.id = m.equipo_id
      WHERE m.olimpiada_id = ?${conCategorias ? " AND (m.origen <> 'MANUAL' OR m.prueba_id IS NULL)" : ""}
@@ -2743,13 +2746,14 @@ async function leerPodiosFixture(conexion, olimpiadaId, disciplinas, porCategori
     const id = Number(d.id);
     const formato = porCategorias.get(id)?.formato || "PARTIDOS";
     if (formato !== "PARTIDOS") {
-      if (!manuales.has(id)) categorias.push({ id, formato, nombre: d.nombre });
+      const soloElegidas = manuales.has(id);
+      if (!soloElegidas || esMaraton({ formato, nombre: d.nombre })) categorias.push({ id, formato, nombre: d.nombre, soloElegidas });
     } else if (d.partidos == null || Number(d.partidos) === 3 || (Number(d.partidos) > 0 && !manuales.has(id)
       && ![1, 2, 3].every(p => guardadas.some(m => Number(m.disciplina_id) === id && Number(m.puesto) === p)))) {
       cuadrosPendientes.push(id);
     }
   }
-  const categoriaIds = new Set(categorias.map(c => c.id));
+  const categoriaIds = new Set(categorias.filter(c => !c.soloElegidas).map(c => c.id));
   let medallas = guardadas.filter(m => Number(m.puesto) <= 3 && !categoriaIds.has(Number(m.disciplina_id)));
   const triangulares = new Map();
   if (cuadrosPendientes.length) {
@@ -2783,7 +2787,9 @@ async function leerPodiosFixture(conexion, olimpiadaId, disciplinas, porCategori
     if (!podiosCategorias.has(disciplina_id)) podiosCategorias.set(disciplina_id, []);
     podiosCategorias.get(disciplina_id).push({ id, nombre, puestos });
   }
-  return { podios: podiosFixture(medallas), podiosCategorias, triangulares };
+  const podiosGenerales = podiosFixture(medallas.filter(m => m.prueba_id == null
+    && manuales.has(Number(m.disciplina_id)) && podiosCategorias.has(Number(m.disciplina_id))));
+  return { podios: podiosFixture(medallas), podiosCategorias, podiosGenerales, triangulares };
 }
 
 async function armarMedallero(conexion, olimpiada, { gestion = false } = {}) {

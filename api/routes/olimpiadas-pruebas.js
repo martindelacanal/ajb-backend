@@ -84,8 +84,7 @@ async function esquemaMedalleroManual(conexion) {
   return medalleroManualListo;
 }
 
-// Los ganadores que se eligen a mano en cada categoría de pesca (tercera tanda de la migración).
-// Mientras falte la tabla, pesca muestra su listado de participantes y no se pueden elegir ganadores.
+// Mientras falte la tabla de ganadores por categoría, se conservan las lecturas sin selección manual.
 let ganadoresListo = false;
 let ultimoChequeoGanadores = 0;
 
@@ -105,8 +104,9 @@ async function esquemaGanadores(conexion) {
 }
 
 const numero = valor => (valor === null || valor === undefined ? null : Number(valor));
+const usaGanadoresDePrueba = disciplina => disciplina.formato === 'PESCA' || P.esMaraton(disciplina);
 
-/** Pesca: los ganadores elegidos en cada categoría (vacío mientras el servidor no tenga la tabla). */
+/** Pesca y maratón: los ganadores elegidos en cada categoría. */
 async function cargarGanadores(conexion, olimpiadaId, disciplinaIds) {
   if (!disciplinaIds.length || !(await esquemaGanadores(conexion))) return [];
   const [rows] = await conexion.query(
@@ -141,6 +141,7 @@ async function listarPruebas(conexion, olimpiadaId, { disciplinaIds = null, gest
   if (!disciplinas.length) return [];
   const ids = disciplinas.map(d => d.id);
   const conMedallero = await esquemaMedallero(conexion);
+  const permiteElegirMedallas = gestion && disciplinas.some(P.esMaraton) && await esquemaGanadores(conexion);
   const [[pruebas], [participantes], ganadores] = await Promise.all([
     conexion.query(
       `SELECT id, disciplina_id, nombre, descripcion, DATE_FORMAT(fecha, '%Y-%m-%d') AS fecha, TIME_FORMAT(hora_inicio, '%H:%i') AS hora_inicio, estado, orden,
@@ -149,12 +150,20 @@ async function listarPruebas(conexion, olimpiadaId, { disciplinaIds = null, gest
       [olimpiadaId, ids]
     ),
     conexion.query(`${SELECT_PARTICIPANTE} WHERE p.olimpiada_id = ? AND p.disciplina_id IN (?) AND p.eliminado = 0 ORDER BY p.orden, p.id`, [olimpiadaId, ids]),
-    cargarGanadores(conexion, olimpiadaId, disciplinas.filter(d => d.formato === 'PESCA').map(d => d.id)),
+    cargarGanadores(conexion, olimpiadaId, disciplinas.filter(usaGanadoresDePrueba).map(d => d.id)),
   ]);
   return Promise.all(disciplinas.map(async ({ icono_archivo, ...disciplina }) => P.armarDisciplina(
     { ...disciplina, sede_lat: numero(disciplina.sede_lat), sede_lng: numero(disciplina.sede_lng), icono_url: await firmarSeguro(icono_archivo) },
-    pruebas, participantes, { gestion, ganadores }
+    pruebas, participantes, { gestion, ganadores, permiteElegirMedallas }
   )));
+}
+
+function ganadorFixture(p) {
+  return {
+    nombre: p.departamental_nombre || p.nombre,
+    detalle: p.departamental_nombre ? p.nombre : null,
+    departamentales: p.departamental_id && p.departamental_nombre ? [{ id: Number(p.departamental_id), nombre: p.departamental_nombre }] : [],
+  };
 }
 
 function puestosPostaFixture(participantes) {
@@ -169,11 +178,7 @@ function puestosPostaFixture(participantes) {
       lugar = { puesto, nombre: nombrePuesto(puesto), ganadores: [] };
       porTiempo.set(p.tiempo_ms, lugar);
     }
-    lugar.ganadores.push({
-      nombre: p.departamental_nombre || p.nombre,
-      detalle: p.departamental_nombre ? p.nombre : null,
-      departamentales: p.departamental_id && p.departamental_nombre ? [{ id: Number(p.departamental_id), nombre: p.departamental_nombre }] : [],
-    });
+    lugar.ganadores.push(ganadorFixture(p));
   }
   return [...porTiempo.values()];
 }
@@ -187,13 +192,13 @@ async function premiosParaFixture(conexion, olimpiadaId, disciplinas) {
     conexion.query(`SELECT id, disciplina_id, nombre, orden FROM olimpiada_prueba
       WHERE olimpiada_id = ? AND disciplina_id IN (?) AND eliminado = 0 AND estado = 'FINALIZADA' ORDER BY orden, id`, [olimpiadaId, ids]),
     conexion.query(`${SELECT_PARTICIPANTE} WHERE p.olimpiada_id = ? AND p.disciplina_id IN (?) AND p.eliminado = 0`, [olimpiadaId, ids]),
-    cargarGanadores(conexion, olimpiadaId, disciplinas.filter(d => d.formato === 'PESCA').map(d => d.id)),
+    cargarGanadores(conexion, olimpiadaId, disciplinas.filter(usaGanadoresDePrueba).map(d => d.id)),
   ]);
   const personas = new Map(participantes.map(p => [Number(p.id), p.nombre]));
   for (const d of disciplinas) {
     const propias = pruebas.filter(p => Number(p.disciplina_id) === d.id);
     const participantesDisciplina = participantes.filter(p => Number(p.disciplina_id) === d.id);
-    const premiadas = P.medallasDeDisciplina(d.formato, propias, participantesDisciplina, { ganadores, soloPuntuables: false })
+    const premiadas = d.soloElegidas ? [] : P.medallasDeDisciplina(d.formato, propias, participantesDisciplina, { ganadores, soloPuntuables: false, nombreDisciplina: d.nombre })
       .map(m => ({ ...m, disciplina_id: d.id }));
     medallas.push(...premiadas);
     if (d.formato !== 'TIEMPO' && d.formato !== 'PESCA') continue;
@@ -201,9 +206,13 @@ async function premiosParaFixture(conexion, olimpiadaId, disciplinas) {
     for (const p of propias) {
       const id = Number(p.id);
       const categoria = { id, nombre: p.nombre, disciplina_id: d.id };
+      const elegidos = P.esMaraton(d) ? P.ganadoresDeCarrera(id, ganadores, participantesDisciplina) : [];
       if (d.formato === 'TIEMPO' && /\bnatacion\b/.test(P.sinAcentos(d.nombre)) && /\b(?:postas?|relevos?)\b/.test(P.sinAcentos(p.nombre))) {
         const puestos = puestosPostaFixture(participantesDisciplina.filter(persona => Number(persona.prueba_id) === id));
         if (puestos.length) categorias.push({ ...categoria, puestos });
+      } else if (elegidos.length) {
+        const puestos = elegidos.map(g => ({ puesto: g.puesto, nombre: nombrePuesto(g.puesto), ganadores: [ganadorFixture(g)] }));
+        categorias.push({ ...categoria, puestos });
       } else {
         const filas = premiadas.filter(m => m.prueba_id === id).map(m => ({
           ...m, detalle: personas.get(m.participante_id) ?? null,
@@ -278,8 +287,10 @@ async function sincronizarMedallas(connection, { cabecera, olimpiadaId, discipli
   const [pruebas] = await connection.query(
     `SELECT id, nombre, orden, suma_medallero FROM olimpiada_prueba WHERE olimpiada_id = ? AND disciplina_id = ? AND eliminado = 0${medalleroManual ? ' AND medallero_manual = 0' : ''}`, [olimpiadaId, disciplinaId]);
   const [participantes] = await connection.query(`${SELECT_PARTICIPANTE} WHERE p.olimpiada_id = ? AND p.disciplina_id = ? AND p.eliminado = 0`, [olimpiadaId, disciplinaId]);
-  const ganadores = disciplina.formato === 'PESCA' ? await cargarGanadores(connection, olimpiadaId, [disciplinaId]) : [];
-  const deseadas = P.heredarAjustes(automaticas, P.medallasDeDisciplina(disciplina.formato, pruebas, participantes, { maxPuesto: Number(tope.maximo), ganadores }));
+  const ganadores = usaGanadoresDePrueba(disciplina) ? await cargarGanadores(connection, olimpiadaId, [disciplinaId]) : [];
+  const calculadas = P.medallasDeDisciplina(disciplina.formato, pruebas, participantes,
+    { maxPuesto: Number(tope.maximo), ganadores, nombreDisciplina: disciplina.nombre });
+  const deseadas = P.heredarAjustes(automaticas, calculadas);
   const clave = m => `${Number(m.puesto)}:${Number(m.departamental_id)}:${m.clave_origen || ''}`;
   // Sólo se toca lo que cambió: las medallas que siguen igual conservan su fila (y su ajuste de puntos).
   const actuales = new Set(automaticas.map(clave)), queridas = new Set(deseadas.map(clave));
@@ -537,16 +548,16 @@ function registrarPruebas(router, helpers) {
           mensaje = `${actual.nombre} eliminada: sus ${cantidad} jugadores quedaron sin mesa`;
         }
       } else if (disciplina.formato === 'PESCA') {
-        // Los participantes son de la disciplina: al quitar una categoría sólo se van sus ganadores
+        // Los participantes de pesca son de la disciplina y conservan su inscripción.
         if (cantidad) await connection.query('UPDATE olimpiada_prueba_participante SET prueba_id = NULL WHERE prueba_id = ? AND eliminado = 0', [pruebaId]);
-        if (await esquemaGanadores(connection)) {
-          const [borrados] = await connection.query('DELETE FROM olimpiada_prueba_ganador WHERE prueba_id = ?', [pruebaId]);
-          if (borrados.affectedRows) mensaje = `${actual.nombre} eliminada con sus ganadores`;
-        }
       } else if (cantidad) {
         if (!conParticipantes) throw crearErrorHttp(`${actual.nombre} tiene ${cantidad} participante(s) cargados. Confirmá que querés eliminarla con sus participantes.`, 409);
         await connection.query('UPDATE olimpiada_prueba_participante SET eliminado = 1 WHERE prueba_id = ? AND eliminado = 0', [pruebaId]);
         mensaje = `${actual.nombre} eliminada con sus ${cantidad} participante(s)`;
+      }
+      if (usaGanadoresDePrueba(disciplina) && await esquemaGanadores(connection)) {
+        const [borrados] = await connection.query('DELETE FROM olimpiada_prueba_ganador WHERE prueba_id = ?', [pruebaId]);
+        if (disciplina.formato === 'PESCA' && borrados.affectedRows) mensaje = `${actual.nombre} eliminada con sus ganadores`;
       }
       await connection.query('UPDATE olimpiada_prueba SET eliminado = 1 WHERE id = ?', [pruebaId]);
       if (await esquemaMedallero(connection) && await esquemaMedalleroManual(connection)) {
@@ -678,6 +689,11 @@ function registrarPruebas(router, helpers) {
         if (body.prueba_id && !pruebaId) throw crearErrorHttp(`La ${grupo} es inválida`);
         if (!pruebaId && disciplina.formato !== 'MESAS') throw crearErrorHttp('El participante tiene que estar en una categoría');
         if (pruebaId !== numero(actual.prueba_id)) {
+          if (P.esMaraton(disciplina) && await esquemaGanadores(connection)) {
+            const [[medalla]] = await connection.query('SELECT id FROM olimpiada_prueba_ganador WHERE participante_id = ? AND prueba_id = ? FOR UPDATE',
+              [participanteId, actual.prueba_id]);
+            if (medalla) throw crearErrorHttp('Quitá o cambiá su medalla antes de mover al participante a otra categoría', 409);
+          }
           if (pruebaId) {
             destino = await cargarPrueba(connection, pruebaId, { bloquear: true });
             if (Number(destino.olimpiada_id) !== Number(actual.olimpiada_id) || Number(destino.disciplina_id) !== Number(actual.disciplina_id)) throw crearErrorHttp(`La ${grupo} no es de esta disciplina`);
@@ -712,7 +728,7 @@ function registrarPruebas(router, helpers) {
     await enTransaccion(async connection => {
       const actual = await cargarParticipante(connection, participanteId, { bloquear: true });
       await connection.query('UPDATE olimpiada_prueba_participante SET eliminado = 1, puesto = NULL WHERE id = ?', [participanteId]);
-      // Pesca: si había ganado alguna categoría, ese lugar queda sin definir
+      // Si tenía una medalla elegida a mano, ese lugar queda sin definir.
       if (await esquemaGanadores(connection)) await connection.query('DELETE FROM olimpiada_prueba_ganador WHERE participante_id = ?', [participanteId]);
       await historial(connection, cabecera, {
         entidad: 'PRUEBA_PARTICIPANTE', entidad_id: participanteId, olimpiada_id: actual.olimpiada_id, tipo_operacion: 'DELETE',
@@ -762,26 +778,28 @@ function registrarPruebas(router, helpers) {
   }, 'No se pudieron guardar los ganadores'));
 
   // -------------------------------------------------------------------------
-  // Pesca: los ganadores de cada categoría se eligen a mano entre los participantes de la disciplina,
-  // con la marca de cada uno al lado («12 piezas», «4,350 kg») si se quiere dejar anotada
+  // En pesca se elige del listado de la disciplina. En maratón, sólo de la categoría.
   // -------------------------------------------------------------------------
   router.put('/olimpiadas/pruebas/:pruebaId(\\d+)/ganadores', verificarAccesoCompeticion, endpoint(async (req, res) => {
     await exigirEsquema();
     const pruebaId = idDeRuta(req.params.pruebaId);
     const previa = await cargarPrueba(db, pruebaId);
     const { cabecera, disciplina } = await contextoEscritura(req, previa.olimpiada_id, previa.disciplina_id);
-    if (disciplina.formato !== 'PESCA') {
+    if (!usaGanadoresDePrueba(disciplina)) {
       throw crearErrorHttp(disciplina.formato === 'MESAS'
         ? `En ${disciplina.nombre} los ganadores son del torneo, no de cada mesa`
         : `En ${disciplina.nombre} los puestos salen de los tiempos cargados`, 409);
     }
     if (!(await esquemaGanadores(db))) throw crearErrorHttp('Los ganadores por categoría todavía no están habilitados en este servidor', 503);
     const elegidos = P.leerGanadores(req.body?.ganadores, normalizarIdPositivo);
+    const maraton = P.esMaraton(disciplina);
+    if (maraton) for (const ganador of elegidos) ganador.marca = null;
     let cambio = false;
     await enTransaccion(async connection => {
       const actual = await cargarPrueba(connection, pruebaId, { bloquear: true });
       const [participantes] = await connection.query(
-        'SELECT id, nombre FROM olimpiada_prueba_participante WHERE olimpiada_id = ? AND disciplina_id = ? AND eliminado = 0 FOR UPDATE', [actual.olimpiada_id, actual.disciplina_id]);
+        `SELECT id, nombre FROM olimpiada_prueba_participante WHERE olimpiada_id = ? AND disciplina_id = ? AND eliminado = 0${maraton ? ' AND prueba_id = ?' : ''} FOR UPDATE`,
+        [actual.olimpiada_id, actual.disciplina_id, ...(maraton ? [pruebaId] : [])]);
       const porId = new Map(participantes.map(p => [Number(p.id), p]));
       if (elegidos.some(g => !porId.has(g.participante_id))) throw crearErrorHttp('Uno de los ganadores ya no figura entre los participantes', 409);
       const [anteriores] = await connection.query('SELECT id, participante_id, puesto, marca FROM olimpiada_prueba_ganador WHERE prueba_id = ? ORDER BY puesto, id FOR UPDATE', [pruebaId]);

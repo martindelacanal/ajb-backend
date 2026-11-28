@@ -331,6 +331,43 @@ test('medallero por tiempo: un empate reparte dos medallas iguales y quien no ti
   assert.deepEqual(conCinco.map(m => [m.puesto, m.participante_id]), [[1, 1], [1, 2], [4, 4]], 'si la edición puntúa más puestos, también suman');
 });
 
+test('maratón: las medallas elegidas conservan el tiempo, los empates y los puntos desde el cuarto puesto', () => {
+  const pruebas = [categoria(10, 'General'), categoria(11, 'Juvenil')];
+  const participantes = [
+    de(1, 5, { tiempo_ms: 100 }), de(2, 6, { tiempo_ms: 100 }), de(3, 7, { tiempo_ms: 300 }),
+    de(4, 8, { tiempo_ms: null }), de(5, 9, { tiempo_ms: 200 }), de(6, 10, { prueba_id: 11, tiempo_ms: 80 }),
+  ];
+  const ganadores = [
+    { prueba_id: 10, participante_id: 6, puesto: 1 },
+    { prueba_id: 10, participante_id: 3, puesto: 2 },
+    { prueba_id: 10, participante_id: 4, puesto: 3 },
+  ];
+  const maraton = { id: 1, nombre: 'Maratón 5 km', formato: 'TIEMPO' };
+  const publico = P.armarDisciplina(maraton, pruebas, participantes, { ganadores, permiteElegirMedallas: true });
+  assert.deepEqual(publico.pruebas[0].participantes.map(p => [p.id, p.puesto, p.medalla, p.tiempo_ms]),
+    [[3, 2, 'PLATA', 300], [4, 3, 'BRONCE', null], [1, 4, null, 100], [2, 4, null, 100], [5, 6, null, 200]]);
+  assert.equal(publico.pruebas[0].con_resultado, 5);
+  assert.equal(publico.pruebas[0].ganadores, undefined);
+  assert.equal(publico.permite_elegir_medallas, undefined);
+  assert.deepEqual(publico.pruebas[1].participantes.map(p => [p.id, p.puesto]), [[6, 1]]);
+
+  const gestion = P.armarDisciplina(maraton, pruebas, participantes, { ganadores, gestion: true, permiteElegirMedallas: true });
+  assert.equal(gestion.permite_elegir_medallas, true);
+  assert.deepEqual(gestion.pruebas[0].ganadores.map(g => [g.puesto, g.participante_id]), [[2, 3], [3, 4]]);
+  assert.deepEqual(gestion.pruebas[1].ganadores, []);
+  assert.equal(P.armarDisciplina(maraton, pruebas, participantes, { gestion: true }).permite_elegir_medallas, undefined);
+
+  const medallas = P.medallasDeDisciplina('TIEMPO', pruebas, participantes, { ganadores, maxPuesto: 6, nombreDisciplina: maraton.nombre });
+  assert.deepEqual(medallas.filter(m => m.prueba_id === 10).map(m => [m.puesto, m.participante_id]), [[2, 3], [3, 4], [4, 1], [4, 2], [6, 5]]);
+  const fueraMedallero = P.medallasDeDisciplina('TIEMPO', [categoria(10, 'General', 'NADA')], participantes, { ganadores, nombreDisciplina: maraton.nombre });
+  assert.deepEqual(fueraMedallero, []);
+  const automatico = P.armarDisciplina(maraton, pruebas, participantes, { ganadores: [] });
+  const natacion = P.armarDisciplina({ ...maraton, nombre: 'Natación' }, pruebas, participantes, { ganadores });
+  for (const disciplina of [automatico, natacion]) {
+    assert.deepEqual(disciplina.pruebas[0].participantes.map(p => [p.id, p.puesto]), [[1, 1], [2, 1], [5, 3], [3, 4], [4, null]]);
+  }
+});
+
 test('natación de 25 y 50 metros aporta la mejor medalla por departamental, con las postas y el legado por separado', () => {
   const prueba = (id, nombre, descripcion = null, disciplina_nombre = 'Natación') => ({ id, nombre, descripcion, disciplina_nombre });
   const pruebas = [prueba(1, 'Femenino C (40 a 49 años) 25mts.'), prueba(2, 'Masculino D', '50 metros libres'),
