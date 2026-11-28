@@ -282,6 +282,14 @@ test("medallero: un ajuste manual de puntos pisa el cálculo de esa medalla y na
   assert.deepEqual(tabla.map(f => [f.nombre, f.puntos]), [["Avellaneda-Lanús", 4], ["La Matanza", 3], ["Lomas de Zamora", 3]]);
 });
 
+test("medallero: una departamental con un ajuste como único aporte figura por puntos y conserva cero preseas", () => {
+  const aporte = { disciplina_id: 2, puesto: 2, departamental_id: 14, nombre: "Lomas de Zamora", solo_puntos: true };
+  for (const puntos of [0, 4.25]) {
+    const tabla = calcularTablaMedallero([{ ...aporte, puntos_manual: String(puntos) }], { oro: 10, plata: 5, bronce: 4 });
+    assert.deepEqual(tabla, [{ departamental_id: 14, nombre: "Lomas de Zamora", oro: 0, plata: 0, bronce: 0, otros: 0, puntos }]);
+  }
+});
+
 test("medallero: la final define oro y plata, y el tercer puesto bronce y cuarto", () => {
   const partidos = [
     { id: 1, instancia_nombre: "Semifinal", estado: "FINALIZADO", ganador: 1, departamental1_id: 1, departamental2_id: 4 },
