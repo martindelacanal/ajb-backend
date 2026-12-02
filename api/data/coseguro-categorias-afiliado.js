@@ -115,10 +115,22 @@ function adjuntosEfectivos(categoriaCodigo, adjuntosDelTipo) {
   return completarAdjuntos(adjuntosDelTipo);
 }
 
+// Expresión SQL con el nombre que ve el afiliado para un trámite cargado por categoría
+// (NULL si no tiene categoría o si en ella el afiliado elige el trámite, como en
+// Subsidios). `columna` la escribe el código que arma la consulta, nunca un dato de entrada.
+function sqlNombreCategoria(columna) {
+  const casos = CATEGORIAS
+    .filter((categoria) => !categoria.elige_prestacion)
+    .map((categoria) => `WHEN '${categoria.codigo}' THEN '${categoria.nombre.replace(/'/g, "''")}'`)
+    .join(" ");
+  return `CASE ${columna} ${casos} ELSE NULL END`;
+}
+
 module.exports = {
   CATEGORIAS,
   GRUPO_ODONTOLOGIA,
   adjuntosEfectivos,
   categoriaPorCodigo,
   normalizarCodigoCategoria,
+  sqlNombreCategoria,
 };

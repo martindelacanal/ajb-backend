@@ -27,6 +27,7 @@ const {
   servicioVisibleParaActor,
 } = require("../services/turismo-catalogo");
 const { armarDestinos } = require("../services/turismo-destinos");
+const { sqlNombreCategoria } = require("../data/coseguro-categorias-afiliado");
 
 const multer = require("../security/multipart");
 
@@ -14630,10 +14631,13 @@ router.get("/mis-gestiones", verifyToken, async (req, res) => {
         COALESCE(e.nombre_afiliado, e.nombre) AS estado,
         e.color AS estado_color,
         e.color_texto AS estado_color_texto,
-        COALESCE(t.nombre, 'Reintegro') AS titulo,
-        COALESCE((SELECT GROUP_CONCAT(cc.nombre ORDER BY cc.nombre SEPARATOR ', ')
+        -- Cargado por categoría general: el afiliado lo sigue viendo con esa categoría,
+        -- aunque el personal ya lo haya clasificado en una prestación técnica.
+        COALESCE(${sqlNombreCategoria("cs.categoria_codigo")}, t.nombre, 'Reintegro') AS titulo,
+        CASE WHEN ${sqlNombreCategoria("cs.categoria_codigo")} IS NOT NULL THEN cs.emisor_nombre
+        ELSE COALESCE((SELECT GROUP_CONCAT(cc.nombre ORDER BY cc.nombre SEPARATOR ', ')
           FROM coseguro_solicitud_concepto sc INNER JOIN coseguro_concepto cc ON cc.id = sc.concepto_id
-          WHERE sc.solicitud_id = cs.id), c.nombre, cs.emisor_nombre) AS subtitulo,
+          WHERE sc.solicitud_id = cs.id), c.nombre, cs.emisor_nombre) END AS subtitulo,
         NULL AS modalidad,
         NULL AS fecha_inicio,
         NULL AS fecha_fin,

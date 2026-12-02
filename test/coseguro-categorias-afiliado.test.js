@@ -200,13 +200,16 @@ test("el catálogo publica las categorías con su cuenta general y sus casillas"
 
 test("el resumen distingue un trámite sin clasificar de uno ya clasificado", () => {
   assert.deepEqual(resumenCategoria({ categoria_codigo: "631.200", clasificacion_pendiente: 1, tipo_cic_codigo: "631.200", tipo_grupo_codigo: "631.200" }),
-    { grupo_codigo: "631.200", categoria_nombre: "Servicios médicos", tipo_es_general: true, clasificacion_pendiente: 1 });
+    { grupo_codigo: "631.200", categoria_nombre: "Servicios médicos", categoria_elegida: "Servicios médicos", tipo_es_general: true, elige_prestacion: false, clasificacion_pendiente: 1 });
   // Reclasificado a otro rubro: el afiliado ve la categoría de la prestación actual.
   assert.deepEqual(resumenCategoria({ categoria_codigo: "631.400", clasificacion_pendiente: 0, tipo_cic_codigo: "631.502", tipo_grupo_codigo: "631.500" }),
-    { grupo_codigo: "631.500", categoria_nombre: "Odontología", tipo_es_general: false, clasificacion_pendiente: 0 });
+    { grupo_codigo: "631.500", categoria_nombre: "Odontología", categoria_elegida: "Medicamentos / Farmacia", tipo_es_general: false, elige_prestacion: false, clasificacion_pendiente: 0 });
   // Trámite anterior a las categorías.
   assert.deepEqual(resumenCategoria({ categoria_codigo: null, clasificacion_pendiente: 0, tipo_cic_codigo: "631.202", tipo_grupo_codigo: "631.200" }),
-    { grupo_codigo: "631.200", categoria_nombre: "Servicios médicos", tipo_es_general: false, clasificacion_pendiente: 0 });
+    { grupo_codigo: "631.200", categoria_nombre: "Servicios médicos", categoria_elegida: null, tipo_es_general: false, elige_prestacion: false, clasificacion_pendiente: 0 });
+  // Subsidios: el afiliado eligió el trámite
+  assert.deepEqual(resumenCategoria({ categoria_codigo: "511.700", clasificacion_pendiente: 0, tipo_cic_codigo: "511.701", tipo_grupo_codigo: "511.700" }),
+    { grupo_codigo: "511.700", categoria_nombre: "Subsidios", categoria_elegida: "Subsidios", tipo_es_general: false, elige_prestacion: true, clasificacion_pendiente: 0 });
 });
 
 test("las casillas efectivas y sus etiquetas salen de la categoría cuando la hay", () => {

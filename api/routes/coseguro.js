@@ -1269,7 +1269,11 @@ function resumenCategoria(fila) {
   return {
     grupo_codigo: grupoCodigo,
     categoria_nombre: (categoriaPorCodigo(grupoCodigo) || categoria)?.nombre || null,
+    // La que eligió el afiliado al cargar (no cambia aunque el personal reclasifique)
+    categoria_elegida: categoria?.nombre || null,
     tipo_es_general: Boolean(categoria && !categoria.elige_prestacion && normalizarCicCodigo(fila.tipo_cic_codigo) === categoria.codigo),
+    // En Subsidios el afiliado eligió el trámite: se le sigue mostrando por su nombre.
+    elige_prestacion: Boolean(categoria?.elige_prestacion),
     clasificacion_pendiente: Number(fila.clasificacion_pendiente) === 1 ? 1 : 0,
   };
 }
