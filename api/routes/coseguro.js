@@ -1352,6 +1352,8 @@ const ESTADOS_IMPUTACION_ODONTOLOGICA = [
   ESTADO.INICIADA, ESTADO.REVISAR, ESTADO.REVISADA, ESTADO.APROBADA_DEPTO, ESTADO.APROBADA_CENTRAL,
 ];
 const MAX_ITEMS_ODONTOLOGIA = 40;
+const MAX_CODIGOS_POR_LOTE = 500;
+const PROGRAMADO = { PENDIENTE: "PENDIENTE", APLICADO: "APLICADO", CANCELADO: "CANCELADO" };
 
 function puedeImputarOdontologia(cabecera, solicitud) {
   return ROLES_GESTION.includes(cabecera.rol) && tieneAreaCoseguro(cabecera) && puedeVerSolicitud(cabecera, solicitud) &&
@@ -1383,6 +1385,26 @@ function normalizarVigencia(valor) {
   return fecha;
 }
 
+// Un arancel con fecha posterior a hoy queda programado: empieza a regir ese día.
+function esVigenciaFutura(fecha) {
+  return typeof fecha === "string" && fecha > fechaCivilHoy();
+}
+
+function porcentajeAPuntosBase(valor) {
+  return valor === null || valor === undefined || valor === "" ? null : decimalAPuntosBase(valor);
+}
+
+// Qué parte del arancel se reintegra: de 0 a 100, con hasta dos decimales.
+// Vacío = sin definir (el importe de esos trámites lo decide quien aprueba).
+function normalizarPorcentajeReintegro(valor) {
+  if (!valorOpcionalInformado(valor)) return null;
+  const puntosBase = decimalAPuntosBase(valor);
+  if (puntosBase === null) {
+    throw crearErrorHttp("El porcentaje de reintegro debe estar entre 0 y 100, con hasta dos decimales", 400);
+  }
+  return puntosBase / 100;
+}
+
 function normalizarItemsOdontologia(valor) {
   const items = typeof valor === "string" ? parseJsonSeguro(valor) : valor;
   if (!Array.isArray(items) || items.length > MAX_ITEMS_ODONTOLOGIA) {
@@ -1400,21 +1422,51 @@ function normalizarItemsOdontologia(valor) {
   });
 }
 
-function resumirImputacionOdontologica(items) {
+// Total de aranceles y reintegro de un trámite. El reintegro de cada código es
+// arancel × cantidad × porcentaje (la foto que quedó al imputarlo), en centavos exactos.
+// Sólo hay reintegro calculado cuando todos los códigos tienen porcentaje, y nunca
+// supera el importe del comprobante: no se devuelve más de lo que se pagó.
+function resumirImputacionOdontologica(items, { importeComprobante = null } = {}) {
   let totalCentavos = 0;
+  let reintegroCentavos = 0;
+  const porcentajes = new Set();
+  const sinPorcentaje = new Set();
   const salida = items.map((item) => {
     const subtotalCentavos = (importeACentavos(item.importe_unitario) || 0) * Number(item.cantidad || 0);
     totalCentavos += subtotalCentavos;
-    return { ...item, subtotal: centavosANumero(subtotalCentavos) };
+    const puntosBase = porcentajeAPuntosBase(item.porcentaje_reintegro);
+    let reintegro = null;
+    if (puntosBase === null) {
+      sinPorcentaje.add(item.codigo);
+    } else {
+      const centavos = Number((BigInt(subtotalCentavos) * BigInt(puntosBase) + 5000n) / 10000n);
+      reintegroCentavos += centavos;
+      porcentajes.add(puntosBase);
+      reintegro = centavosANumero(centavos);
+    }
+    return { ...item, subtotal: centavosANumero(subtotalCentavos), reintegro };
   });
-  return { items: salida, total: centavosANumero(totalCentavos) };
+  const completo = salida.length > 0 && sinPorcentaje.size === 0;
+  const topeCentavos = importeACentavos(importeComprobante, { permiteCero: false });
+  const topeAplicado = completo && topeCentavos !== null && reintegroCentavos > topeCentavos;
+  return {
+    items: salida,
+    total: centavosANumero(totalCentavos),
+    // Lo que se propone como importe autorizado (null = no se puede calcular todavía).
+    reintegro: completo ? centavosANumero(topeAplicado ? topeCentavos : reintegroCentavos) : null,
+    reintegro_sin_tope: completo ? centavosANumero(reintegroCentavos) : null,
+    tope_aplicado: topeAplicado,
+    // Porcentaje único del trámite; null cuando los códigos tienen porcentajes distintos.
+    porcentaje: completo && porcentajes.size === 1 ? [...porcentajes][0] / 100 : null,
+    sin_porcentaje: [...sinPorcentaje],
+  };
 }
 
-async function obtenerImputacionOdontologica(db, solicitudId) {
+async function obtenerImputacionOdontologica(db, solicitudId, importeComprobante = null) {
   const [items] = await db.query(
-    `SELECT so.id, so.prestacion_id, so.codigo, so.nombre, so.cantidad, so.importe_unitario, so.detalle,
+    `SELECT so.id, so.prestacion_id, so.codigo, so.nombre, so.cantidad, so.importe_unitario, so.porcentaje_reintegro, so.detalle,
             so.usuario_id, so.fecha_creacion, u.nombre AS usuario_nombre, u.apellido AS usuario_apellido,
-            p.importe AS importe_vigente, p.activo AS prestacion_activa
+            p.importe AS importe_vigente, p.porcentaje_reintegro AS porcentaje_vigente, p.activo AS prestacion_activa
      FROM coseguro_solicitud_odonto so
      INNER JOIN coseguro_odonto_prestacion p ON p.id = so.prestacion_id
      LEFT JOIN usuario u ON u.id = so.usuario_id
@@ -1422,16 +1474,129 @@ async function obtenerImputacionOdontologica(db, solicitudId) {
      ORDER BY so.id`,
     [solicitudId]
   );
-  return resumirImputacionOdontologica(items);
+  return resumirImputacionOdontologica(items, { importeComprobante });
+}
+
+function textoPorcentaje(valor) {
+  const puntosBase = porcentajeAPuntosBase(valor);
+  return puntosBase === null ? "" : `${String(puntosBase / 100).replace(".", ",")} %`;
 }
 
 function textoImputacionOdontologica(items) {
-  return items.map((item) => `${item.codigo} ×${item.cantidad}${item.detalle ? ` (${item.detalle})` : ""}`).join(", ") || "(sin códigos)";
+  return items.map((item) => {
+    const porcentaje = textoPorcentaje(item.porcentaje_reintegro);
+    return `${item.codigo} ×${item.cantidad}${item.detalle ? ` (${item.detalle})` : ""}${porcentaje ? ` al ${porcentaje}` : ""}`;
+  }).join(", ") || "(sin códigos)";
 }
 
-const SQL_NOMENCLADOR = `SELECT p.id, p.codigo, p.nombre, p.importe, p.vigente_desde, p.activo, p.orden, p.fecha_modificacion,
+const COLUMNAS_PRESTACION_ODONTO = "id, codigo, nombre, importe, porcentaje_reintegro, activo";
+
+const SQL_NOMENCLADOR = `SELECT p.id, p.codigo, p.nombre, p.importe, p.porcentaje_reintegro, p.vigente_desde, p.activo, p.orden, p.fecha_modificacion,
         (SELECT COUNT(DISTINCT so.solicitud_id) FROM coseguro_solicitud_odonto so WHERE so.prestacion_id = p.id) AS usos
    FROM coseguro_odonto_prestacion p`;
+
+// Cambios de arancel con fecha futura que todavía no rigen (a lo sumo uno por código).
+async function obtenerArancelesProgramados(db) {
+  const [filas] = await db.query(
+    `SELECT g.id, g.prestacion_id, g.importe, g.vigente_desde, g.fecha_creacion,
+            u.nombre AS usuario_nombre, u.apellido AS usuario_apellido
+     FROM coseguro_odonto_arancel_programado g
+     LEFT JOIN usuario u ON u.id = g.usuario_id
+     WHERE g.estado = ?
+     ORDER BY g.id`,
+    [PROGRAMADO.PENDIENTE]
+  );
+  return new Map(filas.map((fila) => [Number(fila.prestacion_id), {
+    id: fila.id,
+    importe: fila.importe,
+    vigente_desde: fila.vigente_desde,
+    fecha_creacion: fila.fecha_creacion,
+    usuario_nombre: fila.usuario_nombre ?? null,
+    usuario_apellido: fila.usuario_apellido ?? null,
+  }]));
+}
+
+// Pone en vigencia los aranceles programados cuya fecha ya llegó. Se llama antes de
+// leer o usar un arancel, así el cambio rige desde su día sin depender de un proceso
+// aparte. Bloquea primero el código y después su programación (el mismo orden que al
+// programar), y vuelve a comprobar el estado bajo bloqueo: dos pedidos a la vez
+// aplican el cambio una sola vez.
+async function aplicarArancelesProgramados(db) {
+  const hoy = fechaCivilHoy();
+  const [vencidos] = await db.query(
+    "SELECT DISTINCT prestacion_id FROM coseguro_odonto_arancel_programado WHERE estado = ? AND vigente_desde <= ?",
+    [PROGRAMADO.PENDIENTE, hoy]
+  );
+  if (vencidos.length === 0) return 0;
+  const ids = vencidos.map((fila) => fila.prestacion_id);
+  const marcas = ids.map(() => "?").join(",");
+  const connection = await db.getConnection();
+  let transaccionIniciada = false;
+  try {
+    await connection.beginTransaction();
+    transaccionIniciada = true;
+    const [prestaciones] = await connection.query(
+      `SELECT id, importe FROM coseguro_odonto_prestacion WHERE id IN (${marcas}) ORDER BY id FOR UPDATE`, ids
+    );
+    const [pendientes] = await connection.query(
+      `SELECT id, prestacion_id, importe, vigente_desde, usuario_id FROM coseguro_odonto_arancel_programado
+       WHERE estado = ? AND vigente_desde <= ? AND prestacion_id IN (${marcas})
+       ORDER BY vigente_desde, id FOR UPDATE`,
+      [PROGRAMADO.PENDIENTE, hoy, ...ids]
+    );
+    const importes = new Map(prestaciones.map((fila) => [Number(fila.id), fila.importe]));
+    for (const pendiente of pendientes) {
+      const prestacionId = Number(pendiente.prestacion_id);
+      if (!importes.has(prestacionId)) continue;
+      const anterior = importes.get(prestacionId);
+      const vigenteDesde = normalizarFecha(pendiente.vigente_desde) || hoy;
+      await connection.query(
+        "UPDATE coseguro_odonto_prestacion SET importe = ?, vigente_desde = ? WHERE id = ?",
+        [pendiente.importe, vigenteDesde, prestacionId]
+      );
+      await registrarCambioNomenclador(connection, { id: pendiente.usuario_id }, prestacionId, "importe_programado", anterior, pendiente.importe, vigenteDesde);
+      await connection.query(
+        "UPDATE coseguro_odonto_arancel_programado SET estado = ?, fecha_resolucion = NOW() WHERE id = ? AND estado = ?",
+        [PROGRAMADO.APLICADO, pendiente.id, PROGRAMADO.PENDIENTE]
+      );
+      importes.set(prestacionId, pendiente.importe);
+    }
+    await connection.commit();
+    transaccionIniciada = false;
+    return pendientes.length;
+  } catch (error) {
+    if (transaccionIniciada) {
+      try { await connection.rollback(); } catch (rollbackError) { registrarErrorRuta(rollbackError); }
+    }
+    throw error;
+  } finally {
+    connection.release();
+  }
+}
+
+// Deja programado un arancel para una fecha futura. Un código tiene a lo sumo un
+// cambio programado: el nuevo reemplaza al anterior. La fila del código ya está bloqueada.
+async function programarArancelOdontologico(connection, cabecera, actual, importe, vigenteDesde) {
+  const [anteriores] = await connection.query(
+    "SELECT id, importe, vigente_desde FROM coseguro_odonto_arancel_programado WHERE prestacion_id = ? AND estado = ? FOR UPDATE",
+    [actual.id, PROGRAMADO.PENDIENTE]
+  );
+  const repetido = anteriores.length === 1 && importeACentavos(anteriores[0].importe) === importeACentavos(importe) &&
+    normalizarFecha(anteriores[0].vigente_desde) === vigenteDesde;
+  if (repetido) return false;
+  if (anteriores.length) {
+    await connection.query(
+      "UPDATE coseguro_odonto_arancel_programado SET estado = ?, fecha_resolucion = NOW(), resuelto_usuario_id = ? WHERE prestacion_id = ? AND estado = ?",
+      [PROGRAMADO.CANCELADO, cabecera.id || null, actual.id, PROGRAMADO.PENDIENTE]
+    );
+  }
+  await connection.query(
+    "INSERT INTO coseguro_odonto_arancel_programado (prestacion_id, importe, vigente_desde, usuario_id) VALUES (?, ?, ?, ?)",
+    [actual.id, importe, vigenteDesde, cabecera.id || null]
+  );
+  await registrarCambioNomenclador(connection, cabecera, actual.id, "programado", actual.importe, importe, vigenteDesde);
+  return true;
+}
 
 async function registrarCambioNomenclador(connection, cabecera, prestacionId, campo, anterior, nuevo, vigenteDesde = null) {
   await connection.query(
@@ -1443,14 +1608,25 @@ async function registrarCambioNomenclador(connection, cabecera, prestacionId, ca
 }
 
 // Aplica a una fila bloqueada los cambios pedidos y deja constancia de cada uno.
+// Un importe con fecha futura no toca el arancel de hoy: queda programado.
+// Devuelve { actualizado, programado } para que el llamador arme su mensaje.
 async function actualizarPrestacionOdontologica(connection, cabecera, actual, cambios) {
   const sets = [];
   const params = [];
+  let programado = false;
   const cambioImporte = cambios.importe !== undefined && importeACentavos(cambios.importe) !== importeACentavos(actual.importe);
-  if (cambioImporte) {
+  if (cambioImporte && esVigenciaFutura(cambios.vigente_desde)) {
+    programado = await programarArancelOdontologico(connection, cabecera, actual, cambios.importe, cambios.vigente_desde);
+  } else if (cambioImporte) {
     sets.push("importe = ?", "vigente_desde = ?");
     params.push(cambios.importe, cambios.vigente_desde);
     await registrarCambioNomenclador(connection, cabecera, actual.id, "importe", actual.importe, cambios.importe, cambios.vigente_desde);
+  }
+  if (cambios.porcentaje_reintegro !== undefined &&
+      porcentajeAPuntosBase(cambios.porcentaje_reintegro) !== porcentajeAPuntosBase(actual.porcentaje_reintegro)) {
+    sets.push("porcentaje_reintegro = ?");
+    params.push(cambios.porcentaje_reintegro);
+    await registrarCambioNomenclador(connection, cabecera, actual.id, "porcentaje", actual.porcentaje_reintegro, cambios.porcentaje_reintegro);
   }
   if (cambios.nombre !== undefined && cambios.nombre !== actual.nombre) {
     sets.push("nombre = ?");
@@ -1462,9 +1638,10 @@ async function actualizarPrestacionOdontologica(connection, cabecera, actual, ca
     params.push(cambios.activo);
     await registrarCambioNomenclador(connection, cabecera, actual.id, "activo", Number(actual.activo), cambios.activo);
   }
-  if (!sets.length) return false;
-  await connection.query(`UPDATE coseguro_odonto_prestacion SET ${sets.join(", ")} WHERE id = ?`, [...params, actual.id]);
-  return true;
+  if (sets.length) {
+    await connection.query(`UPDATE coseguro_odonto_prestacion SET ${sets.join(", ")} WHERE id = ?`, [...params, actual.id]);
+  }
+  return { actualizado: sets.length > 0, programado };
 }
 
 function categoriasParaCatalogo(tipos) {
@@ -2887,10 +3064,13 @@ router.get("/coseguro/solicitudes/:id", verifyToken, async (req, res) => {
     let odontologia;
     if (ROLES_STAFF.includes(cabecera.rol)) {
       notasInternas = await listarNotasInternas(db, solicitudId);
-      const imputacion = await obtenerImputacionOdontologica(db, solicitudId);
+      const esOdontologica = esSolicitudOdontologica(solicitud, categoriaResumen.grupo_codigo);
+      // El «arancel de hoy» de cada código tiene que incluir los cambios programados que ya rigen.
+      if (esOdontologica) await aplicarArancelesProgramados(db);
+      const imputacion = await obtenerImputacionOdontologica(db, solicitudId, solicitud.importe);
       odontologia = {
-        aplica: esSolicitudOdontologica(solicitud, categoriaResumen.grupo_codigo) || imputacion.items.length > 0,
-        puede_imputar: esSolicitudOdontologica(solicitud, categoriaResumen.grupo_codigo) && puedeImputarOdontologia(cabecera, solicitud),
+        aplica: esOdontologica || imputacion.items.length > 0,
+        puede_imputar: esOdontologica && puedeImputarOdontologia(cabecera, solicitud),
         ...imputacion,
       };
     }
@@ -3808,6 +3988,8 @@ router.put("/coseguro/solicitudes/:id/odontologia", verifyToken, async (req, res
     if (!ROLES_GESTION.includes(cabecera.rol) || !tieneAreaCoseguro(cabecera)) return res.status(401).json("No autorizado");
     const items = normalizarItemsOdontologia(req.body.items);
 
+    // Un código nuevo se imputa con el arancel que rige hoy, programados incluidos.
+    await aplicarArancelesProgramados(mysqlConnection.promise());
     connection = await mysqlConnection.promise().getConnection();
     await connection.beginTransaction();
     transaccionIniciada = true;
@@ -3829,19 +4011,20 @@ router.put("/coseguro/solicitudes/:id/odontologia", verifyToken, async (req, res
     }
 
     const [anteriores] = await connection.query(
-      "SELECT prestacion_id, codigo, nombre, cantidad, importe_unitario, detalle FROM coseguro_solicitud_odonto WHERE solicitud_id = ? ORDER BY id FOR UPDATE",
+      "SELECT prestacion_id, codigo, nombre, cantidad, importe_unitario, porcentaje_reintegro, detalle FROM coseguro_solicitud_odonto WHERE solicitud_id = ? ORDER BY id FOR UPDATE",
       [solicitudId]
     );
     const idsPedidos = [...new Set(items.map((item) => item.prestacion_id))];
     const [prestaciones] = idsPedidos.length ? await connection.query(
-      `SELECT id, codigo, nombre, importe, activo FROM coseguro_odonto_prestacion WHERE id IN (${idsPedidos.map(() => "?").join(",")})`,
+      `SELECT ${COLUMNAS_PRESTACION_ODONTO} FROM coseguro_odonto_prestacion WHERE id IN (${idsPedidos.map(() => "?").join(",")})`,
       idsPedidos
     ) : [[]];
 
     const filas = items.map((item) => {
       const prestacion = prestaciones.find((fila) => fila.id === item.prestacion_id);
       // Un código que ya estaba imputado conserva su foto (aunque hoy valga otra cosa o
-      // esté dado de baja); uno nuevo toma el arancel vigente.
+      // esté dado de baja); uno nuevo toma el arancel y el porcentaje vigentes. Si la
+      // foto quedó sin porcentaje (se imputó antes de definirlo), se completa con el de hoy.
       const previa = anteriores.find((fila) => fila.prestacion_id === item.prestacion_id);
       if (!prestacion) throw crearErrorHttp("Uno de los códigos no existe en el nomenclador", 400);
       if (!previa && Number(prestacion.activo) !== 1) throw crearErrorHttp(`El código ${prestacion.codigo} está dado de baja`, 400);
@@ -3851,6 +4034,7 @@ router.put("/coseguro/solicitudes/:id/odontologia", verifyToken, async (req, res
         nombre: previa ? previa.nombre : prestacion.nombre,
         cantidad: item.cantidad,
         importe_unitario: previa ? previa.importe_unitario : prestacion.importe,
+        porcentaje_reintegro: previa?.porcentaje_reintegro ?? prestacion.porcentaje_reintegro ?? null,
         detalle: item.detalle,
       };
     });
@@ -3858,9 +4042,9 @@ router.put("/coseguro/solicitudes/:id/odontologia", verifyToken, async (req, res
     await connection.query("DELETE FROM coseguro_solicitud_odonto WHERE solicitud_id = ?", [solicitudId]);
     for (const fila of filas) {
       await connection.query(
-        `INSERT INTO coseguro_solicitud_odonto (solicitud_id, prestacion_id, codigo, nombre, cantidad, importe_unitario, detalle, usuario_id)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-        [solicitudId, fila.prestacion_id, fila.codigo, fila.nombre, fila.cantidad, fila.importe_unitario, fila.detalle, cabecera.id]
+        `INSERT INTO coseguro_solicitud_odonto (solicitud_id, prestacion_id, codigo, nombre, cantidad, importe_unitario, porcentaje_reintegro, detalle, usuario_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        [solicitudId, fila.prestacion_id, fila.codigo, fila.nombre, fila.cantidad, fila.importe_unitario, fila.porcentaje_reintegro, fila.detalle, cabecera.id]
       );
     }
     const antes = textoImputacionOdontologica(anteriores);
@@ -3879,7 +4063,7 @@ router.put("/coseguro/solicitudes/:id/odontologia", verifyToken, async (req, res
 
     await connection.commit();
     transaccionIniciada = false;
-    const imputacion = await obtenerImputacionOdontologica(mysqlConnection.promise(), solicitudId);
+    const imputacion = await obtenerImputacionOdontologica(mysqlConnection.promise(), solicitudId, solicitud.importe);
     res.status(200).json({ success: true, odontologia: { aplica: true, puede_imputar: true, ...imputacion } });
   } catch (error) {
     if (connection && transaccionIniciada) {
@@ -3900,8 +4084,12 @@ router.get("/coseguro/odontologia/nomenclador", verifyToken, async (req, res) =>
   try {
     const cabecera = getCabecera(req);
     if (!ROLES_STAFF.includes(cabecera.rol) || !tieneAreaCoseguro(cabecera)) return res.status(401).json("No autorizado");
-    const [prestaciones] = await mysqlConnection.promise().query(`${SQL_NOMENCLADOR} ORDER BY p.codigo`);
-    res.status(200).json({ prestaciones, puede_editar: ROLES_NOMENCLADOR.includes(cabecera.rol) });
+    const db = mysqlConnection.promise();
+    await aplicarArancelesProgramados(db);
+    const [filas] = await db.query(`${SQL_NOMENCLADOR} ORDER BY p.codigo`);
+    const programados = await obtenerArancelesProgramados(db);
+    const prestaciones = filas.map((fila) => ({ ...fila, programado: programados.get(Number(fila.id)) || null }));
+    res.status(200).json({ prestaciones, puede_editar: ROLES_NOMENCLADOR.includes(cabecera.rol), hoy: fechaCivilHoy() });
   } catch (error) {
     registrarErrorRuta(error);
     res.status(500).json("Error al obtener el nomenclador odontológico");
@@ -3914,6 +4102,7 @@ router.get("/coseguro/odontologia/nomenclador/:id/historial", verifyToken, async
     if (!ROLES_STAFF.includes(cabecera.rol) || !tieneAreaCoseguro(cabecera)) return res.status(401).json("No autorizado");
     const prestacionId = normalizarIdPositivo(req.params.id);
     if (!prestacionId) return res.status(400).json("ID inválido");
+    await aplicarArancelesProgramados(mysqlConnection.promise());
     const [historial] = await mysqlConnection.promise().query(
       `SELECT h.id, h.campo, h.valor_anterior, h.valor_nuevo, h.vigente_desde, h.fecha,
               u.nombre AS usuario_nombre, u.apellido AS usuario_apellido
@@ -3943,6 +4132,11 @@ router.post("/coseguro/odontologia/nomenclador", verifyToken, async (req, res) =
     if (!nombre) return res.status(400).json("Indicá el nombre de la prestación (hasta 160 caracteres)");
     if (importe === null) return res.status(400).json("El importe debe ser un monto no negativo, con hasta dos decimales");
     const vigenteDesde = normalizarVigencia(req.body.vigente_desde);
+    // Un código nuevo se puede imputar en cuanto existe: su arancel no puede empezar a regir después.
+    if (esVigenciaFutura(vigenteDesde)) {
+      return res.status(400).json("Un código nuevo rige desde que se carga: elegí la fecha de hoy o una anterior. Para un arancel futuro, cargalo y después programá el cambio.");
+    }
+    const porcentaje = normalizarPorcentajeReintegro(req.body.porcentaje_reintegro);
 
     connection = await mysqlConnection.promise().getConnection();
     await connection.beginTransaction();
@@ -3951,10 +4145,11 @@ router.post("/coseguro/odontologia/nomenclador", verifyToken, async (req, res) =
     if (existentes.length) throw crearErrorHttp(`El código ${codigo} ya existe en el nomenclador`, 409);
     const [[orden]] = await connection.query("SELECT COALESCE(MAX(orden), 0) + 10 AS siguiente FROM coseguro_odonto_prestacion");
     const [alta] = await connection.query(
-      "INSERT INTO coseguro_odonto_prestacion (codigo, nombre, importe, vigente_desde, orden) VALUES (?, ?, ?, ?, ?)",
-      [codigo, nombre, importe, vigenteDesde, orden.siguiente]
+      "INSERT INTO coseguro_odonto_prestacion (codigo, nombre, importe, porcentaje_reintegro, vigente_desde, orden) VALUES (?, ?, ?, ?, ?, ?)",
+      [codigo, nombre, importe, porcentaje, vigenteDesde, orden.siguiente]
     );
     await registrarCambioNomenclador(connection, cabecera, alta.insertId, "alta", null, importe, vigenteDesde);
+    if (porcentaje !== null) await registrarCambioNomenclador(connection, cabecera, alta.insertId, "porcentaje", null, porcentaje);
     await connection.commit();
     transaccionIniciada = false;
     res.status(201).json({ success: true, id: alta.insertId, message: `Código ${codigo} agregado al nomenclador` });
@@ -3984,23 +4179,33 @@ router.put("/coseguro/odontologia/nomenclador", verifyToken, async (req, res) =>
     if (cambios.some((cambio) => cambio.importe === null)) return res.status(400).json("Cada importe debe ser un monto no negativo, con hasta dos decimales");
     if (new Set(cambios.map((cambio) => cambio.id)).size !== cambios.length) return res.status(400).json("Hay códigos repetidos en la actualización");
 
+    // Lo que ya tenía que regir se aplica antes: el «arancel anterior» del historial es el real.
+    await aplicarArancelesProgramados(mysqlConnection.promise());
     connection = await mysqlConnection.promise().getConnection();
     await connection.beginTransaction();
     transaccionIniciada = true;
     const [actuales] = await connection.query(
-      `SELECT id, codigo, nombre, importe, activo FROM coseguro_odonto_prestacion
+      `SELECT ${COLUMNAS_PRESTACION_ODONTO} FROM coseguro_odonto_prestacion
        WHERE id IN (${cambios.map(() => "?").join(",")}) ORDER BY id FOR UPDATE`,
       cambios.map((cambio) => cambio.id)
     );
     if (actuales.length !== cambios.length) throw crearErrorHttp("Uno de los códigos ya no existe en el nomenclador", 404);
     let actualizados = 0;
+    let programados = 0;
     for (const actual of actuales) {
       const cambio = cambios.find((item) => item.id === actual.id);
-      if (await actualizarPrestacionOdontologica(connection, cabecera, actual, { importe: cambio.importe, vigente_desde: vigenteDesde })) actualizados += 1;
+      const resultado = await actualizarPrestacionOdontologica(connection, cabecera, actual, { importe: cambio.importe, vigente_desde: vigenteDesde });
+      if (resultado.actualizado) actualizados += 1;
+      if (resultado.programado) programados += 1;
     }
     await connection.commit();
     transaccionIniciada = false;
-    res.status(200).json({ success: true, actualizados, message: actualizados === 1 ? "Se actualizó 1 arancel" : `Se actualizaron ${actualizados} aranceles` });
+    const futura = esVigenciaFutura(vigenteDesde);
+    const cantidad = futura ? programados : actualizados;
+    const message = futura
+      ? (cantidad === 1 ? "Se programó 1 arancel" : `Se programaron ${cantidad} aranceles`)
+      : (cantidad === 1 ? "Se actualizó 1 arancel" : `Se actualizaron ${cantidad} aranceles`);
+    res.status(200).json({ success: true, actualizados, programados, vigente_desde: vigenteDesde, message });
   } catch (error) {
     if (connection && transaccionIniciada) {
       try { await connection.rollback(); } catch (rollbackError) { registrarErrorRuta(rollbackError); }
@@ -4012,7 +4217,103 @@ router.put("/coseguro/odontologia/nomenclador", verifyToken, async (req, res) =>
   }
 });
 
-// Edición de un código: nombre, importe (con su vigencia) y alta/baja. El código no cambia.
+// Porcentaje del arancel que se reintegra, para varios códigos a la vez. Rige para los
+// códigos que se imputen desde ahora: los trámites ya auditados conservan su porcentaje.
+// Va antes de la ruta «/:id» para que «porcentaje» no se lea como un id.
+router.put("/coseguro/odontologia/nomenclador/porcentaje", verifyToken, async (req, res) => {
+  let connection;
+  let transaccionIniciada = false;
+  try {
+    const cabecera = getCabecera(req);
+    if (!ROLES_NOMENCLADOR.includes(cabecera.rol) || !tieneAreaCoseguro(cabecera)) return res.status(401).json("No autorizado");
+    const pedidos = Array.isArray(req.body.ids) ? req.body.ids : null;
+    if (!pedidos || pedidos.length === 0 || pedidos.length > MAX_CODIGOS_POR_LOTE) return res.status(400).json("Indicá los códigos a los que se aplica el porcentaje");
+    const ids = pedidos.map((id) => normalizarIdPositivo(id));
+    if (ids.some((id) => !id)) return res.status(400).json("Uno de los códigos es inválido");
+    if (new Set(ids).size !== ids.length) return res.status(400).json("Hay códigos repetidos en la actualización");
+    if (req.body.porcentaje_reintegro === undefined) return res.status(400).json("Indicá el porcentaje de reintegro");
+    const porcentaje = normalizarPorcentajeReintegro(req.body.porcentaje_reintegro);
+
+    connection = await mysqlConnection.promise().getConnection();
+    await connection.beginTransaction();
+    transaccionIniciada = true;
+    const [actuales] = await connection.query(
+      `SELECT ${COLUMNAS_PRESTACION_ODONTO} FROM coseguro_odonto_prestacion
+       WHERE id IN (${ids.map(() => "?").join(",")}) ORDER BY id FOR UPDATE`,
+      ids
+    );
+    if (actuales.length !== ids.length) throw crearErrorHttp("Uno de los códigos ya no existe en el nomenclador", 404);
+    let actualizados = 0;
+    for (const actual of actuales) {
+      const resultado = await actualizarPrestacionOdontologica(connection, cabecera, actual, { porcentaje_reintegro: porcentaje });
+      if (resultado.actualizado) actualizados += 1;
+    }
+    await connection.commit();
+    transaccionIniciada = false;
+    res.status(200).json({
+      success: true,
+      actualizados,
+      porcentaje_reintegro: porcentaje,
+      message: actualizados === 1 ? "Se actualizó el porcentaje de 1 código" : `Se actualizó el porcentaje de ${actualizados} códigos`,
+    });
+  } catch (error) {
+    if (connection && transaccionIniciada) {
+      try { await connection.rollback(); } catch (rollbackError) { registrarErrorRuta(rollbackError); }
+    }
+    registrarErrorRuta(error);
+    res.status(error.statusCode || 500).json(error.statusCode ? error.message : "Error al actualizar el porcentaje de reintegro");
+  } finally {
+    if (connection) connection.release();
+  }
+});
+
+// Cancela el cambio de arancel programado de un código: sigue rigiendo el arancel de hoy.
+router.delete("/coseguro/odontologia/nomenclador/:id/programado", verifyToken, async (req, res) => {
+  let connection;
+  let transaccionIniciada = false;
+  try {
+    const cabecera = getCabecera(req);
+    if (!ROLES_NOMENCLADOR.includes(cabecera.rol) || !tieneAreaCoseguro(cabecera)) return res.status(401).json("No autorizado");
+    const prestacionId = normalizarIdPositivo(req.params.id);
+    if (!prestacionId) return res.status(400).json("ID inválido");
+
+    // Si la fecha ya llegó, el cambio se aplica y deja de ser cancelable.
+    await aplicarArancelesProgramados(mysqlConnection.promise());
+    connection = await mysqlConnection.promise().getConnection();
+    await connection.beginTransaction();
+    transaccionIniciada = true;
+    const [actuales] = await connection.query(
+      `SELECT ${COLUMNAS_PRESTACION_ODONTO} FROM coseguro_odonto_prestacion WHERE id = ? FOR UPDATE`, [prestacionId]
+    );
+    if (actuales.length === 0) throw crearErrorHttp("El código no existe en el nomenclador", 404);
+    const [pendientes] = await connection.query(
+      "SELECT id, importe, vigente_desde FROM coseguro_odonto_arancel_programado WHERE prestacion_id = ? AND estado = ? FOR UPDATE",
+      [prestacionId, PROGRAMADO.PENDIENTE]
+    );
+    if (pendientes.length === 0) throw crearErrorHttp(`El código ${actuales[0].codigo} no tiene un cambio programado: puede que ya esté rigiendo`, 409);
+    await connection.query(
+      "UPDATE coseguro_odonto_arancel_programado SET estado = ?, fecha_resolucion = NOW(), resuelto_usuario_id = ? WHERE prestacion_id = ? AND estado = ?",
+      [PROGRAMADO.CANCELADO, cabecera.id || null, prestacionId, PROGRAMADO.PENDIENTE]
+    );
+    for (const pendiente of pendientes) {
+      await registrarCambioNomenclador(connection, cabecera, prestacionId, "programado_cancelado", pendiente.importe, null, normalizarFecha(pendiente.vigente_desde));
+    }
+    await connection.commit();
+    transaccionIniciada = false;
+    res.status(200).json({ success: true, message: `Se canceló el cambio programado del código ${actuales[0].codigo}` });
+  } catch (error) {
+    if (connection && transaccionIniciada) {
+      try { await connection.rollback(); } catch (rollbackError) { registrarErrorRuta(rollbackError); }
+    }
+    registrarErrorRuta(error);
+    res.status(error.statusCode || 500).json(error.statusCode ? error.message : "Error al cancelar el cambio programado");
+  } finally {
+    if (connection) connection.release();
+  }
+});
+
+// Edición de un código: nombre, importe (con su vigencia), porcentaje de reintegro y
+// alta/baja. El código no cambia.
 router.put("/coseguro/odontologia/nomenclador/:id", verifyToken, async (req, res) => {
   let connection;
   let transaccionIniciada = false;
@@ -4031,26 +4332,32 @@ router.put("/coseguro/odontologia/nomenclador/:id", verifyToken, async (req, res
       if (cambios.importe === null) return res.status(400).json("El importe debe ser un monto no negativo, con hasta dos decimales");
       cambios.vigente_desde = normalizarVigencia(req.body.vigente_desde);
     }
+    if (req.body.porcentaje_reintegro !== undefined) cambios.porcentaje_reintegro = normalizarPorcentajeReintegro(req.body.porcentaje_reintegro);
     if (req.body.activo !== undefined) cambios.activo = normalizarBooleanoOpcional(req.body.activo, "Estado del código") ? 1 : 0;
     if (req.body.codigo !== undefined) {
       const codigo = normalizarCodigoOdontologico(req.body.codigo);
       cambios.codigoPedido = codigo || "";
     }
 
+    if (cambios.importe !== undefined) await aplicarArancelesProgramados(mysqlConnection.promise());
     connection = await mysqlConnection.promise().getConnection();
     await connection.beginTransaction();
     transaccionIniciada = true;
     const [actuales] = await connection.query(
-      "SELECT id, codigo, nombre, importe, activo FROM coseguro_odonto_prestacion WHERE id = ? FOR UPDATE", [prestacionId]
+      `SELECT ${COLUMNAS_PRESTACION_ODONTO} FROM coseguro_odonto_prestacion WHERE id = ? FOR UPDATE`, [prestacionId]
     );
     if (actuales.length === 0) throw crearErrorHttp("El código no existe en el nomenclador", 404);
     if (cambios.codigoPedido !== undefined && cambios.codigoPedido !== actuales[0].codigo) {
       throw crearErrorHttp("El código de una prestación no se modifica: dalo de baja y cargá uno nuevo", 400);
     }
-    const huboCambios = await actualizarPrestacionOdontologica(connection, cabecera, actuales[0], cambios);
+    const resultado = await actualizarPrestacionOdontologica(connection, cabecera, actuales[0], cambios);
     await connection.commit();
     transaccionIniciada = false;
-    res.status(200).json({ success: true, message: huboCambios ? `Código ${actuales[0].codigo} actualizado` : "No había cambios para guardar" });
+    const codigo = actuales[0].codigo;
+    const message = resultado.programado
+      ? `Cambio de arancel del código ${codigo} programado`
+      : resultado.actualizado ? `Código ${codigo} actualizado` : "No había cambios para guardar";
+    res.status(200).json({ success: true, programado: resultado.programado, message });
   } catch (error) {
     if (connection && transaccionIniciada) {
       try { await connection.rollback(); } catch (rollbackError) { registrarErrorRuta(rollbackError); }
@@ -5432,6 +5739,9 @@ router.__test = Object.freeze({
   etiquetaAdjunto,
   normalizarItemsOdontologia,
   normalizarCodigoOdontologico,
+  normalizarPorcentajeReintegro,
+  esVigenciaFutura,
+  aplicarArancelesProgramados,
   resumirImputacionOdontologica,
   puedeImputarOdontologia,
   puedeUsarNotasInternas,
