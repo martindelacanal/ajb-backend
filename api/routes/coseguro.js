@@ -2018,8 +2018,14 @@ async function validarDatosSolicitud(db, cabecera, body, opciones) {
   const esStaff = ROLES_GESTION.includes(cabecera.rol);
 
   // Categoría general: la elige el afiliado; el personal conserva la de la solicitud.
-  const categoriaInformada = cabecera.rol === "afiliado" && valorOpcionalInformado(body.categoria_codigo);
-  const categoria = categoriaPorCodigo(categoriaInformada ? body.categoria_codigo : opciones.categoriaActual);
+  // Un trámite que ya tiene categoría la mantiene aunque el afiliado no la reenvíe: de
+  // lo contrario, omitiéndola podría elegir por su cuenta una prestación técnica con
+  // las casillas (más livianas) de la categoría y sin reabrir la clasificación.
+  const categoriaEntrada = cabecera.rol === "afiliado" && valorOpcionalInformado(body.categoria_codigo)
+    ? body.categoria_codigo
+    : opciones.categoriaActual;
+  const categoriaInformada = cabecera.rol === "afiliado" && valorOpcionalInformado(categoriaEntrada);
+  const categoria = categoriaPorCodigo(categoriaEntrada);
   if (categoriaInformada && !categoria) errores.push("Elegí una categoría válida");
   const tipoGeneralId = categoria && !categoria.elige_prestacion ? await tipoGeneralDeCategoria(db, categoria.codigo) : null;
   // Subsidios (cada uno pide documentación distinta) o un rubro sin cuenta general:

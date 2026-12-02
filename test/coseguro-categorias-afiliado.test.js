@@ -101,6 +101,32 @@ test("al corregir un trámite ya clasificado, el afiliado conserva la prestació
   assert.deepEqual(cambiada.adjuntos.filter((adjunto) => adjunto.requerido === 1).map((adjunto) => adjunto.key), ["TICKET_FISCAL", "RECETA"]);
 });
 
+test("un trámite con categoría la conserva aunque el afiliado no la reenvíe: no puede elegir la prestación", async () => {
+  const fake = db({ conceptos: { 12: [{ id: 5, nombre: "Consulta" }] } });
+  // Clasificado por el personal como 12; el afiliado omite la categoría y pide otra prestación.
+  const opciones = { categoriaActual: "631.400", tipoActualId: 44, clasificacionActual: 0, conceptosActuales: [] };
+  const intento = await validarDatosSolicitud(fake, { rol: "afiliado" },
+    solicitud({ tipo_reintegro_id: 12, concepto_ids: [5], comprobante_pto_venta: "00001", comprobante_numero: "00004521", emisor_cuit: "20301112220" }), opciones);
+  assert.deepEqual(intento.errores, []);
+  // Vuelve a la cuenta general de su categoría y queda otra vez para clasificar.
+  assert.equal(intento.datos.tipo_reintegro_id, 44);
+  assert.equal(intento.datos.categoria_codigo, "631.400");
+  assert.equal(intento.datos.clasificacion_pendiente, 1);
+  assert.deepEqual(intento.concepto_ids, []);
+
+  // Sin tocar la prestación, corrige sus datos y todo queda como estaba.
+  const sinCambios = await validarDatosSolicitud(fake, { rol: "afiliado" }, solicitud({ tipo_reintegro_id: 44 }), opciones);
+  assert.deepEqual(sinCambios.errores, []);
+  assert.equal(sinCambios.datos.tipo_reintegro_id, 44);
+  assert.equal(sinCambios.datos.clasificacion_pendiente, 0);
+
+  // En Subsidios tampoco puede salirse de la categoría.
+  const subsidio = { categoriaActual: "511.700", tipoActualId: 7, clasificacionActual: 0, conceptosActuales: [] };
+  const fuera = await validarDatosSolicitud(fake, { rol: "afiliado" },
+    solicitud({ tipo_reintegro_id: 12, concepto_ids: [5], comprobante_pto_venta: "00001", comprobante_numero: "00004521", emisor_cuit: "20301112220" }), subsidio);
+  assert.ok(fuera.errores.some((error) => /no corresponde a la categoría/.test(error)));
+});
+
 test("el personal clasifica: conserva la categoría y las casillas del afiliado y cierra la clasificación", async () => {
   const opciones = { categoriaActual: "631.200", tipoActualId: 48, clasificacionActual: 1, conceptosActuales: [] };
   const sinClasificar = await validarDatosSolicitud(db(), { rol: "departamental" }, solicitud({ tipo_reintegro_id: 48 }), opciones);
