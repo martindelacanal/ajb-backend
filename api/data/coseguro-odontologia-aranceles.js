@@ -1,0 +1,39 @@
+"use strict";
+
+// Fuente: Aranceles_Odontologicos_2024.xlsx, hoja «Aranceles», entregado por el cliente.
+// «ARANCELES ODONTOLÓGICOS A PARTIR DEL 1 DE JUNIO DE 2024».
+// Es sólo la carga inicial: desde entonces el nomenclador se mantiene en la pantalla
+// «Nomenclador odontológico» (el código es fijo; el valor y el nombre se actualizan ahí).
+const VIGENCIA_INICIAL = "2024-06-01";
+
+const ARANCELES_INICIALES = [
+  ["040102", "INCRUSTACIONES", 30000],
+  ["040104", "CORONA COLADA", 45000],
+  ["040105", "CORONA VENEER", 60000],
+  ["040108", "PERNO MUÑON SIMPLE", 20000],
+  ["040109", "PERNO MUÑON SECCIONADO", 30000],
+  ["040110", "TRAMO DE PUENTE COLADO", 70000],
+  ["040111", "CORONA ACRILICA DEFINITIVA", 40000],
+  ["040112", "CORONA ACRILICA PROVISORIA", 20000],
+  ["040113", "CORONA DEFINITIVA PORC/ZIRC", 85000],
+  ["040201", "PPR ACRILICO MENOS 5 DTES", 60000],
+  ["040202", "PPR ACRILICO MAS DE 5 DTES", 70000],
+  ["040203", "PPR CR/CO HASTA 5 DTES", 90000],
+  ["040204", "PPR CR/CO MAS DE 5 DTES", 100000],
+  ["040206", "PPR DEFLEX", 80000],
+  ["040301", "PROTESIS COMPLETA SUPERIOR", 100000],
+  ["040302", "PROTESIS COMPLETA INFERIOR", 100000],
+  ["040401", "COMPOSTURA SIMPLE", 30000],
+  ["040402", "IDEM ANT MAS 1 DT", 40000],
+  ["040403", "IDEM ANT MAS 1 RET", 40000],
+  ["040404", "IDEM ANT MAS 1 DTE Y 1 RET", 50000],
+  ["040409", "CARILLAS", 40000],
+  ["040410", "REBASADO", 40000],
+  ["040412", "PLACA DE BRUXISMO", 45000],
+  ["040510", "IMPLANTE", 80000],
+  ["060300", "ORTOPEDIA/ORTODONCIA", 120000],
+  ["080300", "PERIODONTITIS LEVE AMB.ARC.", 30000],
+  ["080400", "PERIODONTITIS GRAVE AMB.ARC.", 50000],
+].map(([codigo, nombre, importe], indice) => ({ codigo, nombre, importe, orden: (indice + 1) * 10 }));
+
+module.exports = { ARANCELES_INICIALES, VIGENCIA_INICIAL };

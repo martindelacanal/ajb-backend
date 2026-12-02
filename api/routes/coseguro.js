@@ -15,6 +15,12 @@
  */
 const { GRUPOS, normalizarCicCodigo, conGrupoVisual } = require("../data/coseguro-catalogo-631");
 const { LIMITES_ARCHIVOS, ADJUNTO_OTROS, completarAdjuntos } = require("../data/coseguro-limites-archivos");
+const {
+  CATEGORIAS: CATEGORIAS_AFILIADO,
+  GRUPO_ODONTOLOGIA,
+  adjuntosEfectivos,
+  categoriaPorCodigo,
+} = require("../data/coseguro-categorias-afiliado");
 const express = require("express");
 const { exigirAltaParaUsuario } = require("../security/restricciones-cuenta");
 const { notificarParticipantesChat } = require("../services/chat-notificaciones");
@@ -175,7 +181,7 @@ function extensionSegura(nombre, mime) {
 const SLOTS_VALIDOS = [
   "RECETA", "TICKET_FISCAL", "TROQUEL", "DETALLE_COMPRA", "PRESCRIPCION", "FACTURA",
   "BONO_FRENTE", "BONO_DORSO", "PARTIDA_NACIMIENTO", "DNI_RECIEN_NACIDO", "COMPROBANTE",
-  "DOCUMENTACION", "EXTRA", ADJUNTO_OTROS.key,
+  "DOCUMENTACION", "EXTRA", "INFORME", "ESTUDIOS", ADJUNTO_OTROS.key,
 ];
 
 // Cortar el lote mientras se recibe evita almacenar hasta 100 MB antes de validarlo.
@@ -722,10 +728,10 @@ async function validarSolicitudParaAprobacionDepartamental(db, cabecera, solicit
   const validacion = await validarDatosSolicitud(db, cabecera, {
     ...solicitud, concepto_ids: conceptos.map((c) => c.concepto_id),
     fecha_comprobante: solicitud.fecha_comprobante instanceof Date ? moment(solicitud.fecha_comprobante).format("YYYY-MM-DD") : solicitud.fecha_comprobante,
-  }, { usuarioId: solicitud.usuario_id, fechaOriginal: solicitud.fecha_comprobante });
+  }, { usuarioId: solicitud.usuario_id, fechaOriginal: solicitud.fecha_comprobante, categoriaActual: solicitud.categoria_codigo });
   const [archivos] = await db.query("SELECT id, tipo_adjunto, sha256, archivo, tamanio FROM coseguro_archivo WHERE solicitud_id = ? FOR UPDATE", [solicitud.id]);
   if (!archivos.length) validacion.errores.push("La solicitud debe conservar al menos un comprobante adjunto");
-  for (const adjunto of validacion.tipo?.adjuntos_config || []) {
+  for (const adjunto of validacion.tipo ? validacion.adjuntos : []) {
     if (Number(adjunto.requerido) === 1 && !archivos.some((archivo) => archivo.tipo_adjunto === adjunto.key)) validacion.errores.push(`Falta adjuntar: ${adjunto.label}`);
   }
   if (validacion.errores.length) throw crearErrorHttp(validacion.errores.join(" | "), 400);
@@ -1224,6 +1230,257 @@ async function constatarArcaAutomatico(solicitudId) {
 }
 
 // ---------------------------------------------------------------------------
+// Categorías generales del afiliado (api/data/coseguro-categorias-afiliado.js)
+// ---------------------------------------------------------------------------
+// Cuenta general («00») del rubro: con ella nace la solicitud cargada por categoría.
+async function tipoGeneralDeCategoria(db, codigo) {
+  const [filas] = await db.query(
+    `SELECT t.id FROM coseguro_tipo_reintegro t
+     INNER JOIN coseguro_imputacion i ON i.id = t.imputacion_id
+     WHERE i.codigo = ? AND t.activo = 1 ORDER BY t.id LIMIT 1`,
+    [codigo]
+  );
+  return filas[0]?.id ?? null;
+}
+
+function grupoDelTipo(tipo) {
+  return tipo ? conGrupoVisual(tipo).grupo_codigo ?? null : null;
+}
+
+// Etiquetas de las casillas propias de las categorías, para nombrar un archivo aunque
+// la prestación actual de la solicitud no tenga esa casilla.
+const ETIQUETAS_ADJUNTOS_CATEGORIA = new Map();
+for (const categoria of CATEGORIAS_AFILIADO) {
+  for (const adjunto of categoria.adjuntos) {
+    if (!ETIQUETAS_ADJUNTOS_CATEGORIA.has(adjunto.key)) ETIQUETAS_ADJUNTOS_CATEGORIA.set(adjunto.key, adjunto.label);
+  }
+}
+
+function etiquetaAdjunto(key, config) {
+  if (key === ADJUNTO_OTROS.key) return ADJUNTO_OTROS.label;
+  return (config || []).find((adjunto) => adjunto.key === key)?.label || ETIQUETAS_ADJUNTOS_CATEGORIA.get(key) || key;
+}
+
+// Datos de presentación de la categoría: grupo actual de la prestación, nombre que ve
+// el afiliado y si la prestación sigue siendo la cuenta general (sin clasificar).
+function resumenCategoria(fila) {
+  const grupoCodigo = grupoDelTipo({ cic_codigo: fila.tipo_cic_codigo, grupo_codigo: fila.tipo_grupo_codigo });
+  const categoria = categoriaPorCodigo(fila.categoria_codigo);
+  return {
+    grupo_codigo: grupoCodigo,
+    categoria_nombre: (categoriaPorCodigo(grupoCodigo) || categoria)?.nombre || null,
+    tipo_es_general: Boolean(categoria && !categoria.elige_prestacion && normalizarCicCodigo(fila.tipo_cic_codigo) === categoria.codigo),
+    clasificacion_pendiente: Number(fila.clasificacion_pendiente) === 1 ? 1 : 0,
+  };
+}
+
+async function idsTiposDelGrupo(db, grupoCodigo) {
+  const [tipos] = await db.query(
+    `SELECT t.id, t.grupo_codigo, i.codigo AS cic_codigo
+     FROM coseguro_tipo_reintegro t LEFT JOIN coseguro_imputacion i ON i.id = t.imputacion_id`
+  );
+  return tipos.filter((tipo) => grupoDelTipo(tipo) === grupoCodigo).map((tipo) => tipo.id);
+}
+
+// Filtros por rubro y por «sin clasificar»: los mismos en el listado y en la exportación.
+async function condicionesClasificacion(db, filtros) {
+  const condiciones = [];
+  const params = [];
+  const grupoCodigo = normalizarTexto(filtros.grupo_codigo);
+  if (grupoCodigo) {
+    if (!GRUPOS.some((grupo) => grupo.codigo === grupoCodigo)) throw crearErrorHttp("Rubro inválido", 400);
+    const ids = await idsTiposDelGrupo(db, grupoCodigo);
+    condiciones.push(ids.length ? `s.tipo_reintegro_id IN (${ids.map(() => "?").join(",")})` : "1 = 0");
+    params.push(...ids);
+  }
+  if (normalizarBooleanoOpcional(filtros.sin_clasificar, "Filtro de clasificación")) {
+    condiciones.push("s.clasificacion_pendiente = 1");
+  }
+  return { condiciones, params };
+}
+
+// ---------------------------------------------------------------------------
+// Notas internas: sólo para el personal. Viven en su propia tabla para que ninguna
+// consulta del hilo que ve el afiliado (coseguro_observacion) pueda traerlas.
+// ---------------------------------------------------------------------------
+const MAX_NOTA_INTERNA = 2000;
+
+function normalizarNotaInterna(valor) {
+  const nota = normalizarTexto(valor);
+  if (nota && nota.length > MAX_NOTA_INTERNA) {
+    throw crearErrorHttp(`La nota interna puede tener hasta ${MAX_NOTA_INTERNA} caracteres`, 400);
+  }
+  return nota;
+}
+
+function puedeUsarNotasInternas(cabecera, solicitud) {
+  return ROLES_STAFF.includes(cabecera.rol) && tieneAreaCoseguro(cabecera) && puedeVerSolicitud(cabecera, solicitud);
+}
+
+async function listarNotasInternas(db, solicitudId) {
+  const [notas] = await db.query(
+    `SELECT n.id, n.usuario_id, n.usuario_rol, n.mensaje, n.estado_id, n.fecha_creacion,
+            u.nombre AS usuario_nombre, u.apellido AS usuario_apellido, e.nombre AS estado_nombre
+     FROM coseguro_nota_interna n
+     LEFT JOIN usuario u ON u.id = n.usuario_id
+     LEFT JOIN coseguro_estado e ON e.id = n.estado_id
+     WHERE n.solicitud_id = ?
+     ORDER BY n.fecha_creacion ASC, n.id ASC`,
+    [solicitudId]
+  );
+  return notas;
+}
+
+async function guardarNotaInterna(connection, cabecera, solicitudId, mensaje, estadoId) {
+  await connection.query(
+    "INSERT INTO coseguro_nota_interna (solicitud_id, usuario_id, usuario_rol, mensaje, estado_id) VALUES (?, ?, ?, ?, ?)",
+    [solicitudId, cabecera.id, cabecera.rol, mensaje, estadoId]
+  );
+}
+
+// ---------------------------------------------------------------------------
+// Odontología: nomenclador (código fijo, importe actualizable) e imputación de
+// códigos a cada reintegro. La imputación guarda una foto del código, el nombre y el
+// arancel: actualizar el nomenclador no altera los trámites ya auditados.
+// ---------------------------------------------------------------------------
+const ROLES_NOMENCLADOR = ["admin", "admin-central"];
+const ESTADOS_IMPUTACION_ODONTOLOGICA = [
+  ESTADO.INICIADA, ESTADO.REVISAR, ESTADO.REVISADA, ESTADO.APROBADA_DEPTO, ESTADO.APROBADA_CENTRAL,
+];
+const MAX_ITEMS_ODONTOLOGIA = 40;
+
+function puedeImputarOdontologia(cabecera, solicitud) {
+  return ROLES_GESTION.includes(cabecera.rol) && tieneAreaCoseguro(cabecera) && puedeVerSolicitud(cabecera, solicitud) &&
+    ESTADOS_IMPUTACION_ODONTOLOGICA.includes(solicitud.estado_id);
+}
+
+function esSolicitudOdontologica(solicitud, grupoCodigo) {
+  return grupoCodigo === GRUPO_ODONTOLOGIA || solicitud.categoria_codigo === GRUPO_ODONTOLOGIA;
+}
+
+function normalizarCodigoOdontologico(valor) {
+  const codigo = String(valor ?? "").trim().toUpperCase();
+  return /^[0-9A-Z][0-9A-Z.\-]{1,19}$/.test(codigo) ? codigo : null;
+}
+
+function normalizarNombreOdontologico(valor) {
+  const nombre = normalizarTexto(valor);
+  return nombre && nombre.length <= 160 ? nombre.replace(/\s+/g, " ") : null;
+}
+
+function fechaCivilHoy() {
+  return moment().utcOffset(-180).format("YYYY-MM-DD");
+}
+
+function normalizarVigencia(valor) {
+  if (!valorOpcionalInformado(valor)) return fechaCivilHoy();
+  const fecha = normalizarFecha(valor);
+  if (!fecha) throw crearErrorHttp("La fecha de vigencia es inválida", 400);
+  return fecha;
+}
+
+function normalizarItemsOdontologia(valor) {
+  const items = typeof valor === "string" ? parseJsonSeguro(valor) : valor;
+  if (!Array.isArray(items) || items.length > MAX_ITEMS_ODONTOLOGIA) {
+    throw crearErrorHttp(`Indicá hasta ${MAX_ITEMS_ODONTOLOGIA} códigos odontológicos`, 400);
+  }
+  return items.map((item) => {
+    const prestacionId = normalizarIdPositivo(item?.prestacion_id);
+    const cantidad = item?.cantidad === undefined || item?.cantidad === null || item?.cantidad === ""
+      ? 1 : normalizarEnteroSeguro(item.cantidad, { minimo: 1, maximo: 99 });
+    const detalle = normalizarTexto(item?.detalle);
+    if (!prestacionId) throw crearErrorHttp("Código odontológico inválido", 400);
+    if (cantidad === null) throw crearErrorHttp("La cantidad de cada código debe ser un entero entre 1 y 99", 400);
+    if (detalle && detalle.length > 160) throw crearErrorHttp("La aclaración de cada código puede tener hasta 160 caracteres", 400);
+    return { prestacion_id: prestacionId, cantidad, detalle };
+  });
+}
+
+function resumirImputacionOdontologica(items) {
+  let totalCentavos = 0;
+  const salida = items.map((item) => {
+    const subtotalCentavos = (importeACentavos(item.importe_unitario) || 0) * Number(item.cantidad || 0);
+    totalCentavos += subtotalCentavos;
+    return { ...item, subtotal: centavosANumero(subtotalCentavos) };
+  });
+  return { items: salida, total: centavosANumero(totalCentavos) };
+}
+
+async function obtenerImputacionOdontologica(db, solicitudId) {
+  const [items] = await db.query(
+    `SELECT so.id, so.prestacion_id, so.codigo, so.nombre, so.cantidad, so.importe_unitario, so.detalle,
+            so.usuario_id, so.fecha_creacion, u.nombre AS usuario_nombre, u.apellido AS usuario_apellido,
+            p.importe AS importe_vigente, p.activo AS prestacion_activa
+     FROM coseguro_solicitud_odonto so
+     INNER JOIN coseguro_odonto_prestacion p ON p.id = so.prestacion_id
+     LEFT JOIN usuario u ON u.id = so.usuario_id
+     WHERE so.solicitud_id = ?
+     ORDER BY so.id`,
+    [solicitudId]
+  );
+  return resumirImputacionOdontologica(items);
+}
+
+function textoImputacionOdontologica(items) {
+  return items.map((item) => `${item.codigo} ×${item.cantidad}${item.detalle ? ` (${item.detalle})` : ""}`).join(", ") || "(sin códigos)";
+}
+
+const SQL_NOMENCLADOR = `SELECT p.id, p.codigo, p.nombre, p.importe, p.vigente_desde, p.activo, p.orden, p.fecha_modificacion,
+        (SELECT COUNT(DISTINCT so.solicitud_id) FROM coseguro_solicitud_odonto so WHERE so.prestacion_id = p.id) AS usos
+   FROM coseguro_odonto_prestacion p`;
+
+async function registrarCambioNomenclador(connection, cabecera, prestacionId, campo, anterior, nuevo, vigenteDesde = null) {
+  await connection.query(
+    `INSERT INTO coseguro_odonto_prestacion_historial (prestacion_id, usuario_id, campo, valor_anterior, valor_nuevo, vigente_desde)
+     VALUES (?, ?, ?, ?, ?, ?)`,
+    [prestacionId, cabecera.id || null, campo, anterior === null || anterior === undefined ? null : String(anterior),
+      nuevo === null || nuevo === undefined ? null : String(nuevo), vigenteDesde]
+  );
+}
+
+// Aplica a una fila bloqueada los cambios pedidos y deja constancia de cada uno.
+async function actualizarPrestacionOdontologica(connection, cabecera, actual, cambios) {
+  const sets = [];
+  const params = [];
+  const cambioImporte = cambios.importe !== undefined && importeACentavos(cambios.importe) !== importeACentavos(actual.importe);
+  if (cambioImporte) {
+    sets.push("importe = ?", "vigente_desde = ?");
+    params.push(cambios.importe, cambios.vigente_desde);
+    await registrarCambioNomenclador(connection, cabecera, actual.id, "importe", actual.importe, cambios.importe, cambios.vigente_desde);
+  }
+  if (cambios.nombre !== undefined && cambios.nombre !== actual.nombre) {
+    sets.push("nombre = ?");
+    params.push(cambios.nombre);
+    await registrarCambioNomenclador(connection, cabecera, actual.id, "nombre", actual.nombre, cambios.nombre);
+  }
+  if (cambios.activo !== undefined && cambios.activo !== Number(actual.activo)) {
+    sets.push("activo = ?");
+    params.push(cambios.activo);
+    await registrarCambioNomenclador(connection, cabecera, actual.id, "activo", Number(actual.activo), cambios.activo);
+  }
+  if (!sets.length) return false;
+  await connection.query(`UPDATE coseguro_odonto_prestacion SET ${sets.join(", ")} WHERE id = ?`, [...params, actual.id]);
+  return true;
+}
+
+function categoriasParaCatalogo(tipos) {
+  return CATEGORIAS_AFILIADO.map((categoria) => {
+    if (!tipos.some((tipo) => tipo.grupo_codigo === categoria.codigo)) return null;
+    const general = categoria.elige_prestacion ? null : tipos.find((tipo) => normalizarCicCodigo(tipo.cic_codigo) === categoria.codigo);
+    return {
+      codigo: categoria.codigo,
+      nombre: categoria.nombre,
+      descripcion: categoria.descripcion,
+      icono: categoria.icono,
+      tipo_reintegro_id: general?.id ?? null,
+      // Sin cuenta general activa, el afiliado elige la prestación como hasta ahora.
+      elige_prestacion: !general,
+      adjuntos_config: general ? categoria.adjuntos : [],
+    };
+  }).filter(Boolean);
+}
+
+// ---------------------------------------------------------------------------
 // GET /coseguro/catalogos — estados, tipos, conceptos, imputaciones, departamentales
 // ---------------------------------------------------------------------------
 router.get("/coseguro/catalogos", verifyToken, async (req, res) => {
@@ -1265,10 +1522,12 @@ router.get("/coseguro/catalogos", verifyToken, async (req, res) => {
       nombre_visible: cabecera.rol === "afiliado" && e.nombre_afiliado ? e.nombre_afiliado : e.nombre,
     }));
 
+    const tiposSalida = tipos.map((t) => ({ ...conGrupoVisual(t), adjuntos_config: completarAdjuntos(parseJsonSeguro(t.adjuntos_config)) }));
     res.status(200).json({
       estados: estadosSalida,
       grupos: GRUPOS,
-      tipos_reintegro: tipos.map((t) => ({ ...conGrupoVisual(t), adjuntos_config: completarAdjuntos(parseJsonSeguro(t.adjuntos_config)) })),
+      categorias_afiliado: categoriasParaCatalogo(tiposSalida),
+      tipos_reintegro: tiposSalida,
       conceptos,
       imputaciones,
       departamentales,
@@ -1758,22 +2017,52 @@ async function validarDatosSolicitud(db, cabecera, body, opciones) {
   const advertencias = [];
   const esStaff = ROLES_GESTION.includes(cabecera.rol);
 
-  const tipoReintegroId = normalizarIdPositivo(body.tipo_reintegro_id);
-  if (!tipoReintegroId) errores.push("Seleccioná el tipo de reintegro");
+  // Categoría general: la elige el afiliado; el personal conserva la de la solicitud.
+  const categoriaInformada = cabecera.rol === "afiliado" && valorOpcionalInformado(body.categoria_codigo);
+  const categoria = categoriaPorCodigo(categoriaInformada ? body.categoria_codigo : opciones.categoriaActual);
+  if (categoriaInformada && !categoria) errores.push("Elegí una categoría válida");
+  const tipoGeneralId = categoria && !categoria.elige_prestacion ? await tipoGeneralDeCategoria(db, categoria.codigo) : null;
+  // Subsidios (cada uno pide documentación distinta) o un rubro sin cuenta general:
+  // la prestación se elige dentro de la categoría.
+  const eligePrestacion = !categoria || categoria.elige_prestacion || !tipoGeneralId;
+  const cargaPorCategoria = Boolean(categoriaInformada && categoria && !eligePrestacion);
+
+  let tipoReintegroId = normalizarIdPositivo(body.tipo_reintegro_id);
+  // El afiliado que carga por categoría no elige prestación: va la cuenta general del
+  // rubro, salvo que esté corrigiendo un trámite que el personal ya clasificó.
+  let conservaClasificacion = false;
+  if (cargaPorCategoria) {
+    conservaClasificacion = categoria.codigo === opciones.categoriaActual && tipoReintegroId !== null &&
+      idsPositivosIguales(tipoReintegroId, opciones.tipoActualId);
+    if (!conservaClasificacion) tipoReintegroId = tipoGeneralId;
+  }
+  if (!tipoReintegroId) errores.push(categoriaInformada && categoria ? "Elegí qué trámite querés iniciar" : "Seleccioná el tipo de reintegro");
 
   let tipo = null;
   if (tipoReintegroId) {
     const [tipos] = await db.query(
-      "SELECT id, nombre, requiere_pto_venta, CAST(adjuntos_config AS CHAR) AS adjuntos_config, imputacion_id, imputacion_detalle_id, modo_cobertura, porcentaje_cobertura, tope_reintegro FROM coseguro_tipo_reintegro WHERE id = ? AND activo = 1",
+      `SELECT t.id, t.nombre, t.requiere_pto_venta, CAST(t.adjuntos_config AS CHAR) AS adjuntos_config, t.imputacion_id, t.imputacion_detalle_id,
+              t.modo_cobertura, t.porcentaje_cobertura, t.tope_reintegro, t.grupo_codigo, i.codigo AS cic_codigo
+       FROM coseguro_tipo_reintegro t LEFT JOIN coseguro_imputacion i ON i.id = t.imputacion_id
+       WHERE t.id = ? AND t.activo = 1`,
       [tipoReintegroId]
     );
     if (tipos.length === 0) errores.push("Tipo de reintegro inválido");
     else tipo = { ...tipos[0], adjuntos_config: parseJsonSeguro(tipos[0].adjuntos_config) || [] };
   }
+  if (categoriaInformada && categoria && eligePrestacion && tipo && grupoDelTipo(tipo) !== categoria.codigo) {
+    errores.push("El trámite elegido no corresponde a la categoría");
+  }
+  // Mientras la prestación siga siendo la cuenta general, el comprobante puede ser un
+  // bono sin punto de venta ni CUIT: esos datos se exigen al clasificar.
+  const cargaGeneral = Boolean(categoria && !eligePrestacion && tipo && idsPositivosIguales(tipo.id, tipoGeneralId));
 
   let conceptoIds = [];
   const conceptosInformados = body.concepto_ids !== undefined ? body.concepto_ids : body.concepto_id;
-  if (valorOpcionalInformado(conceptosInformados) && conceptosInformados !== "[]" && !(Array.isArray(conceptosInformados) && conceptosInformados.length === 0)) {
+  if (cargaPorCategoria) {
+    // El afiliado no elige conceptos: conserva los que haya clasificado el personal.
+    conceptoIds = conservaClasificacion ? (opciones.conceptosActuales || []).map(normalizarIdPositivo).filter(Boolean) : [];
+  } else if (valorOpcionalInformado(conceptosInformados) && conceptosInformados !== "[]" && !(Array.isArray(conceptosInformados) && conceptosInformados.length === 0)) {
     conceptoIds = normalizarListaIdsPositivos(conceptosInformados, { maximoItems: 16 });
     if (!conceptoIds) { errores.push("Conceptos inválidos"); conceptoIds = []; }
   }
@@ -1782,7 +2071,7 @@ async function validarDatosSolicitud(db, cabecera, body, opciones) {
       "SELECT id, nombre FROM coseguro_concepto WHERE tipo_reintegro_id = ? AND activo = 1 ORDER BY nombre", [tipoReintegroId]
     );
     const idsPermitidos = new Set(conceptosPermitidos.map((concepto) => concepto.id));
-    if (conceptosPermitidos.length && !conceptoIds.length) errores.push("Seleccioná al menos un concepto");
+    if (conceptosPermitidos.length && !conceptoIds.length && !cargaPorCategoria) errores.push("Seleccioná al menos un concepto");
     if (conceptoIds.some((id) => !idsPermitidos.has(id))) errores.push("Los conceptos deben pertenecer al tipo de reintegro elegido");
     conceptoIds.sort((a, b) => conceptosPermitidos.findIndex((c) => c.id === a) - conceptosPermitidos.findIndex((c) => c.id === b));
   }
@@ -1809,7 +2098,7 @@ async function validarDatosSolicitud(db, cabecera, body, opciones) {
     }
   }
 
-  const requierePtoVenta = tipo ? Number(tipo.requiere_pto_venta) === 1 : true;
+  const requierePtoVenta = cargaGeneral ? false : (tipo ? Number(tipo.requiere_pto_venta) === 1 : true);
   const ptoVenta = normalizarDigitos(body.comprobante_pto_venta, 5);
   const numero = normalizarDigitos(body.comprobante_numero, 20);
   if (!numero) errores.push("El número de comprobante es obligatorio");
@@ -1863,12 +2152,24 @@ async function validarDatosSolicitud(db, cabecera, body, opciones) {
     if (!cantidadSesiones) errores.push("La cantidad de sesiones debe ser un entero mayor a 0");
   }
 
+  // La categoría sólo se guarda cuando rige (subsidios o rubro con cuenta general).
+  const categoriaCodigo = categoria && (categoria.elige_prestacion || tipoGeneralId) ? categoria.codigo : null;
+  // Clasificación pendiente: la abre la carga por categoría del afiliado y la cierra
+  // cualquier guardado del personal.
+  let clasificacionPendiente = Number(opciones.clasificacionActual) === 1 ? 1 : 0;
+  if (esStaff) clasificacionPendiente = 0;
+  else if (cargaPorCategoria && !conservaClasificacion) clasificacionPendiente = 1;
+  else if (categoriaInformada && categoria && eligePrestacion) clasificacionPendiente = 0;
+
   return {
     errores,
     advertencias,
     tipo,
     concepto_ids: conceptoIds,
+    adjuntos: adjuntosEfectivos(categoriaCodigo, tipo?.adjuntos_config),
     datos: {
+      categoria_codigo: categoriaCodigo,
+      clasificacion_pendiente: clasificacionPendiente,
       tipo_reintegro_id: tipoReintegroId,
       concepto_id: conceptoId,
       fecha_comprobante: fechaComprobante,
@@ -1977,7 +2278,7 @@ router.post("/coseguro/solicitudes", verifyToken, manejarUploadCoseguro, async (
     // Archivos requeridos según el tipo de reintegro
     const slots = archivosPorSlot(req.files);
     if (validacion.tipo) {
-      for (const adjunto of validacion.tipo.adjuntos_config) {
+      for (const adjunto of validacion.adjuntos) {
         if (Number(adjunto.requerido) === 1 && !slots.has(adjunto.key)) {
           validacion.errores.push(`Falta adjuntar: ${adjunto.label}`);
         }
@@ -2069,7 +2370,7 @@ router.post("/coseguro/solicitudes", verifyToken, manejarUploadCoseguro, async (
 
     validacion = await validarDatosSolicitud(connection, cabecera, req.body, { usuarioId });
     if (validacion.tipo) {
-      for (const adjunto of validacion.tipo.adjuntos_config) {
+      for (const adjunto of validacion.adjuntos) {
         if (Number(adjunto.requerido) === 1 && !slots.has(adjunto.key)) {
           validacion.errores.push(`Falta adjuntar: ${adjunto.label}`);
         }
@@ -2126,8 +2427,9 @@ router.post("/coseguro/solicitudes", verifyToken, manejarUploadCoseguro, async (
          emisor_nombre, emisor_cuit, importe, porcentaje_cobertura_aplicado, importe_estimado,
          cuil_afiliado, cbu, observaciones, cantidad_sesiones,
          periodo_prestacion, firma_archivo, extraccion_ia, verificacion, duplicado_forzado,
-         usuario_original_id, modo_cobertura_aplicado, tope_reintegro_aplicado, cobertura_fecha_aplicada, cobertura_origen_aplicado)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         usuario_original_id, modo_cobertura_aplicado, tope_reintegro_aplicado, cobertura_fecha_aplicada, cobertura_origen_aplicado,
+         categoria_codigo, clasificacion_pendiente)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         usuarioId, datos.familiar_usuario_id, departamentalId, cabecera.id, estadoInicial,
         datos.tipo_reintegro_id, datos.concepto_id, datos.fecha_comprobante, datos.comprobante_pto_venta,
@@ -2137,6 +2439,7 @@ router.post("/coseguro/solicitudes", verifyToken, manejarUploadCoseguro, async (
          extraccionIA ? JSON.stringify(extraccionIA) : null, JSON.stringify(verificacion),
          duplicadoComprobanteForzado,
          titularOriginal.id, cobertura.modo, cobertura.tope, cobertura.fecha, cobertura.origen,
+         datos.categoria_codigo, datos.clasificacion_pendiente,
       ]
     );
     const solicitudId = resultado.insertId;
@@ -2302,9 +2605,10 @@ router.get("/coseguro/solicitudes", verifyToken, async (req, res) => {
     validarRangoFiltros(fechaDesde, fechaHasta, "fechas de comprobante");
     validarRangoFiltros(solicitudDesde, solicitudHasta, "fechas de solicitud");
     validarRangoFiltros(importeMin, importeMax, "importes");
+    const clasificacion = ROLES_STAFF.includes(cabecera.rol) ? await condicionesClasificacion(db, req.query) : { condiciones: [], params: [] };
 
-    const condiciones = ["s.eliminado = 0"];
-    const params = [];
+    const condiciones = ["s.eliminado = 0", ...clasificacion.condiciones];
+    const params = [...clasificacion.params];
 
     // Scope por rol
     if (cabecera.rol === "afiliado") {
@@ -2410,10 +2714,13 @@ router.get("/coseguro/solicitudes", verifyToken, async (req, res) => {
               s.comprobante_numero, s.emisor_nombre, s.emisor_cuit, s.importe, s.importe_autorizado,
               s.porcentaje_cobertura_aplicado, s.importe_estimado, s.fecha_aprobacion_central, s.aprobado_central_usuario_id,
               s.cantidad_sesiones, s.cic_codigo, s.fecha_creacion, s.fecha_modificacion, s.fecha_pago,
+              s.categoria_codigo, s.clasificacion_pendiente,
               u.nombre AS afiliado_nombre, u.apellido AS afiliado_apellido, u.documento AS afiliado_documento,
               fam.nombre AS familiar_nombre, fam.apellido AS familiar_apellido,
               d.nombre AS departamental_nombre,
               t.nombre AS tipo_reintegro, t.icono AS tipo_icono,
+              t.grupo_codigo AS tipo_grupo_codigo,
+              (SELECT timp.codigo FROM coseguro_imputacion timp WHERE timp.id = t.imputacion_id) AS tipo_cic_codigo,
               c.nombre AS concepto,
               e.nombre AS estado, e.nombre_afiliado AS estado_nombre_afiliado, e.color AS estado_color, e.color_texto AS estado_color_texto,
               JSON_UNQUOTE(JSON_EXTRACT(s.verificacion, '$.arca.resultado')) AS arca_resultado,
@@ -2435,6 +2742,9 @@ router.get("/coseguro/solicitudes", verifyToken, async (req, res) => {
     await completarConceptosSolicitudes(db, rows);
     const results = rows.map((row) => ({
       ...row,
+      ...resumenCategoria(row),
+      tipo_grupo_codigo: undefined,
+      tipo_cic_codigo: undefined,
       estado_visible: cabecera.rol === "afiliado" && row.estado_nombre_afiliado ? row.estado_nombre_afiliado : row.estado,
       puede_editar: puedeEditarSolicitud(cabecera, row),
       puede_eliminar: puedeEliminarSolicitud(cabecera, row),
@@ -2467,6 +2777,8 @@ router.get("/coseguro/solicitudes/:id", verifyToken, async (req, res) => {
               d.nombre AS departamental_nombre,
               t.nombre AS tipo_reintegro, t.icono AS tipo_icono, t.requiere_pto_venta,
               CAST(t.adjuntos_config AS CHAR) AS adjuntos_config,
+              t.grupo_codigo AS tipo_grupo_codigo,
+              (SELECT timp.codigo FROM coseguro_imputacion timp WHERE timp.id = t.imputacion_id) AS tipo_cic_codigo,
               c.nombre AS concepto,
               e.nombre AS estado, e.nombre_afiliado AS estado_nombre_afiliado, e.color AS estado_color, e.color_texto AS estado_color_texto,
               imp.codigo AS imputacion_codigo, imp.descripcion AS imputacion_descripcion,
@@ -2500,11 +2812,12 @@ router.get("/coseguro/solicitudes/:id", verifyToken, async (req, res) => {
       "SELECT id, tipo_adjunto, archivo, nombre_original, mime, tamanio, sha256, phash, fecha_creacion FROM coseguro_archivo WHERE solicitud_id = ? ORDER BY id",
       [solicitudId]
     );
+    // Las solicitudes cargadas por categoría conservan las casillas de la categoría
+    const adjuntosConfig = adjuntosEfectivos(solicitud.categoria_codigo, parseJsonSeguro(solicitud.adjuntos_config));
     const archivosFirmados = await Promise.all(
       archivos.map(async (a) => ({
         ...a,
-        label: a.tipo_adjunto === ADJUNTO_OTROS.key ? ADJUNTO_OTROS.label
-          : (parseJsonSeguro(solicitud.adjuntos_config) || []).find((adjunto) => adjunto.key === a.tipo_adjunto)?.label || a.tipo_adjunto,
+        label: etiquetaAdjunto(a.tipo_adjunto, adjuntosConfig),
         url: await getSignedFileUrlFromS3(a.archivo).catch(() => null),
       }))
     );
@@ -2557,9 +2870,29 @@ router.get("/coseguro/solicitudes/:id", verifyToken, async (req, res) => {
     await completarConceptosSolicitudes(db, [solicitud]);
     const firmaUrl = solicitud.firma_archivo ? await getSignedFileUrlFromS3(solicitud.firma_archivo).catch(() => null) : null;
 
+    // Sólo el personal: notas internas y auditoría odontológica. Para el afiliado las
+    // claves ni siquiera viajan en la respuesta.
+    const categoriaResumen = resumenCategoria(solicitud);
+    let notasInternas;
+    let odontologia;
+    if (ROLES_STAFF.includes(cabecera.rol)) {
+      notasInternas = await listarNotasInternas(db, solicitudId);
+      const imputacion = await obtenerImputacionOdontologica(db, solicitudId);
+      odontologia = {
+        aplica: esSolicitudOdontologica(solicitud, categoriaResumen.grupo_codigo) || imputacion.items.length > 0,
+        puede_imputar: esSolicitudOdontologica(solicitud, categoriaResumen.grupo_codigo) && puedeImputarOdontologia(cabecera, solicitud),
+        ...imputacion,
+      };
+    }
+
     res.status(200).json({
       ...solicitud,
-      adjuntos_config: completarAdjuntos(parseJsonSeguro(solicitud.adjuntos_config)),
+      ...categoriaResumen,
+      tipo_grupo_codigo: undefined,
+      tipo_cic_codigo: undefined,
+      notas_internas: notasInternas,
+      odontologia,
+      adjuntos_config: adjuntosConfig,
       limites_archivos: LIMITES_ARCHIVOS,
       extraccion_ia: parseJsonSeguro(solicitud.extraccion_ia_str),
       verificacion: parseJsonSeguro(solicitud.verificacion_str),
@@ -2631,6 +2964,8 @@ router.get("/coseguro/solicitudes/:id/constancia", verifyToken, async (req, res)
 // PUT /coseguro/solicitudes/:id — editar solicitud
 // ---------------------------------------------------------------------------
 const ETIQUETAS_CAMPOS = {
+  categoria_codigo: "Categoría",
+  clasificacion_pendiente: "Clasificación pendiente",
   tipo_reintegro_id: "Tipo de reintegro",
   concepto_id: "Concepto",
   fecha_comprobante: "Fecha del comprobante",
@@ -2785,10 +3120,20 @@ router.put("/coseguro/solicitudes/:id", verifyToken, manejarUploadCoseguro, asyn
     if (aprobarDepartamental) validarAprobacionDepartamental(cabecera, solicitud);
     let titularAsignado = await obtenerTitularReasignacion(db, cabecera, solicitud, req.body);
 
-    let validacion = await validarDatosSolicitud(db, cabecera, req.body, {
-      usuarioId: titularAsignado.id,
-      fechaOriginal: solicitud.fecha_comprobante,
+    // La validación necesita la clasificación vigente: el afiliado que corrige un trámite
+    // cargado por categoría conserva la prestación y los conceptos que definió el personal.
+    const [conceptosVigentes] = await db.query(
+      "SELECT concepto_id FROM coseguro_solicitud_concepto WHERE solicitud_id = ? ORDER BY concepto_id", [solicitudId]
+    );
+    const opcionesEdicion = (fila, titularId) => ({
+      usuarioId: titularId,
+      fechaOriginal: fila.fecha_comprobante,
+      categoriaActual: fila.categoria_codigo,
+      tipoActualId: fila.tipo_reintegro_id,
+      clasificacionActual: fila.clasificacion_pendiente,
+      conceptosActuales: conceptosVigentes.map((concepto) => concepto.concepto_id),
     });
+    let validacion = await validarDatosSolicitud(db, cabecera, req.body, opcionesEdicion(solicitud, titularAsignado.id));
 
     // Archivos: los requeridos deben quedar cubiertos entre los existentes (no eliminados) y los nuevos
     const archivosEliminadosRaw = parseJsonSeguro(req.body.archivos_eliminados) || [];
@@ -2800,7 +3145,7 @@ router.put("/coseguro/solicitudes/:id", verifyToken, manejarUploadCoseguro, asyn
     let restantes = archivosActuales.filter((a) => !eliminarIds.includes(a.id));
     const slots = archivosPorSlot(req.files);
     if (validacion.tipo) {
-      for (const adjunto of validacion.tipo.adjuntos_config) {
+      for (const adjunto of validacion.adjuntos) {
         const tieneExistente = restantes.some((a) => a.tipo_adjunto === adjunto.key);
         const tieneNuevo = slots.has(adjunto.key);
         if (Number(adjunto.requerido) === 1 && !tieneExistente && !tieneNuevo) {
@@ -2874,10 +3219,7 @@ router.put("/coseguro/solicitudes/:id", verifyToken, manejarUploadCoseguro, asyn
       : {};
     camposCentral = await validarCamposCentral(connection, solicitud, camposCentral, { aprobar: aprobarServiciosSociales });
 
-    validacion = await validarDatosSolicitud(connection, cabecera, req.body, {
-      usuarioId: titularAsignado.id,
-      fechaOriginal: solicitud.fecha_comprobante,
-    });
+    validacion = await validarDatosSolicitud(connection, cabecera, req.body, opcionesEdicion(solicitud, titularAsignado.id));
     if (validacion.errores.length > 0) throw crearErrorHttp(validacion.errores.join(" | "), 400);
     datos = validacion.datos;
 
@@ -2893,7 +3235,7 @@ router.put("/coseguro/solicitudes/:id", verifyToken, manejarUploadCoseguro, asyn
       throw crearErrorHttp("Este comprobante ya está adjunto a la solicitud", 400);
     }
     if (validacion.tipo) {
-      for (const adjunto of validacion.tipo.adjuntos_config) {
+      for (const adjunto of validacion.adjuntos) {
         const tieneExistente = restantes.some((archivo) => archivo.tipo_adjunto === adjunto.key);
         const tieneNuevo = slots.has(adjunto.key);
         if (Number(adjunto.requerido) === 1 && !tieneExistente && !tieneNuevo) {
@@ -3231,6 +3573,8 @@ router.put("/coseguro/solicitudes/:id/estado", verifyToken, async (req, res) => 
     const estadoNuevo = normalizarIdPositivo(req.body.estado_id);
     const observacion = normalizarTexto(req.body.observacion);
     if (!solicitudId || !estadoNuevo) return res.status(400).json("Datos inválidos");
+    // Nota interna opcional que acompaña la decisión: el afiliado nunca la ve.
+    const notaInterna = ROLES_STAFF.includes(cabecera.rol) ? normalizarNotaInterna(req.body.observacion_interna) : null;
 
     const db = mysqlConnection.promise();
     connection = await db.getConnection();
@@ -3281,7 +3625,8 @@ router.put("/coseguro/solicitudes/:id/estado", verifyToken, async (req, res) => 
           });
         }
       }
-      sets.push("fecha_aprobacion_central = NOW()", "aprobado_central_usuario_id = ?");
+      // Servicios Sociales fija la imputación al aprobar: la clasificación queda resuelta.
+      sets.push("fecha_aprobacion_central = NOW()", "aprobado_central_usuario_id = ?", "clasificacion_pendiente = 0");
       params.push(cabecera.id);
     }
     if (estadoNuevo === ESTADO.LIQUIDADO) {
@@ -3316,6 +3661,7 @@ router.put("/coseguro/solicitudes/:id/estado", verifyToken, async (req, res) => 
         [solicitudId, cabecera.id, cabecera.rol, observacion, estadoNuevo]
       );
     }
+    if (notaInterna) await guardarNotaInterna(connection, cabecera, solicitudId, notaInterna, estadoNuevo);
 
     // Notificaciones
     if (cabecera.rol === "afiliado" && estadoNuevo === ESTADO.CANCELADA) {
@@ -3407,6 +3753,300 @@ router.post("/coseguro/solicitudes/:id/observaciones", verifyToken, async (req, 
     if (connection) await connection.rollback();
     registrarErrorRuta(error);
     res.status(500).json("Error al registrar la observación");
+  } finally {
+    if (connection) connection.release();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// POST /coseguro/solicitudes/:id/notas-internas — nota privada del personal
+// (no notifica ni aparece en el chat del afiliado)
+// ---------------------------------------------------------------------------
+router.post("/coseguro/solicitudes/:id/notas-internas", verifyToken, async (req, res) => {
+  try {
+    const cabecera = getCabecera(req);
+    const solicitudId = normalizarIdPositivo(req.params.id);
+    if (!solicitudId) return res.status(400).json("ID inválido");
+    if (!ROLES_STAFF.includes(cabecera.rol) || !tieneAreaCoseguro(cabecera)) return res.status(401).json("No autorizado");
+    const mensaje = normalizarNotaInterna(req.body.mensaje);
+    if (!mensaje) return res.status(400).json("Escribí la nota interna");
+
+    const db = mysqlConnection.promise();
+    const [rows] = await db.query("SELECT * FROM coseguro_solicitud WHERE id = ? AND eliminado = 0", [solicitudId]);
+    if (rows.length === 0) return res.status(404).json("Solicitud no encontrada");
+    if (!puedeUsarNotasInternas(cabecera, rows[0])) return res.status(401).json("No autorizado");
+
+    await guardarNotaInterna(db, cabecera, solicitudId, mensaje, rows[0].estado_id);
+    res.status(201).json({ success: true, notas_internas: await listarNotasInternas(db, solicitudId) });
+  } catch (error) {
+    registrarErrorRuta(error);
+    res.status(error.statusCode || 500).json(error.statusCode ? error.message : "Error al guardar la nota interna");
+  }
+});
+
+// ---------------------------------------------------------------------------
+// PUT /coseguro/solicitudes/:id/odontologia — códigos del nomenclador imputados
+// al reintegro (reemplaza la lista completa)
+// ---------------------------------------------------------------------------
+router.put("/coseguro/solicitudes/:id/odontologia", verifyToken, async (req, res) => {
+  let connection;
+  let transaccionIniciada = false;
+  try {
+    const cabecera = getCabecera(req);
+    const solicitudId = normalizarIdPositivo(req.params.id);
+    if (!solicitudId) return res.status(400).json("ID inválido");
+    if (!ROLES_GESTION.includes(cabecera.rol) || !tieneAreaCoseguro(cabecera)) return res.status(401).json("No autorizado");
+    const items = normalizarItemsOdontologia(req.body.items);
+
+    connection = await mysqlConnection.promise().getConnection();
+    await connection.beginTransaction();
+    transaccionIniciada = true;
+
+    const [rows] = await connection.query("SELECT * FROM coseguro_solicitud WHERE id = ? AND eliminado = 0 FOR UPDATE", [solicitudId]);
+    if (rows.length === 0) throw crearErrorHttp("Solicitud no encontrada", 404);
+    const solicitud = rows[0];
+    if (!puedeVerSolicitud(cabecera, solicitud)) throw crearErrorHttp("No autorizado", 403);
+    const [tipos] = await connection.query(
+      `SELECT t.grupo_codigo, i.codigo AS cic_codigo
+       FROM coseguro_tipo_reintegro t LEFT JOIN coseguro_imputacion i ON i.id = t.imputacion_id WHERE t.id = ?`,
+      [solicitud.tipo_reintegro_id]
+    );
+    if (!esSolicitudOdontologica(solicitud, grupoDelTipo(tipos[0]))) {
+      throw crearErrorHttp("Los códigos del nomenclador se imputan en reintegros de odontología", 409);
+    }
+    if (!puedeImputarOdontologia(cabecera, solicitud)) {
+      throw crearErrorHttp("La solicitud ya no admite cambios en los códigos odontológicos", 409);
+    }
+
+    const [anteriores] = await connection.query(
+      "SELECT prestacion_id, codigo, nombre, cantidad, importe_unitario, detalle FROM coseguro_solicitud_odonto WHERE solicitud_id = ? ORDER BY id FOR UPDATE",
+      [solicitudId]
+    );
+    const idsPedidos = [...new Set(items.map((item) => item.prestacion_id))];
+    const [prestaciones] = idsPedidos.length ? await connection.query(
+      `SELECT id, codigo, nombre, importe, activo FROM coseguro_odonto_prestacion WHERE id IN (${idsPedidos.map(() => "?").join(",")})`,
+      idsPedidos
+    ) : [[]];
+
+    const filas = items.map((item) => {
+      const prestacion = prestaciones.find((fila) => fila.id === item.prestacion_id);
+      // Un código que ya estaba imputado conserva su foto (aunque hoy valga otra cosa o
+      // esté dado de baja); uno nuevo toma el arancel vigente.
+      const previa = anteriores.find((fila) => fila.prestacion_id === item.prestacion_id);
+      if (!prestacion) throw crearErrorHttp("Uno de los códigos no existe en el nomenclador", 400);
+      if (!previa && Number(prestacion.activo) !== 1) throw crearErrorHttp(`El código ${prestacion.codigo} está dado de baja`, 400);
+      return {
+        prestacion_id: prestacion.id,
+        codigo: previa ? previa.codigo : prestacion.codigo,
+        nombre: previa ? previa.nombre : prestacion.nombre,
+        cantidad: item.cantidad,
+        importe_unitario: previa ? previa.importe_unitario : prestacion.importe,
+        detalle: item.detalle,
+      };
+    });
+
+    await connection.query("DELETE FROM coseguro_solicitud_odonto WHERE solicitud_id = ?", [solicitudId]);
+    for (const fila of filas) {
+      await connection.query(
+        `INSERT INTO coseguro_solicitud_odonto (solicitud_id, prestacion_id, codigo, nombre, cantidad, importe_unitario, detalle, usuario_id)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        [solicitudId, fila.prestacion_id, fila.codigo, fila.nombre, fila.cantidad, fila.importe_unitario, fila.detalle, cabecera.id]
+      );
+    }
+    const antes = textoImputacionOdontologica(anteriores);
+    const despues = textoImputacionOdontologica(filas);
+    if (antes !== despues) {
+      await registrarHistorial(connection, {
+        solicitud_id: solicitudId,
+        usuario_id: cabecera.id,
+        usuario_rol: cabecera.rol,
+        tipo_operacion: "UPDATE",
+        campo_modificado: "Códigos odontológicos",
+        valor_anterior: antes,
+        valor_nuevo: despues,
+      });
+    }
+
+    await connection.commit();
+    transaccionIniciada = false;
+    const imputacion = await obtenerImputacionOdontologica(mysqlConnection.promise(), solicitudId);
+    res.status(200).json({ success: true, odontologia: { aplica: true, puede_imputar: true, ...imputacion } });
+  } catch (error) {
+    if (connection && transaccionIniciada) {
+      try { await connection.rollback(); } catch (rollbackError) { registrarErrorRuta(rollbackError); }
+    }
+    registrarErrorRuta(error);
+    res.status(error.statusCode || 500).json(error.statusCode ? error.message : "Error al guardar los códigos odontológicos");
+  } finally {
+    if (connection) connection.release();
+  }
+});
+
+// ---------------------------------------------------------------------------
+// Nomenclador odontológico (pantalla «Nomenclador odontológico»).
+// Lo consulta todo el personal de coseguro; lo mantienen admin y Servicios Sociales.
+// ---------------------------------------------------------------------------
+router.get("/coseguro/odontologia/nomenclador", verifyToken, async (req, res) => {
+  try {
+    const cabecera = getCabecera(req);
+    if (!ROLES_STAFF.includes(cabecera.rol) || !tieneAreaCoseguro(cabecera)) return res.status(401).json("No autorizado");
+    const [prestaciones] = await mysqlConnection.promise().query(`${SQL_NOMENCLADOR} ORDER BY p.codigo`);
+    res.status(200).json({ prestaciones, puede_editar: ROLES_NOMENCLADOR.includes(cabecera.rol) });
+  } catch (error) {
+    registrarErrorRuta(error);
+    res.status(500).json("Error al obtener el nomenclador odontológico");
+  }
+});
+
+router.get("/coseguro/odontologia/nomenclador/:id/historial", verifyToken, async (req, res) => {
+  try {
+    const cabecera = getCabecera(req);
+    if (!ROLES_STAFF.includes(cabecera.rol) || !tieneAreaCoseguro(cabecera)) return res.status(401).json("No autorizado");
+    const prestacionId = normalizarIdPositivo(req.params.id);
+    if (!prestacionId) return res.status(400).json("ID inválido");
+    const [historial] = await mysqlConnection.promise().query(
+      `SELECT h.id, h.campo, h.valor_anterior, h.valor_nuevo, h.vigente_desde, h.fecha,
+              u.nombre AS usuario_nombre, u.apellido AS usuario_apellido
+       FROM coseguro_odonto_prestacion_historial h
+       LEFT JOIN usuario u ON u.id = h.usuario_id
+       WHERE h.prestacion_id = ?
+       ORDER BY h.fecha DESC, h.id DESC`,
+      [prestacionId]
+    );
+    res.status(200).json(historial);
+  } catch (error) {
+    registrarErrorRuta(error);
+    res.status(500).json("Error al obtener el historial del código");
+  }
+});
+
+router.post("/coseguro/odontologia/nomenclador", verifyToken, async (req, res) => {
+  let connection;
+  let transaccionIniciada = false;
+  try {
+    const cabecera = getCabecera(req);
+    if (!ROLES_NOMENCLADOR.includes(cabecera.rol) || !tieneAreaCoseguro(cabecera)) return res.status(401).json("No autorizado");
+    const codigo = normalizarCodigoOdontologico(req.body.codigo);
+    const nombre = normalizarNombreOdontologico(req.body.nombre);
+    const importe = normalizarImporte(req.body.importe);
+    if (!codigo) return res.status(400).json("El código debe tener entre 2 y 20 caracteres (números, letras, puntos o guiones)");
+    if (!nombre) return res.status(400).json("Indicá el nombre de la prestación (hasta 160 caracteres)");
+    if (importe === null) return res.status(400).json("El importe debe ser un monto no negativo, con hasta dos decimales");
+    const vigenteDesde = normalizarVigencia(req.body.vigente_desde);
+
+    connection = await mysqlConnection.promise().getConnection();
+    await connection.beginTransaction();
+    transaccionIniciada = true;
+    const [existentes] = await connection.query("SELECT id FROM coseguro_odonto_prestacion WHERE codigo = ? FOR UPDATE", [codigo]);
+    if (existentes.length) throw crearErrorHttp(`El código ${codigo} ya existe en el nomenclador`, 409);
+    const [[orden]] = await connection.query("SELECT COALESCE(MAX(orden), 0) + 10 AS siguiente FROM coseguro_odonto_prestacion");
+    const [alta] = await connection.query(
+      "INSERT INTO coseguro_odonto_prestacion (codigo, nombre, importe, vigente_desde, orden) VALUES (?, ?, ?, ?, ?)",
+      [codigo, nombre, importe, vigenteDesde, orden.siguiente]
+    );
+    await registrarCambioNomenclador(connection, cabecera, alta.insertId, "alta", null, importe, vigenteDesde);
+    await connection.commit();
+    transaccionIniciada = false;
+    res.status(201).json({ success: true, id: alta.insertId, message: `Código ${codigo} agregado al nomenclador` });
+  } catch (error) {
+    if (connection && transaccionIniciada) {
+      try { await connection.rollback(); } catch (rollbackError) { registrarErrorRuta(rollbackError); }
+    }
+    registrarErrorRuta(error);
+    res.status(error.statusCode || 500).json(error.statusCode ? error.message : "Error al agregar el código");
+  } finally {
+    if (connection) connection.release();
+  }
+});
+
+// Actualización de aranceles en lote: varios importes con una misma fecha de vigencia.
+router.put("/coseguro/odontologia/nomenclador", verifyToken, async (req, res) => {
+  let connection;
+  let transaccionIniciada = false;
+  try {
+    const cabecera = getCabecera(req);
+    if (!ROLES_NOMENCLADOR.includes(cabecera.rol) || !tieneAreaCoseguro(cabecera)) return res.status(401).json("No autorizado");
+    const pedidos = Array.isArray(req.body.items) ? req.body.items : null;
+    if (!pedidos || pedidos.length === 0 || pedidos.length > 500) return res.status(400).json("Indicá los importes a actualizar");
+    const vigenteDesde = normalizarVigencia(req.body.vigente_desde);
+    const cambios = pedidos.map((pedido) => ({ id: normalizarIdPositivo(pedido?.id), importe: normalizarImporte(pedido?.importe) }));
+    if (cambios.some((cambio) => !cambio.id)) return res.status(400).json("Uno de los códigos es inválido");
+    if (cambios.some((cambio) => cambio.importe === null)) return res.status(400).json("Cada importe debe ser un monto no negativo, con hasta dos decimales");
+    if (new Set(cambios.map((cambio) => cambio.id)).size !== cambios.length) return res.status(400).json("Hay códigos repetidos en la actualización");
+
+    connection = await mysqlConnection.promise().getConnection();
+    await connection.beginTransaction();
+    transaccionIniciada = true;
+    const [actuales] = await connection.query(
+      `SELECT id, codigo, nombre, importe, activo FROM coseguro_odonto_prestacion
+       WHERE id IN (${cambios.map(() => "?").join(",")}) ORDER BY id FOR UPDATE`,
+      cambios.map((cambio) => cambio.id)
+    );
+    if (actuales.length !== cambios.length) throw crearErrorHttp("Uno de los códigos ya no existe en el nomenclador", 404);
+    let actualizados = 0;
+    for (const actual of actuales) {
+      const cambio = cambios.find((item) => item.id === actual.id);
+      if (await actualizarPrestacionOdontologica(connection, cabecera, actual, { importe: cambio.importe, vigente_desde: vigenteDesde })) actualizados += 1;
+    }
+    await connection.commit();
+    transaccionIniciada = false;
+    res.status(200).json({ success: true, actualizados, message: actualizados === 1 ? "Se actualizó 1 arancel" : `Se actualizaron ${actualizados} aranceles` });
+  } catch (error) {
+    if (connection && transaccionIniciada) {
+      try { await connection.rollback(); } catch (rollbackError) { registrarErrorRuta(rollbackError); }
+    }
+    registrarErrorRuta(error);
+    res.status(error.statusCode || 500).json(error.statusCode ? error.message : "Error al actualizar los aranceles");
+  } finally {
+    if (connection) connection.release();
+  }
+});
+
+// Edición de un código: nombre, importe (con su vigencia) y alta/baja. El código no cambia.
+router.put("/coseguro/odontologia/nomenclador/:id", verifyToken, async (req, res) => {
+  let connection;
+  let transaccionIniciada = false;
+  try {
+    const cabecera = getCabecera(req);
+    if (!ROLES_NOMENCLADOR.includes(cabecera.rol) || !tieneAreaCoseguro(cabecera)) return res.status(401).json("No autorizado");
+    const prestacionId = normalizarIdPositivo(req.params.id);
+    if (!prestacionId) return res.status(400).json("ID inválido");
+    const cambios = {};
+    if (req.body.nombre !== undefined) {
+      cambios.nombre = normalizarNombreOdontologico(req.body.nombre);
+      if (!cambios.nombre) return res.status(400).json("Indicá el nombre de la prestación (hasta 160 caracteres)");
+    }
+    if (req.body.importe !== undefined) {
+      cambios.importe = normalizarImporte(req.body.importe);
+      if (cambios.importe === null) return res.status(400).json("El importe debe ser un monto no negativo, con hasta dos decimales");
+      cambios.vigente_desde = normalizarVigencia(req.body.vigente_desde);
+    }
+    if (req.body.activo !== undefined) cambios.activo = normalizarBooleanoOpcional(req.body.activo, "Estado del código") ? 1 : 0;
+    if (req.body.codigo !== undefined) {
+      const codigo = normalizarCodigoOdontologico(req.body.codigo);
+      cambios.codigoPedido = codigo || "";
+    }
+
+    connection = await mysqlConnection.promise().getConnection();
+    await connection.beginTransaction();
+    transaccionIniciada = true;
+    const [actuales] = await connection.query(
+      "SELECT id, codigo, nombre, importe, activo FROM coseguro_odonto_prestacion WHERE id = ? FOR UPDATE", [prestacionId]
+    );
+    if (actuales.length === 0) throw crearErrorHttp("El código no existe en el nomenclador", 404);
+    if (cambios.codigoPedido !== undefined && cambios.codigoPedido !== actuales[0].codigo) {
+      throw crearErrorHttp("El código de una prestación no se modifica: dalo de baja y cargá uno nuevo", 400);
+    }
+    const huboCambios = await actualizarPrestacionOdontologica(connection, cabecera, actuales[0], cambios);
+    await connection.commit();
+    transaccionIniciada = false;
+    res.status(200).json({ success: true, message: huboCambios ? `Código ${actuales[0].codigo} actualizado` : "No había cambios para guardar" });
+  } catch (error) {
+    if (connection && transaccionIniciada) {
+      try { await connection.rollback(); } catch (rollbackError) { registrarErrorRuta(rollbackError); }
+    }
+    registrarErrorRuta(error);
+    res.status(error.statusCode || 500).json(error.statusCode ? error.message : "Error al actualizar el código");
   } finally {
     if (connection) connection.release();
   }
@@ -3618,6 +4258,9 @@ async function consultarSolicitudesParaExportar(db, cabecera, filtros) {
   validarRangoFiltros(fechaDesde, fechaHasta, "fechas de comprobante");
   validarRangoFiltros(solicitudDesde, solicitudHasta, "fechas de solicitud");
   validarRangoFiltros(importeMin, importeMax, "importes");
+  const clasificacion = await condicionesClasificacion(db, filtros);
+  condiciones.push(...clasificacion.condiciones);
+  params.push(...clasificacion.params);
 
   if (cabecera.rol === "departamental") {
     condiciones.push("s.departamental_id = ?");
@@ -4774,6 +5417,17 @@ router.put("/coseguro/subsidios-salud/:id/estado", verifyToken, async (req, res)
 });
 
 router.__test = Object.freeze({
+  categoriasParaCatalogo,
+  resumenCategoria,
+  etiquetaAdjunto,
+  normalizarItemsOdontologia,
+  normalizarCodigoOdontologico,
+  resumirImputacionOdontologica,
+  puedeImputarOdontologia,
+  puedeUsarNotasInternas,
+  normalizarNotaInterna,
+  actualizarPrestacionOdontologica,
+  esSolicitudOdontologica,
   adquirirBloqueoDuplicados,
   buscarDuplicadosComprobante,
   calcularReintegroEstimado,

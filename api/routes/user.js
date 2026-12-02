@@ -26,6 +26,7 @@ const {
   cumpleFiltroTipado,
   servicioVisibleParaActor,
 } = require("../services/turismo-catalogo");
+const { armarDestinos } = require("../services/turismo-destinos");
 
 const multer = require("../security/multipart");
 
@@ -1095,6 +1096,50 @@ router.get("/lugares", verifyToken, async (req, res) => {
   } catch (error) {
     registrarErrorRuta(error);
     res.status(500).json("Error al obtener los lugares");
+  }
+});
+
+// Destinos del buscador: lugares propios del sindicato (con su nombre) y, aparte, las
+// ciudades de los convenios hoteleros. Mismo alcance que /lugares, que se conserva
+// para las versiones del sitio que todavía lo usan.
+router.get("/turismo/destinos", verifyToken, async (req, res) => {
+  try {
+    const cabecera = JSON.parse(req.data.data);
+    if (!["admin", "afiliado", "departamental", "admin-central"].includes(cabecera.rol) || !tieneAreaTurismo(cabecera)) {
+      return res.status(401).json("No autorizado");
+    }
+    const db = mysqlConnection.promise();
+    let servicios;
+    let convenios = [];
+    try {
+      const visibilidad = construirCatalogoServicioSql(cabecera);
+      [servicios] = await db.query(
+        `SELECT s.nombre, s.lugar
+           FROM servicio s INNER JOIN tipo_servicio ts ON ts.id = s.tipo_servicio_id
+          WHERE ${visibilidad.sql} AND ts.codigo <> 'CONVENIO_HOTELERO'
+            AND s.lugar IS NOT NULL AND s.lugar <> ''
+          ORDER BY s.nombre ASC`,
+        visibilidad.params
+      );
+      [convenios] = await db.query(
+        `SELECT ch.nombre, ch.ciudad, ch.provincia
+           FROM convenio_hotel ch INNER JOIN servicio s ON s.id = ch.servicio_id
+          WHERE ch.activo = 1 AND ${visibilidad.sql}
+            AND ch.ciudad IS NOT NULL AND ch.ciudad <> ''
+          ORDER BY ch.ciudad ASC, ch.nombre ASC`,
+        visibilidad.params
+      );
+    } catch (queryError) {
+      if (!esErrorTemporadaAltaNoMigrada(queryError)) throw queryError;
+      [servicios] = await db.query(
+        "SELECT nombre, lugar FROM servicio WHERE activo = 1 AND estado_aprobacion = 'APROBADO' AND propietario_departamental_id IS NULL ORDER BY nombre ASC"
+      );
+      convenios = [];
+    }
+    res.status(200).json(armarDestinos({ servicios, convenios }));
+  } catch (error) {
+    registrarErrorRuta(error);
+    res.status(500).json("Error al obtener los destinos");
   }
 });
 

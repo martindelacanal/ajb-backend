@@ -534,10 +534,13 @@ test("departamental crea y aprueba en una transacción y no crea para otra depar
   assert.equal(respuesta.status, 201, JSON.stringify(respuesta.body));
   assert.equal(respuesta.body.estado_id, 4);
   const insercion = llamadas.find(({sql}) => /INSERT INTO coseguro_solicitud\s/.test(sql));
-  assert.equal(insercion.params.length, 29);
+  assert.equal(insercion.params.length, 31);
   assert.equal(insercion.params[4], 4);
   assert.equal(insercion.params[24], 9);
   assert.equal(insercion.params[28], "CONFIGURACION");
+  // La carga del personal no usa categoría ni queda pendiente de clasificar.
+  assert.equal(insercion.params[29], null);
+  assert.equal(insercion.params[30], 0);
   assert.ok(eventos.includes("commit"));
   assert.ok(llamadas.some(({sql,params}) => /INSERT INTO notificacion/.test(sql) && params[1] === "COSEGURO_PARA_CONTROL"));
   preparar({ rol: "departamental", titular: { departamental_id: 99 } });
