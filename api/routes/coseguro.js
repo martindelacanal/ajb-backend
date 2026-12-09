@@ -607,6 +607,75 @@ function validarRangoFiltros(desde, hasta, nombre) {
   }
 }
 
+function normalizarEstadosFiltro(valor) {
+  if (!valorOpcionalInformado(valor) || (Array.isArray(valor) && valor.length === 0)) return null;
+  const validos = new Set(Object.values(ESTADO));
+  const ids = normalizarListaIdsPositivos(valor, { maximoItems: validos.size });
+  if (!ids || ids.some((id) => !validos.has(id))) throw crearErrorHttp("Filtro de estados inválido", 400);
+  return ids;
+}
+
+// Uno o varios afiliados: `usuario_ids` (lista) o el `usuario_id` de siempre
+function normalizarUsuariosFiltro(filtros) {
+  const valor = valorOpcionalInformado(filtros.usuario_ids) ? filtros.usuario_ids : filtros.usuario_id;
+  if (!valorOpcionalInformado(valor) || (Array.isArray(valor) && valor.length === 0)) return null;
+  const ids = normalizarListaIdsPositivos(valor, { maximoItems: 100 });
+  if (!ids) throw crearErrorHttp("Usuario inválido", 400);
+  return ids;
+}
+
+// Imputaciones elegidas en los filtros (C.I.C., «Totales por imputación» del tablero).
+// `sin-imputar` pide las solicitudes que todavía no tienen cuenta contable.
+const IMPUTACION_SIN_IMPUTAR = "sin-imputar";
+// La misma cuenta con la que el tablero agrupa: el C.I.C. de la solicitud o el de su imputación
+const SQL_CIC_SOLICITUD = "COALESCE(s.cic_codigo, (SELECT ic.codigo FROM coseguro_imputacion ic WHERE ic.id = s.imputacion_id))";
+
+function normalizarImputacionesFiltro(valor) {
+  if (!valorOpcionalInformado(valor) || (Array.isArray(valor) && valor.length === 0)) return null;
+  const items = Array.isArray(valor) ? valor : String(valor).split(",");
+  if (items.length > 200) throw crearErrorHttp("Elegí menos imputaciones", 400);
+  const codigos = new Set();
+  let sinImputar = false;
+  for (const item of items) {
+    const texto = String(item ?? "").trim();
+    if (texto === IMPUTACION_SIN_IMPUTAR) {
+      sinImputar = true;
+      continue;
+    }
+    const codigo = normalizarCicCodigo(texto);
+    if (!codigo) throw crearErrorHttp("Imputación inválida: ingresá un C.I.C. numérico entero o con un punto", 400);
+    codigos.add(codigo);
+  }
+  return { codigos: [...codigos], sinImputar };
+}
+
+function condicionImputaciones(filtro) {
+  const partes = [];
+  const params = [];
+  if (filtro.codigos.length) {
+    partes.push(`${SQL_CIC_SOLICITUD} IN (${filtro.codigos.map(() => "?").join(",")})`);
+    params.push(...filtro.codigos);
+  }
+  if (filtro.sinImputar) partes.push(`${SQL_CIC_SOLICITUD} IS NULL`);
+  return { sql: `(${partes.join(" OR ")})`, params };
+}
+
+// Posibles duplicados (mismo comprobante o mismo archivo en otra solicitud activa): la misma
+// marca en el listado, la exportación y el tablero. Semántica de buscarDuplicadosComprobante:
+// mismo número y (mismo afiliado o mismo emisor, tolerando cargas sin CUIT).
+const SQL_POSIBLES_DUPLICADOS = `(
+      SELECT COUNT(DISTINCT s2.id) FROM coseguro_solicitud s2
+      WHERE s2.id <> s.id AND s2.eliminado = 0 AND s2.estado_id NOT IN (${ESTADO.RECHAZADA_DEPTO}, ${ESTADO.CANCELADA}, ${ESTADO.RECHAZADA_CENTRAL})
+        AND s2.comprobante_numero = s.comprobante_numero
+        AND (s2.usuario_id = s.usuario_id OR s2.emisor_cuit = s.emisor_cuit OR s2.emisor_cuit IS NULL OR s.emisor_cuit IS NULL)
+        AND (s2.comprobante_pto_venta = s.comprobante_pto_venta OR s2.comprobante_pto_venta IS NULL OR s.comprobante_pto_venta IS NULL)
+    ) + (
+      SELECT COUNT(DISTINCT a2.solicitud_id) FROM coseguro_archivo a1
+      INNER JOIN coseguro_archivo a2 ON (a2.sha256 = a1.sha256 OR (a1.phash IS NOT NULL AND a2.phash = a1.phash)) AND a2.solicitud_id <> a1.solicitud_id
+      INNER JOIN coseguro_solicitud s3 ON s3.id = a2.solicitud_id AND s3.eliminado = 0 AND s3.estado_id NOT IN (${ESTADO.RECHAZADA_DEPTO}, ${ESTADO.CANCELADA}, ${ESTADO.RECHAZADA_CENTRAL})
+      WHERE a1.solicitud_id = s.id
+    )`;
+
 function importeACentavos(valor, { permiteCero = true } = {}) {
   const centavos = decimalACentavos(valor, { permiteCero, permiteNegativo: false });
   if (centavos === null || centavos > MAX_DECIMAL_12_2_CENTAVOS) return null;
@@ -2779,6 +2848,7 @@ router.get("/coseguro/solicitudes", verifyToken, async (req, res) => {
     }
     const departamentalFiltroIds = normalizarDepartamentalesFiltro(req.query);
     const cicFiltro = normalizarCicFiltro(req.query.cic_codigo);
+    const imputacionesFiltro = normalizarImputacionesFiltro(req.query.cic_codigos);
     const tipoReintegroFiltroId = normalizarIdOpcional(req.query.tipo_reintegro_id, "Tipo de reintegro");
     const conceptoFiltroId = normalizarIdOpcional(req.query.concepto_id, "Concepto");
     const usuarioFiltroId = normalizarIdOpcional(req.query.usuario_id, "Usuario");
@@ -2818,6 +2888,11 @@ router.get("/coseguro/solicitudes", verifyToken, async (req, res) => {
       params.push(...departamentalFiltroIds);
     }
     if (cicFiltro) { condiciones.push("s.cic_codigo = ?"); params.push(cicFiltro); }
+    if (imputacionesFiltro && ROLES_STAFF.includes(cabecera.rol)) {
+      const imputaciones = condicionImputaciones(imputacionesFiltro);
+      condiciones.push(imputaciones.sql);
+      params.push(...imputaciones.params);
+    }
     if (tipoReintegroFiltroId) {
       condiciones.push("s.tipo_reintegro_id = ?");
       params.push(tipoReintegroFiltroId);
@@ -2862,21 +2937,8 @@ router.get("/coseguro/solicitudes", verifyToken, async (req, res) => {
       params.push(...busqueda.params);
     }
 
-    // Marca de posibles duplicados (mismo comprobante o mismo archivo en otra solicitud activa).
-    // Misma semántica que buscarDuplicadosComprobante: mismo número y (mismo afiliado o mismo emisor,
-    // tolerando cargas sin CUIT).
-    const subqueryDuplicados = `(
-      SELECT COUNT(DISTINCT s2.id) FROM coseguro_solicitud s2
-      WHERE s2.id <> s.id AND s2.eliminado = 0 AND s2.estado_id NOT IN (${ESTADO.RECHAZADA_DEPTO}, ${ESTADO.CANCELADA}, ${ESTADO.RECHAZADA_CENTRAL})
-        AND s2.comprobante_numero = s.comprobante_numero
-        AND (s2.usuario_id = s.usuario_id OR s2.emisor_cuit = s.emisor_cuit OR s2.emisor_cuit IS NULL OR s.emisor_cuit IS NULL)
-        AND (s2.comprobante_pto_venta = s.comprobante_pto_venta OR s2.comprobante_pto_venta IS NULL OR s.comprobante_pto_venta IS NULL)
-    ) + (
-      SELECT COUNT(DISTINCT a2.solicitud_id) FROM coseguro_archivo a1
-      INNER JOIN coseguro_archivo a2 ON (a2.sha256 = a1.sha256 OR (a1.phash IS NOT NULL AND a2.phash = a1.phash)) AND a2.solicitud_id <> a1.solicitud_id
-      INNER JOIN coseguro_solicitud s3 ON s3.id = a2.solicitud_id AND s3.eliminado = 0 AND s3.estado_id NOT IN (${ESTADO.RECHAZADA_DEPTO}, ${ESTADO.CANCELADA}, ${ESTADO.RECHAZADA_CENTRAL})
-      WHERE a1.solicitud_id = s.id
-    )`;
+    // Marca de posibles duplicados (mismo comprobante o mismo archivo en otra solicitud activa)
+    const subqueryDuplicados = SQL_POSIBLES_DUPLICADOS;
 
     if (conDuplicados) condiciones.push(`${subqueryDuplicados} > 0`);
 
@@ -4561,7 +4623,8 @@ async function consultarSolicitudesParaExportar(db, cabecera, filtros) {
 
   const departamentalFiltroIds = normalizarDepartamentalesFiltro(filtros);
   const cicFiltro = normalizarCicFiltro(filtros.cic_codigo);
-  const usuarioFiltroId = normalizarIdOpcional(filtros.usuario_id, "Usuario");
+  const imputacionesFiltro = normalizarImputacionesFiltro(filtros.cic_codigos);
+  const usuarioFiltroIds = normalizarUsuariosFiltro(filtros);
   const tipoReintegroFiltroId = normalizarIdOpcional(filtros.tipo_reintegro_id, "Tipo de reintegro");
   const conceptoFiltroId = normalizarIdOpcional(filtros.concepto_id, "Concepto");
   const fechaDesde = normalizarFechaFiltro(filtros.fecha_desde, "Fecha desde");
@@ -4586,9 +4649,9 @@ async function consultarSolicitudesParaExportar(db, cabecera, filtros) {
     condiciones.push(`s.departamental_id IN (${departamentalFiltroIds.map(() => "?").join(",")})`);
     params.push(...departamentalFiltroIds);
   }
-  if (usuarioFiltroId) {
-    condiciones.push("s.usuario_id = ?");
-    params.push(usuarioFiltroId);
+  if (usuarioFiltroIds) {
+    condiciones.push(`s.usuario_id IN (${usuarioFiltroIds.map(() => "?").join(",")})`);
+    params.push(...usuarioFiltroIds);
   }
   // Misma búsqueda que el listado (antes la exportación comparaba 7 columnas y
   // no entendía el "#22" que manda el front: el CSV salía vacío con la tabla llena)
@@ -4599,6 +4662,11 @@ async function consultarSolicitudesParaExportar(db, cabecera, filtros) {
     params.push(...busqueda.params);
   }
   if (cicFiltro) { condiciones.push("s.cic_codigo = ?"); params.push(cicFiltro); }
+  if (imputacionesFiltro) {
+    const imputaciones = condicionImputaciones(imputacionesFiltro);
+    condiciones.push(imputaciones.sql);
+    params.push(...imputaciones.params);
+  }
   if (tipoReintegroFiltroId) {
     condiciones.push("s.tipo_reintegro_id = ?");
     params.push(tipoReintegroFiltroId);
@@ -4637,20 +4705,7 @@ async function consultarSolicitudesParaExportar(db, cabecera, filtros) {
     condiciones.push(`s.id IN (${ids.map(() => "?").join(",")})`);
     params.push(...ids);
   }
-  if (conDuplicados) {
-    condiciones.push(`((
-      SELECT COUNT(DISTINCT s2.id) FROM coseguro_solicitud s2
-      WHERE s2.id <> s.id AND s2.eliminado = 0 AND s2.estado_id NOT IN (${ESTADO.RECHAZADA_DEPTO}, ${ESTADO.CANCELADA}, ${ESTADO.RECHAZADA_CENTRAL})
-        AND s2.comprobante_numero = s.comprobante_numero
-        AND (s2.usuario_id = s.usuario_id OR s2.emisor_cuit = s.emisor_cuit OR s2.emisor_cuit IS NULL OR s.emisor_cuit IS NULL)
-        AND (s2.comprobante_pto_venta = s.comprobante_pto_venta OR s2.comprobante_pto_venta IS NULL OR s.comprobante_pto_venta IS NULL)
-    ) + (
-      SELECT COUNT(DISTINCT a2.solicitud_id) FROM coseguro_archivo a1
-      INNER JOIN coseguro_archivo a2 ON (a2.sha256 = a1.sha256 OR (a1.phash IS NOT NULL AND a2.phash = a1.phash)) AND a2.solicitud_id <> a1.solicitud_id
-      INNER JOIN coseguro_solicitud s3 ON s3.id = a2.solicitud_id AND s3.eliminado = 0 AND s3.estado_id NOT IN (${ESTADO.RECHAZADA_DEPTO}, ${ESTADO.CANCELADA}, ${ESTADO.RECHAZADA_CENTRAL})
-      WHERE a1.solicitud_id = s.id
-    )) > 0`);
-  }
+  if (conDuplicados) condiciones.push(`${SQL_POSIBLES_DUPLICADOS} > 0`);
 
   const [rows] = await db.query(
     `SELECT s.id, s.fecha_creacion, s.fecha_comprobante, s.comprobante_pto_venta, s.comprobante_numero,
@@ -5027,20 +5082,30 @@ router.post("/coseguro/liquidacion/confirmar", verifyToken, async (req, res) => 
 
 // ---------------------------------------------------------------------------
 // GET /coseguro/estadisticas — dashboard (admin, admin-central, departamental)
+// Los mismos filtros que la bandeja de Solicitudes (estado, departamentales, tipo o
+// C.I.C., concepto, fechas, importe, rubro, sin clasificar, duplicados) y además
+// varias imputaciones y varios afiliados. El rubro y «sin clasificar» se agregan en
+// la ruta (condicionesClasificacion consulta la base).
 // ---------------------------------------------------------------------------
 function filtrosEstadisticas(cabecera, query) {
   const condiciones = ["s.eliminado = 0"];
   const params = [];
   const departamentalFiltroIds = normalizarDepartamentalesFiltro(query);
   const cicFiltro = normalizarCicFiltro(query.cic_codigo);
+  const imputacionesFiltro = normalizarImputacionesFiltro(query.cic_codigos);
+  const estadosFiltro = normalizarEstadosFiltro(query.estado_id);
   const tipoReintegroFiltroId = normalizarIdOpcional(query.tipo_reintegro_id, "Tipo de reintegro");
   const conceptoFiltroId = normalizarIdOpcional(query.concepto_id, "Concepto");
-  const usuarioFiltroId = normalizarIdOpcional(query.usuario_id, "Usuario");
+  const usuarioFiltroIds = normalizarUsuariosFiltro(query);
   const fechaDesde = normalizarFechaFiltro(query.fecha_desde, "Fecha desde");
   const fechaHasta = normalizarFechaFiltro(query.fecha_hasta, "Fecha hasta");
+  const solicitudDesde = normalizarFechaFiltro(query.fecha_solicitud_desde, "Fecha de solicitud desde");
+  const solicitudHasta = normalizarFechaFiltro(query.fecha_solicitud_hasta, "Fecha de solicitud hasta");
   const importeMin = normalizarImporteFiltro(query.importe_min, "Importe mínimo");
   const importeMax = normalizarImporteFiltro(query.importe_max, "Importe máximo");
+  const conDuplicados = normalizarBooleanoOpcional(query.con_duplicados, "Filtro de duplicados");
   validarRangoFiltros(fechaDesde, fechaHasta, "fechas de comprobante");
+  validarRangoFiltros(solicitudDesde, solicitudHasta, "fechas de solicitud");
   validarRangoFiltros(importeMin, importeMax, "importes");
 
   if (cabecera.rol === "auditor") {
@@ -5072,9 +5137,9 @@ function filtrosEstadisticas(cabecera, query) {
     condiciones.push("EXISTS (SELECT 1 FROM coseguro_solicitud_concepto scf WHERE scf.solicitud_id = s.id AND scf.concepto_id = ?)");
     params.push(conceptoFiltroId);
   }
-  if (usuarioFiltroId) {
-    condiciones.push("s.usuario_id = ?");
-    params.push(usuarioFiltroId);
+  if (usuarioFiltroIds) {
+    condiciones.push(`s.usuario_id IN (${usuarioFiltroIds.map(() => "?").join(",")})`);
+    params.push(...usuarioFiltroIds);
   }
   if (importeMin !== null) {
     condiciones.push("COALESCE(s.importe_autorizado, s.importe) >= ?");
@@ -5084,7 +5149,25 @@ function filtrosEstadisticas(cabecera, query) {
     condiciones.push("COALESCE(s.importe_autorizado, s.importe) <= ?");
     params.push(importeMax);
   }
-  return { where: condiciones.join(" AND "), params, usuarioFiltroId };
+  if (estadosFiltro) {
+    condiciones.push(`s.estado_id IN (${estadosFiltro.map(() => "?").join(",")})`);
+    params.push(...estadosFiltro);
+  }
+  if (imputacionesFiltro) {
+    const imputaciones = condicionImputaciones(imputacionesFiltro);
+    condiciones.push(imputaciones.sql);
+    params.push(...imputaciones.params);
+  }
+  if (solicitudDesde) {
+    condiciones.push("DATE(s.fecha_creacion) >= ?");
+    params.push(solicitudDesde);
+  }
+  if (solicitudHasta) {
+    condiciones.push("DATE(s.fecha_creacion) <= ?");
+    params.push(solicitudHasta);
+  }
+  if (conDuplicados) condiciones.push(`${SQL_POSIBLES_DUPLICADOS} > 0`);
+  return { where: condiciones.join(" AND "), params, usuarioFiltroIds };
 }
 
 router.get("/coseguro/estadisticas", verifyToken, async (req, res) => {
@@ -5092,7 +5175,11 @@ router.get("/coseguro/estadisticas", verifyToken, async (req, res) => {
     const cabecera = getCabecera(req);
     if ((!ROLES_GESTION.includes(cabecera.rol) && cabecera.rol !== "auditor") || !tieneAreaCoseguro(cabecera)) return res.status(401).json("No autorizado");
     const db = mysqlConnection.promise();
-    const { where, params, usuarioFiltroId } = filtrosEstadisticas(cabecera, req.query);
+    const filtros = filtrosEstadisticas(cabecera, req.query);
+    const clasificacion = await condicionesClasificacion(db, req.query);
+    const where = [filtros.where, ...clasificacion.condiciones].join(" AND ");
+    const params = [...filtros.params, ...clasificacion.params];
+    const usuarioFiltroIds = filtros.usuarioFiltroIds;
 
     const [totales] = await db.query(
       `SELECT COUNT(*) AS cantidad, COALESCE(SUM(s.importe), 0) AS importe_solicitado,
@@ -5164,18 +5251,22 @@ router.get("/coseguro/estadisticas", verifyToken, async (req, res) => {
       params
     );
 
-    // Consumo mensual por concepto de un afiliado puntual (ej: sesiones de psicología)
+    // Consumo mensual por concepto de los afiliados elegidos (ej: sesiones de psicología),
+    // una fila por afiliado, mes y concepto
     let consumosAfiliado = null;
-    if (usuarioFiltroId) {
+    if (usuarioFiltroIds) {
       const [consumos] = await db.query(
-        `SELECT DATE_FORMAT(s.fecha_comprobante, '%Y-%m') AS mes, c.nombre AS concepto,
+        `SELECT s.usuario_id, CONCAT(u.apellido, ', ', u.nombre) AS afiliado,
+                DATE_FORMAT(s.fecha_comprobante, '%Y-%m') AS mes, c.nombre AS concepto,
                 COUNT(*) AS solicitudes, COALESCE(SUM(COALESCE(s.cantidad_sesiones, 1)), 0) AS prestaciones,
                 COALESCE(SUM(COALESCE(s.importe_autorizado, s.importe)), 0) AS importe
          FROM coseguro_solicitud s
+         INNER JOIN usuario u ON u.id = s.usuario_id
          LEFT JOIN coseguro_solicitud_concepto sc ON sc.solicitud_id = s.id
          LEFT JOIN coseguro_concepto c ON c.id = sc.concepto_id
          WHERE ${where}
-         GROUP BY mes, c.id, c.nombre ORDER BY mes DESC, prestaciones DESC`,
+         GROUP BY s.usuario_id, u.apellido, u.nombre, mes, c.id, c.nombre
+         ORDER BY mes DESC, afiliado, prestaciones DESC`,
         params
       );
       consumosAfiliado = consumos;
