@@ -562,8 +562,9 @@
           if (P.puesto().caja_id) { P.ruta.ir("/vender"); setTimeout(function () { P.verificarApertura(false); }, 400); }
           else P.ruta.ir("/solicitudes");
         }).catch(function (e) {
-          // Si otra persona dejó abierta la única caja, la pantalla de puestos ofrece tomarla.
-          if (!(e.codigo === "CAJA_OCUPADA" && e.datos && e.datos.puede_relevar)) P.error(e);
+          // Si otra persona tiene abierta la única caja, la pantalla de puestos ofrece tomarla
+          // (o explica por qué todavía no se puede, si la está usando en este momento).
+          if (!(e.codigo === "CAJA_EN_USO" || (e.codigo === "CAJA_OCUPADA" && e.datos && e.datos.puede_relevar))) P.error(e);
           arrancarMarco();
           P.ruta.ir("/puesto");
         });

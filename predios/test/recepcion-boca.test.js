@@ -299,15 +299,16 @@ test("relevo sin cierre: quien llega toma la caja que otro dejó abierta y lo an
   const puesto = { boca_id: e.recepcion.id, caja_id: e.cajaRecepcion.id };
   const vender = (quien, forma = "EFECTIVO") => post(quien, "/ventas", { items: [{ producto_id: gaseosa.id, cantidad: 1 }], forma_pago: forma });
 
-  // Mica abre con $5.000 de cambio, vende y se va sin cerrar.
+  // Mica abre con $5.000 de cambio, vende, cierra sesión y se va sin cerrar la caja.
   const sesionMica = await e.ingresar("mica");
   const turnoMica = (await post(await e.actor(sesionMica.token), "/sesion/puesto", puesto)).puesto.turno_id;
   await post(await e.actor(sesionMica.token), "/caja/apertura/declarar", { importe: 5000 });
   const ventaMica = await vender(await e.actor(sesionMica.token));
   await vender(await e.actor(sesionMica.token));
   await vender(await e.actor(sesionMica.token), "QR");
+  assert.equal((await post(await e.actor(sesionMica.token), "/logout")).turno_abierto.turno_id, turnoMica);
 
-  // Beto ve quién la dejó abierta antes de entrar, y el sistema le pide confirmar.
+  // Beto ve a nombre de quién está antes de entrar, y el sistema le pide confirmar.
   const sesionBeto = await e.ingresar("beto");
   assert.equal(sesionBeto.puesto, null);
   const cajaListada = sesionBeto.puestos.find((p) => p.boca_id === e.recepcion.id).cajas[0];
@@ -317,10 +318,12 @@ test("relevo sin cierre: quien llega toma la caja que otro dejó abierta y lo an
     assert.equal(error.codigo, "CAJA_OCUPADA");
     assert.equal(error.puede_relevar, true);
     assert.equal(error.ocupante, "mica");
+    assert.match(error.ultima_actividad, /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/, "informa cuándo fue la última venta o movimiento");
     return true;
   });
   assert.equal((await db.get("SELECT estado FROM predio_turno WHERE id = ?", [turnoMica])).estado, "ABIERTO", "sin confirmar no cambia nada");
 
+  // Como Mica cerró sesión, Beto la toma en el acto aunque la última venta sea de recién.
   const relevo = await post(await e.actor(sesionBeto.token), "/sesion/puesto", { ...puesto, relevo: true });
   assert.deepEqual({ ...relevo.relevo, cierre_id: null, desde: null }, { cierre_id: null, esperado: 7000, anterior: "mica", desde: null });
   const turnoBeto = relevo.puesto.turno_id;
@@ -328,22 +331,29 @@ test("relevo sin cierre: quien llega toma la caja que otro dejó abierta y lo an
   assert.equal((await db.get("SELECT estado FROM predio_turno WHERE id = ?", [turnoMica])).estado, "CERRADO");
   assert.deepEqual({ ...(await db.get("SELECT usuario_id, estado FROM predio_turno WHERE id = ?", [turnoBeto])) }, { usuario_id: idBeto, estado: "ABIERTO" });
 
-  // Lo de Mica queda en un cierre temporal «por relevo», sin contar, con una sola bolsa.
+  // Lo de Mica queda en un cierre temporal «por relevo», con una sola bolsa. Nadie contó el
+  // efectivo: no figura como contado ni con diferencia hasta que Administración lo recibe.
   const cierre = await db.get("SELECT * FROM predio_cierre WHERE id = ?", [relevo.relevo.cierre_id]);
   assert.deepEqual([cierre.tipo, cierre.estado, cierre.autorizacion, cierre.usuario_nombre, cierre.turno_usuario_nombre], ["TEMPORAL", "PENDIENTE", "RELEVO", "beto", "mica"]);
-  assert.deepEqual([cierre.saldo_esperado, cierre.efectivo_contado, cierre.efectivo_ventas, cierre.efectivo_cambio, cierre.diferencia, cierre.queda_en_caja, cierre.retiro].map(Number),
-    [7000, 7000, 7000, 0, 0, 0, 7000]);
+  assert.deepEqual([cierre.saldo_esperado, cierre.efectivo_ventas, cierre.efectivo_cambio, cierre.queda_en_caja, cierre.retiro].map(Number), [7000, 7000, 0, 0, 7000]);
+  assert.deepEqual([cierre.efectivo_contado, cierre.diferencia], [null, null]);
   assert.equal(Number(cierre.ventas_cantidad), 3);
   const custodia = await db.get("SELECT tipo, importe, observaciones FROM predio_caja_movimiento WHERE concepto = 'CIERRE_TEMPORAL' AND cierre_id = ?", [cierre.id]);
   assert.deepEqual({ ...custodia }, { tipo: "EGRESO", importe: 7000, observaciones: `Bolsa única sin contar en custodia · relevo sin cierre N° ${cierre.id}` });
+  const auditoria = await db.get("SELECT detalle FROM predio_auditoria WHERE accion = 'Cierre temporal de caja' ORDER BY id DESC LIMIT 1");
+  const asentado = JSON.parse(auditoria.detalle);
+  assert.deepEqual([asentado.cierre_id, asentado.contado, asentado.diferencia, asentado.sin_contar, asentado.autorizacion.metodo], [cierre.id, null, null, true, "RELEVO"]);
+  const enListado = async (filtros = {}) => (await get(admin, "/listados/cierres", filtros)).filas.find((f) => f.id === cierre.id);
+  const pendiente = await enListado();
+  assert.deepEqual([pendiente.tipo, pendiente.efectivo_contado, pendiente.diferencia], ["RELEVO_PENDIENTE", null, null]);
+  assert.ok(await enListado({ f_tipo: "PENDIENTE" }), "sigue entre los temporales que esperan el cierre definitivo");
 
   // Beto arranca de cero y declara su propio cambio. Mica ya no opera esa caja.
   const beto = await e.actor(sesionBeto.token);
   const estadoBeto = await get(beto, "/caja/estado");
   assert.deepEqual([estadoBeto.resumen.saldo_esperado, estadoBeto.resumen.ventas_cantidad, estadoBeto.apertura, estadoBeto.puede_declarar_apertura], [0, 0, null, true]);
-  const mica = await e.actor(sesionMica.token);
-  assert.equal(mica.sesion.turno_id, null);
-  await assert.rejects(vender(mica), (error) => ["SIN_PUESTO", "CAJA_OCUPADA"].includes(error.codigo));
+  const vueltaMica = await e.ingresar("mica");
+  assert.equal(vueltaMica.puesto, null, "al volver a ingresar ya no está en esa caja");
   await vender(beto);
   await assert.rejects(post(admin, `/ventas/${ventaMica.id}/anular`, { motivo: "Error" }), /caja se cerró/);
 
@@ -356,7 +366,83 @@ test("relevo sin cierre: quien llega toma la caja que otro dejó abierta y lo an
   await assert.rejects(post(beto, `/caja/cierres/${cierre.id}/definitivo`, { recibido_ventas: 7000, recibido_cambio: 0 }), { status: 403 });
   const definitivo = await post(admin, `/caja/cierres/${cierre.id}/definitivo`, { recibido_ventas: 6900, recibido_cambio: 0, observaciones: "Faltaban $100" });
   assert.equal(definitivo.diferencia_recepcion, -100);
+  assert.match(definitivo.mensaje, /faltante de .* respecto de lo esperado$/, "nadie declaró nada: se compara con lo esperado");
   assert.equal((await get(await e.actor(sesionBeto.token), "/caja/estado")).resumen.saldo_esperado, 1000, "la caja de Beto no cambia");
+  // Recién ahora el listado muestra un conteo: el de quien recibió la bolsa.
+  const recibido = await enListado({ f_diferencia: "con" });
+  assert.deepEqual([recibido.tipo, Number(recibido.efectivo_contado), Number(recibido.diferencia)], ["RELEVO_CERRADO", 6900, -100]);
+});
+
+test("una caja en uso no se puede tomar: hay que esperar unos minutos o que su responsable cierre sesión", async (t) => {
+  const e = await escenario(t);
+  const { db, post } = e;
+  await e.crearCajero("mica", [e.recepcion]);
+  await e.crearCajero("beto", [e.recepcion]);
+  const gaseosa = await e.producto({ nombre: "Gaseosa", destino: "VENTA_DIRECTA", precio_venta_manual: 1000, cantidad_almacen: 20, boca_stock_id: e.recepcion.id });
+  const puesto = { boca_id: e.recepcion.id, caja_id: e.cajaRecepcion.id };
+  const vender = (quien) => post(quien, "/ventas", { items: [{ producto_id: gaseosa.id, cantidad: 1 }], forma_pago: "EFECTIVO" });
+
+  // Mica está cobrando, con el sistema abierto. Beto no puede sacarle la caja ni confirmando.
+  const sesionMica = await e.ingresar("mica");
+  const turnoMica = (await post(await e.actor(sesionMica.token), "/sesion/puesto", puesto)).puesto.turno_id;
+  await vender(await e.actor(sesionMica.token));
+  const sesionBeto = await e.ingresar("beto");
+  for (const cuerpo of [puesto, { ...puesto, relevo: true }]) {
+    await assert.rejects(post(await e.actor(sesionBeto.token), "/sesion/puesto", cuerpo), (error) => {
+      assert.equal(error.status, 409);
+      assert.equal(error.codigo, "CAJA_EN_USO");
+      assert.equal(error.ocupante, "mica");
+      assert.equal(error.puede_relevar, undefined);
+      assert.match(error.disponible_desde, /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/);
+      assert.ok(error.disponible_desde > error.ultima_actividad);
+      return true;
+    });
+  }
+  assert.equal((await db.get("SELECT estado FROM predio_turno WHERE id = ?", [turnoMica])).estado, "ABIERTO");
+  assert.equal((await db.get("SELECT COUNT(*) AS n FROM predio_cierre")).n, 0);
+  assert.equal((await e.actor(sesionMica.token)).sesion.turno_id, turnoMica, "Mica sigue en su caja");
+  await vender(await e.actor(sesionMica.token));
+
+  // Pasan unos minutos sin ventas (se fue y dejó la pantalla abierta): ahora sí se puede.
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() + 4 * 60000 });
+  await assert.rejects(post(await e.actor(sesionBeto.token), "/sesion/puesto", puesto), { codigo: "CAJA_OCUPADA", puede_relevar: true });
+  const relevo = await post(await e.actor(sesionBeto.token), "/sesion/puesto", { ...puesto, relevo: true });
+  assert.equal(relevo.relevo.esperado, 2000);
+  // La sesión que Mica dejó abierta ya no opera esa caja.
+  const mica = await e.actor(sesionMica.token);
+  assert.equal(mica.sesion.turno_id, null);
+  await assert.rejects(vender(mica), (error) => ["SIN_PUESTO", "CAJA_OCUPADA"].includes(error.codigo));
+});
+
+test("una venta con la fecha adelantada (reloj corregido) no deja la caja trabada", async (t) => {
+  const e = await escenario(t);
+  const { db, post } = e;
+  await e.crearCajero("mica", [e.recepcion]);
+  await e.crearCajero("beto", [e.recepcion]);
+  const gaseosa = await e.producto({ nombre: "Gaseosa", destino: "VENTA_DIRECTA", precio_venta_manual: 1000, cantidad_almacen: 20, boca_stock_id: e.recepcion.id });
+  const puesto = { boca_id: e.recepcion.id, caja_id: e.cajaRecepcion.id };
+  const sesionMica = await e.ingresar("mica");
+  await post(await e.actor(sesionMica.token), "/sesion/puesto", puesto);
+  await post(await e.actor(sesionMica.token), "/ventas", { items: [{ producto_id: gaseosa.id, cantidad: 1 }], forma_pago: "EFECTIVO" });
+  await db.run("UPDATE predio_venta SET fecha = '2099-01-01 00:00:00'");
+  const sesionBeto = await e.ingresar("beto");
+  await assert.rejects(post(await e.actor(sesionBeto.token), "/sesion/puesto", puesto), { codigo: "CAJA_OCUPADA", puede_relevar: true });
+});
+
+test("Administración puede tomar una caja en uso: es quien puede cerrar cualquier caja", async (t) => {
+  const e = await escenario(t);
+  const { db, post } = e;
+  await e.crearCajero("mica", [e.recepcion]);
+  const gaseosa = await e.producto({ nombre: "Gaseosa", destino: "VENTA_DIRECTA", precio_venta_manual: 1000, cantidad_almacen: 20, boca_stock_id: e.recepcion.id });
+  const puesto = { boca_id: e.recepcion.id, caja_id: e.cajaRecepcion.id };
+  const sesionMica = await e.ingresar("mica");
+  await post(await e.actor(sesionMica.token), "/sesion/puesto", puesto);
+  await post(await e.actor(sesionMica.token), "/ventas", { items: [{ producto_id: gaseosa.id, cantidad: 1 }], forma_pago: "EFECTIVO" });
+  const sesionAdmin = await e.ingresar("admin");
+  await assert.rejects(post(await e.actor(sesionAdmin.token), "/sesion/puesto", puesto), { codigo: "CAJA_OCUPADA", puede_relevar: true });
+  const relevo = await post(await e.actor(sesionAdmin.token), "/sesion/puesto", { ...puesto, relevo: true });
+  assert.equal(relevo.relevo.esperado, 1000);
+  assert.equal((await db.get("SELECT autorizacion FROM predio_cierre WHERE id = ?", [relevo.relevo.cierre_id])).autorizacion, "RELEVO");
 });
 
 test("el relevo de una caja sin movimientos sólo la libera, y las anulaciones pendientes lo frenan", async (t) => {
@@ -376,10 +462,12 @@ test("el relevo de una caja sin movimientos sólo la libera, y las anulaciones p
   assert.equal((await db.get("SELECT estado FROM predio_turno WHERE id = ?", [turnoVacio])).estado, "CERRADO");
   assert.equal((await db.get("SELECT COUNT(*) AS n FROM predio_cierre")).n, 0);
 
-  // Beto vende y pide anular un ticket; mientras esté pendiente, Mica no puede tomar la caja.
+  // Beto vende y pide anular un ticket; mientras esté pendiente, Mica no puede tomar la caja
+  // (ni siquiera cuando ya pasaron los minutos en los que se la considera en uso).
   const beto = await e.actor(sesionBeto.token);
   const venta = await post(beto, "/ventas", { items: [{ producto_id: gaseosa.id, cantidad: 1 }], forma_pago: "EFECTIVO" });
   await post(beto, "/permisos", { tipo: "ANULAR_VENTA", referencia_id: venta.id, detalle: "Ticket duplicado" });
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() + 4 * 60000 });
   const micaDeNuevo = await e.actor(sesionMica.token);
   await assert.rejects(post(micaDeNuevo, "/sesion/puesto", { ...puesto, relevo: true }), { codigo: "ANULACIONES_PENDIENTES" });
   assert.equal((await db.get("SELECT estado FROM predio_turno WHERE id = ?", [liberada.puesto.turno_id])).estado, "ABIERTO");

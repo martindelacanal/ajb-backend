@@ -250,7 +250,9 @@
   function confirmarRelevo(boca, caja, datos) {
     var quien = datos.ocupante || "Otro usuario";
     return P.confirmar(h("div.columna",
-      h("p", { style: { margin: 0 } }, quien + " dejó abierta " + caja + " de " + boca + (datos.desde ? " (turno del " + P.f.fechaHora(datos.desde) + ")" : "") + " y no hizo el cierre."),
+      h("p", { style: { margin: 0 } }, quien + " tiene abierta " + caja + " de " + boca + (datos.desde ? " (turno del " + P.f.fechaHora(datos.desde) + ")" : "") + " y no hizo el cierre."
+        + (datos.ultima_actividad ? " Su última venta o movimiento fue el " + P.f.fechaHora(datos.ultima_actividad) + "." : " No registró ventas ni movimientos.")),
+      h("p", { style: { margin: 0 } }, h("strong", "Tomala sólo si " + quien + " ya no la está usando.")),
       P.mensaje(h("div", h("strong", "Si la tomás ahora:"), h("ul", { style: { margin: "6px 0 0", paddingLeft: "18px" } },
         h("li", "El turno de " + quien + " queda cerrado en forma temporal, sin contar."),
         h("li", "Sale un ticket con el efectivo que el sistema esperaba en la caja: guardá ese dinero aparte, en una bolsa con el ticket, para Administración."),
@@ -258,13 +260,37 @@
     { titulo: "¿Tomar la caja que dejó " + quien + "?", aceptar: "Tomar la caja" });
   }
 
-  // Entra a una caja. Devuelve null si la persona decide no tomar una caja ajena.
+  // La caja la está usando otra persona en este momento: no se puede tomar. Se explica en una
+  // ventana, y no en un aviso que se va solo, qué hace falta para poder tomarla.
+  P.cajaEnUso = function (e) {
+    var d = (e && e.datos) || {};
+    var quien = d.ocupante || "Otra persona";
+    var m = P.modal({
+      titulo: quien + " está usando esta caja",
+      contenido: h("div.columna",
+        h("p", { style: { margin: 0 } }, "Registró una venta o un movimiento hace instantes" + (d.ultima_actividad ? " (a las " + P.f.hora(d.ultima_actividad) + ")" : "") + " y sigue con el sistema abierto. Por eso todavía no se puede tomar."),
+        P.mensaje(h("div", h("strong", "Cómo seguir:"), h("ul", { style: { margin: "6px 0 0", paddingLeft: "18px" } },
+          h("li", "Si ya terminó su turno, que cierre sesión en su pantalla (no hace falta que cierre la caja) y la tomás enseguida."),
+          d.disponible_desde ? h("li", "Si ya se fue, vas a poder tomarla a partir de las " + P.f.hora(d.disponible_desde) + ".") : null,
+          h("li", "Administración o Supervisión pueden tomarla en cualquier momento."))), "info")),
+      acciones: [P.btn("Entendido", { tipo: "primario", icono: "check", onclick: function () { m.cerrar(); } })],
+    });
+  };
+
+  // Entra a una caja. Devuelve null si la persona decide no tomar una caja ajena o si
+  // todavía no puede tomarla porque está en uso.
   P.entrarACaja = function (bocaId, cajaId, nombres) {
     nombres = nombres || {};
+    function enUso(e) {
+      if (e.codigo !== "CAJA_EN_USO") throw e;
+      P.cajaEnUso(e);
+      return null;
+    }
     return P.elegirPuesto(bocaId, cajaId).catch(function (e) {
+      if (e.codigo === "CAJA_EN_USO") return enUso(e);
       if (e.codigo !== "CAJA_OCUPADA" || !(e.datos && e.datos.puede_relevar)) throw e;
       return confirmarRelevo(nombres.boca || "la boca", nombres.caja || "la caja", e.datos).then(function (ok) {
-        return ok ? P.elegirPuesto(bocaId, cajaId, { relevo: true }) : null;
+        return ok ? P.elegirPuesto(bocaId, cajaId, { relevo: true }).catch(enUso) : null;
       });
     });
   };
@@ -296,7 +322,7 @@
               });
             } });
             return ajena ? h("div.puesto-caja", boton,
-              h("span.texto-3.chico", "La dejó abierta " + c.ocupante + (c.ocupada_desde ? " · " + P.f.fechaHora(c.ocupada_desde) : ""))) : boton;
+              h("span.texto-3.chico", "Abierta a nombre de " + c.ocupante + (c.ocupada_desde ? " · desde el " + P.f.fechaHora(c.ocupada_desde) : ""))) : boton;
           }) : P.btn("Entrar (sin caja)", { tipo: "secundario", onclick: function (ev) {
             P.ejecutar(ev.currentTarget, function () { return P.elegirPuesto(p.boca_id, null).then(function () { P.ruta.ir(p.es_almacen ? "/compras" : "/solicitudes"); P.repintarMarco(); }); });
           } })));

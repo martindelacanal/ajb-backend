@@ -141,7 +141,7 @@
     PENDIENTE_ANULACION: "accion",
     CONFIRMADA: "ok", CARGADA: "ok", RECIBIDA: "ok", APROBADO: "ok", PAGADA: "ok", CORRECTO: "ok", OK: "ok", ABIERTO: "curso",
     ANULADA: "error", RECHAZADA: "error", RECHAZADO: "error", NO_COINCIDE: "error", ERROR: "error",
-    PENDIENTE: "accion", DESPACHADA: "curso", ENTREGADO: "curso", USADO: "anillo", VENCIDO: "anillo", CANCELADO: "anillo", CERRADO: "anillo",
+    PENDIENTE: "accion", RELEVO_PENDIENTE: "accion", DESPACHADA: "curso", ENTREGADO: "curso", USADO: "anillo", VENCIDO: "anillo", CANCELADO: "anillo", CERRADO: "anillo",
     // Conteos de stock al cerrar la caja.
     COMPLETO: "ok", CON_DIFERENCIAS: "error", REVISADO: "anillo", ANULADO: "anillo", DIFERENCIA: "error", AJUSTADO: "ok", DESCARTADO: "anillo",
   };
