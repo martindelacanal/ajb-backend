@@ -191,11 +191,17 @@ test("los comandos de anulación, caja y liquidación esperan una notebook con l
     ["/recepcion/adicionales", {}, "recepcion-alquileres-v1"],
     ["/recepcion/guardar", { cuenta_esperada: { pendiente: 10, neto_consumos: 0 } }, "recepcion-salidas-v1"],
     ["/recepcion/vehiculos/1/salida", { patente: "AB012CD" }, "recepcion-salidas-v1"],
-    ["/recepcion/1/vehiculo/qr", { patente: "AB012CD" }, "recepcion-salidas-v1"]
+    ["/recepcion/1/vehiculo/qr", { patente: "AB012CD" }, "recepcion-salidas-v1"],
+    // Recepción como boca de venta: una notebook sin actualizar ignoraría estos datos o no conoce la ruta.
+    ["/productos", { nombre: "Leña", cantidad_almacen: 5, boca_stock_id: 6 }, "recepcion-boca-v1"],
+    ["/bocas", { nombre: "Kiosco", sentido: "AMBOS", opciones: { dividir: true } }, "recepcion-boca-v1"],
+    ["/ventas/1/nota", { nota: "Cabaña 3" }, "recepcion-boca-v1"],
+    // Sin esos datos, la misma pantalla no espera a la versión nueva.
+    ["/bocas", { nombre: "Depósito", sentido: "AMBOS" }, "precios-boca-v1"]
   ]) {
     const r = await pedir(s, token, "/app/MIRAMAR/api" + ruta, datos);
     assert.equal(r.status, 202);
-    const orden = await s.db.get("SELECT actor FROM predio_comando WHERE ruta=?", [ruta]);
+    const orden = await s.db.get("SELECT actor FROM predio_comando WHERE ruta=? ORDER BY id DESC LIMIT 1", [ruta]);
     assert.equal(JSON.parse(orden.actor).capacidad, capacidad, ruta);
   }
 });
@@ -242,6 +248,7 @@ test("el paquete de pendrive nunca lleva actores PREDIO, incluso si incluye una 
   s.db.conexion.prepare("INSERT INTO predio_comando(predio_id,tipo,metodo,ruta,actor) VALUES(1,'API','POST','/recepcion/adicionales',?)").run(JSON.stringify({ general_id: 7, capacidad: "recepcion-alquileres-v1" }));
   s.db.conexion.prepare("INSERT INTO predio_comando(predio_id,tipo,metodo,ruta,actor) VALUES(1,'API','POST','/caja/cierre',?)").run(JSON.stringify({ general_id: 7, capacidad: "cierre-clave-dia-v1" }));
   s.db.conexion.prepare("INSERT INTO predio_comando(predio_id,tipo,metodo,ruta,actor) VALUES(1,'API','POST','/recepcion/guardar',?)").run(JSON.stringify({ general_id: 7, capacidad: "recepcion-salidas-v1" }));
+  s.db.conexion.prepare("INSERT INTO predio_comando(predio_id,tipo,metodo,ruta,actor) VALUES(1,'API','POST','/ventas/1/nota',?)").run(JSON.stringify({ general_id: 7, capacidad: "recepcion-boca-v1" }));
   t.mock.method(C, "armarMaestros", async (_db, _predio, opciones) => {
     assert.equal(opciones.admiteSalidas, false);
     return {};
@@ -258,6 +265,7 @@ test("el paquete de pendrive nunca lleva actores PREDIO, incluso si incluye una 
     assert.deepEqual(paquete.comandos_cierre.map(c => c.ruta), ["/caja/cierre"]);
     assert.deepEqual(paquete.comandos_recepcion_salidas.map(c => c.ruta), ["/recepcion/guardar"]);
     assert.deepEqual(paquete.comandos_recepcion.map(c => c.ruta), ["/recepcion/adicionales"]);
+    assert.deepEqual(paquete.comandos_recepcion_boca.map(c => c.ruta), ["/ventas/1/nota"]);
     assert.equal(paquete.comandos.length, 1); assert.equal(paquete.comandos[0].actor.general_id, 7);
     assert.equal(paquete.comandos.some(c => c.actor.tipo === "PREDIO"), false);
     assert.equal(!!paquete.codigo, conCodigo === "1");

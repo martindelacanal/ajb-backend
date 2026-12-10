@@ -454,9 +454,10 @@
         return P.get("/productos/buscar" + P.qs({ q: texto, boca_id: opciones.bocaId ? opciones.bocaId() : null, venta: opciones.venta ? 1 : null })).then(function (r) {
           return r.filter(function (p) {
             // Con el stock oculto (conteo a ciegas en curso) el servidor ya filtró lo vendible.
-            return !opciones.venta || (Number(p.precio_venta) > 0 && p.destino !== "USO_INTERNO" && (p.stock_oculto || Number(p.stock_boca) > 0));
+            // Un alquiler por día no depende del stock de la boca.
+            return !opciones.venta || (Number(p.precio_venta) > 0 && p.destino !== "USO_INTERNO" && (p.stock_oculto || p.por_dia || Number(p.stock_boca) > 0));
           }).map(function (p) {
-            var porKilo = p.unidad === "KG" ? "/kg" : "";
+            var porKilo = p.unidad === "KG" ? "/kg" : p.por_dia ? "/día" : "";
             return {
               valor: p.id, texto: p.nombre, codigo: p.codigo, exacto: p.exacto, dato: p, busqueda: texto,
               requiereEleccion: !!p.sugerido,
@@ -464,7 +465,8 @@
                 p.etiqueta ? "Etiqueta de balanza: " + (p.unidad === "KG" ? P.f.kilos(p.peso) : "se vende por unidad") : null,
                 p.codigo ? "Código " + p.codigo : null,
                 p.receta ? "Sale de " + p.receta.nombre : null,
-                opciones.mostrarStock && opciones.bocaId && opciones.bocaId() && !p.stock_oculto ? "Stock en la boca: " + P.f.cantidad(p.stock_boca, p.unidad) : null].filter(Boolean).join(" · "),
+                p.por_dia ? "Alquiler por día" : null,
+                opciones.mostrarStock && opciones.bocaId && opciones.bocaId() && !p.stock_oculto && !p.por_dia ? "Stock en la boca: " + P.f.cantidad(p.stock_boca, p.unidad) : null].filter(Boolean).join(" · "),
               lado: (opciones.ladoCompra ? P.f.pesos(p.precio_compra) : P.f.pesos(p.precio_venta)) + porKilo,
             };
           });

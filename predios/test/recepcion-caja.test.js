@@ -67,6 +67,8 @@ test("saldo personal, reparto, venta mixta y reversión conservan stock, caja y 
     body: b,
     query
   }, m, p);
+  // El cobro dividido se habilita por boca (por defecto, sólo en Recepción).
+  await call("PUT", `/bocas/${caja.boca_id}`, { opciones: { dividir: true } });
   await assert.rejects(call("GET", "/recepcion/detalle", {}, {}, {
     id: 2,
     rol: "CAJERO"

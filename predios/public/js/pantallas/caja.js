@@ -1,6 +1,8 @@
-/* Caja: saldo de apertura (lo carga quien gestiona la caja y lo confirma el cajero), ajustes,
-   cierres y movimientos. El cajero hace un cierre temporal (dos bolsas con su ticket).
-   El cierre definitivo lo hace un administrador o supervisor desde su cuenta. */
+/* Caja: saldo de apertura (lo declara quien abre la caja, o lo carga quien la gestiona y el
+   cajero lo confirma), dinero recibido, ajustes, cierres y movimientos. El cajero hace un
+   cierre temporal (dos bolsas con su ticket); si se va sin cerrar, quien sigue puede tomar la
+   caja (relevo sin cierre, una bolsa sin contar). El cierre definitivo lo hace un
+   administrador o supervisor desde su cuenta. */
 (function () {
   "use strict";
   if (window.__SIN_SOPORTE) return;
@@ -16,11 +18,114 @@
 
   // ------------------------------------------------------------------ saldo de apertura (cajero)
   var aperturaEnPantalla = null;
+
+  // Quien abre la caja declara el cambio con el que arranca (la «planta»). Se pregunta una
+  // vez por turno; después queda en el menú, en «Saldo de apertura».
+  var cambioInicialEnPantalla = false;
+  function claveCambioInicial(puesto) { return "predio.cambio-inicial." + puesto.turno_id; }
+  function declararCambioInicial(puesto, r, forzar) {
+    if (cambioInicialEnPantalla) return;
+    if (!forzar) {
+      try { if (sessionStorage.getItem(claveCambioInicial(puesto))) return; } catch (e) { /* sin almacenamiento */ }
+    }
+    cambioInicialEnPantalla = true;
+    var asentado = Number(r.resumen && r.resumen.efectivo ? r.resumen.efectivo.saldo_inicial : 0) || 0;
+    var importe = P.dinero({ autofocus: true });
+    var nota = P.input({ max: 120, placeholder: "Opcional: quién te lo dio" });
+    var guardar = P.btn("Guardar", { tipo: "primario", icono: "check", onclick: function () {
+      var n = P.importeDe(importe.value);
+      if (!isFinite(n)) { importe.classList.add("invalido"); importe.focus(); P.aviso("Escribí el importe. Si arrancás sin cambio, poné 0.", "error"); return; }
+      P.ejecutar(guardar, function () {
+        return P.post("/caja/apertura/declarar", { importe: n, observacion: nota.value }).then(function (x) {
+          m.cerrar();
+          P.aviso(x.mensaje, x.coincide ? "ok" : "info", 9000);
+        });
+      }).catch(function () {});
+    } });
+    importe.addEventListener("keydown", function (ev) { if (ev.key === "Enter") { ev.preventDefault(); guardar.click(); } });
+    var m = P.modal({
+      titulo: "¿Con cuánto cambio arrancás?",
+      subtitulo: puesto.boca + " · " + puesto.caja,
+      alCerrar: function () {
+        cambioInicialEnPantalla = false;
+        try { sessionStorage.setItem(claveCambioInicial(puesto), "1"); } catch (e) { /* sin almacenamiento */ }
+      },
+      contenido: h("div.columna",
+        P.campo("Efectivo de cambio que hay en la caja", h("div.campo-con-prefijo.campo-grande", h("span", "$"), importe), { requerido: true,
+          ayuda: asentado > 0 ? "Contá lo que hay. Del cierre anterior quedaron " + P.f.pesos(asentado) + " en la caja."
+            : "Contá el cambio que te dieron o el que ya está en la caja. Si arrancás sin cambio, poné 0." }),
+        P.campo("Comentario", nota),
+        h("p.texto-3.chico", { style: { margin: 0 } }, "Queda registrado a tu nombre. Si después te dan más cambio, cargalo con «Cargar dinero recibido». Retirar dinero de la caja lo hace Administración o Supervisión.")),
+      acciones: [P.btn("Ahora no", { onclick: function () { m.cerrar(); } }), guardar],
+    });
+  }
+
+  // Dinero que recibe quien atiende la caja durante el turno: sólo suma.
+  P.cargarDineroRecibido = function (alTerminar) {
+    var puesto = P.puesto();
+    if (!puesto || !puesto.caja_id) return;
+    var importe = P.dinero({ autofocus: true });
+    var detalle = P.input({ max: 250, placeholder: "Ej.: cambio que trajo Administración" });
+    var registrar = P.btn("Registrar", { tipo: "primario", icono: "check", onclick: function () {
+      var n = P.importeDe(importe.value);
+      if (!(n > 0)) { importe.classList.add("invalido"); importe.focus(); return; }
+      if (!detalle.value.trim()) { detalle.classList.add("invalido"); detalle.focus(); return; }
+      P.ejecutar(registrar, function () {
+        return P.post("/caja/ingreso", { importe: n, observaciones: detalle.value }).then(function (x) {
+          m.cerrar();
+          P.aviso(x.mensaje + (x.saldo !== undefined ? ". Efectivo en la caja: " + P.f.pesos(x.saldo) : ""), "ok", 8000);
+          if (alTerminar) alTerminar(x);
+        });
+      }).catch(function () {});
+    } });
+    var m = P.modal({
+      titulo: "Cargar dinero recibido",
+      subtitulo: puesto.boca + " · " + puesto.caja,
+      contenido: h("div.columna",
+        P.campo("Importe que recibiste", h("div.campo-con-prefijo.campo-grande", h("span", "$"), importe), { requerido: true }),
+        P.campo("¿De quién o para qué?", detalle, { requerido: true }),
+        h("p.texto-3.chico", { style: { margin: 0 } }, "Suma efectivo a tu caja: más cambio o un refuerzo. Para retirar dinero o corregir un importe hace falta Administración o Supervisión.")),
+      acciones: [P.btn("Cancelar", { onclick: function () { m.cerrar(); } }), registrar],
+    });
+    return m;
+  };
+
+  // Después de un relevo sin cierre: qué hacer con el efectivo del turno anterior.
+  P.relevoHecho = function (relevo) {
+    function seguir() { setTimeout(function () { P.verificarApertura(false); }, 250); }
+    if (relevo.liberado || !relevo.cierre_id) {
+      P.aviso("El turno de " + relevo.anterior + " no tenía ventas ni movimientos: la caja quedó a tu nombre.", "ok", 8000);
+      seguir();
+      return;
+    }
+    P.get("/caja/cierres/" + relevo.cierre_id).then(function (d) {
+      var esperado = Number(relevo.esperado) || 0;
+      function imprimir() { return P.imprimirCierre(d, { resumen: false, bolsas: true }).catch(P.error); }
+      if (esperado > 0) imprimir();
+      var m = P.modal({
+        titulo: "Tomaste la caja",
+        subtitulo: "Relevo sin cierre N° " + relevo.cierre_id + " · " + d.cierre.boca + " · " + d.cierre.caja,
+        modalFijo: true,
+        alCerrar: seguir,
+        contenido: h("div.columna",
+          esperado > 0 ? h("div.cierre-bolsas.cierre-bolsas-una", h("div.cierre-bolsa", h("span", "Efectivo del turno de " + relevo.anterior + " · sin contar"), h("strong.dinero", P.f.pesos(esperado)))) : null,
+          P.mensaje(esperado > 0
+            ? "Sacá ese efectivo de la caja y guardalo aparte, en una bolsa con el ticket que se está imprimiendo. Administración o Supervisión lo cuenta y hace el cierre definitivo. Tu caja arranca en $ 0."
+            : "El turno de " + relevo.anterior + " no tenía efectivo para guardar. Quedó cerrado en forma temporal para que Administración lo revise. Tu caja arranca en $ 0.", "ok")),
+        acciones: [
+          esperado > 0 ? P.btn("Reimprimir ticket", { tipo: "suave", icono: "imprimir", onclick: imprimir }) : null,
+          P.btn("Entendido", { tipo: "primario", icono: "check", onclick: function () { m.cerrar(); } }),
+        ],
+      });
+    }).catch(function (e) { P.error(e); seguir(); });
+  };
+
   P.verificarApertura = function (forzar) {
     var puesto = P.puesto();
     if (!puesto || !puesto.caja_id) return Promise.resolve();
     return P.get("/caja/estado").then(function (r) {
       var a = r.apertura;
+      if (!a && r.puede_declarar_apertura) { declararCambioInicial(puesto, r, forzar); return; }
       if (!a) {
         var sinCambio = !(Number(r.resumen.saldo_esperado) > 0);
         var texto = sinCambio
@@ -244,13 +349,15 @@
 
   // Recepción de bolsas y confirmación de un cierre temporal.
   P.recibirTemporal = function (c, alTerminar) {
+    // Relevo sin cierre: una sola bolsa, sin contar, con todo el efectivo que esperaba el sistema.
+    var relevo = c.autorizacion === "RELEVO";
     var recVentas = P.dinero({ placeholder: "Contá la bolsa" });
     var recCambio = P.dinero({ placeholder: "Contá la bolsa" });
     var difVentas = h("div"), difCambio = h("div");
     var obs = P.input({ max: 250, placeholder: "Opcional" });
     function calcular() {
-      pintarDiferencia(difVentas, P.numeroDe(recVentas.value), Number(c.efectivo_ventas), "Frente a lo declarado");
-      pintarDiferencia(difCambio, P.numeroDe(recCambio.value), Number(c.efectivo_cambio), "Frente a lo declarado");
+      pintarDiferencia(difVentas, P.numeroDe(recVentas.value), Number(c.efectivo_ventas), relevo ? "Frente a lo esperado" : "Frente a lo declarado");
+      if (!relevo) pintarDiferencia(difCambio, P.numeroDe(recCambio.value), Number(c.efectivo_cambio), "Frente a lo declarado");
     }
     recVentas.addEventListener("input", calcular);
     recCambio.addEventListener("input", calcular);
@@ -258,8 +365,10 @@
       return P.get("/caja/cierres/" + c.id).then(function (d) { return P.imprimirCierre(d, opciones); }).catch(P.error);
     }
     var m = P.modal({
-      titulo: "Cierre definitivo · temporal N° " + c.id,
-      subtitulo: c.boca + " · " + c.caja + " · lo cerró " + c.usuario_nombre + " el " + P.f.fechaHora(c.fecha),
+      titulo: relevo ? "Cierre definitivo · relevo sin cierre N° " + c.id : "Cierre definitivo · temporal N° " + c.id,
+      subtitulo: c.boca + " · " + c.caja + (relevo
+        ? " · turno de " + (c.turno_usuario_nombre || "otro usuario") + " · la tomó " + c.usuario_nombre + " el " + P.f.fechaHora(c.fecha)
+        : " · lo cerró " + c.usuario_nombre + " el " + P.f.fechaHora(c.fecha)),
       ancho: "ancha",
       contenido: h("div.grilla.grilla-2",
         h("div.resumen-cuentas.cierre-resumen",
@@ -267,26 +376,36 @@
           P.resumenEfectivoCierre(c.efectivo),
           h("div.fuerte", h("span", "Efectivo esperado"), h("span.dinero", P.f.pesos(c.saldo_esperado))),
           h("hr.cierre-separador"),
-          filaImporte("Declaró en la bolsa 1 · Recaudación", c.efectivo_ventas),
-          filaImporte("Declaró en la bolsa 2 · Cambio", c.efectivo_cambio),
-          filaImporte(Number(c.diferencia) === 0 ? "Sin diferencia al cerrar" : Number(c.diferencia) > 0 ? "Sobrante al cerrar" : "Faltante al cerrar", c.diferencia),
+          relevo ? filaImporte("Bolsa única · sin contar", c.efectivo_ventas) : [
+            filaImporte("Declaró en la bolsa 1 · Recaudación", c.efectivo_ventas),
+            filaImporte("Declaró en la bolsa 2 · Cambio", c.efectivo_cambio),
+            filaImporte(Number(c.diferencia) === 0 ? "Sin diferencia al cerrar" : Number(c.diferencia) > 0 ? "Sobrante al cerrar" : "Faltante al cerrar", c.diferencia)],
           c.observaciones ? h("p.texto-3.chico", { style: { margin: 0 } }, "Observaciones: " + c.observaciones) : null),
         h("div.columna",
-          P.mensaje("Contá cada bolsa y anotá lo que encontraste. La caja no se toca: puede seguir trabajando.", "info"),
-          P.campo("Bolsa 1 · Recaudación recibida", h("div.campo-con-prefijo.campo-grande", h("span", "$"), recVentas), { requerido: true, ayuda: "Declarado: " + P.f.pesos(c.efectivo_ventas) + "." }),
-          difVentas,
-          P.campo("Bolsa 2 · Cambio recibido", h("div.campo-con-prefijo.campo-grande", h("span", "$"), recCambio), { requerido: true, ayuda: "Declarado: " + P.f.pesos(c.efectivo_cambio) + "." }),
-          difCambio,
-          h("div", P.btn("Coinciden con lo declarado", { tipo: "texto", chico: true, icono: "check", onclick: function () {
-            recVentas.value = aEntrada(c.efectivo_ventas); recCambio.value = aEntrada(c.efectivo_cambio); calcular();
-          } })),
+          relevo ? [
+            P.mensaje("Nadie contó este efectivo: " + c.usuario_nombre + " lo guardó aparte al tomar la caja. Contá la bolsa y anotá lo que encontraste. La caja no se toca: puede seguir trabajando.", "info"),
+            P.campo("Bolsa única · efectivo recibido", h("div.campo-con-prefijo.campo-grande", h("span", "$"), recVentas), { requerido: true, ayuda: "El sistema esperaba " + P.f.pesos(c.efectivo_ventas) + "." }),
+            difVentas,
+            h("div", P.btn("Coincide con lo esperado", { tipo: "texto", chico: true, icono: "check", onclick: function () {
+              recVentas.value = aEntrada(c.efectivo_ventas); calcular();
+            } })),
+          ] : [
+            P.mensaje("Contá cada bolsa y anotá lo que encontraste. La caja no se toca: puede seguir trabajando.", "info"),
+            P.campo("Bolsa 1 · Recaudación recibida", h("div.campo-con-prefijo.campo-grande", h("span", "$"), recVentas), { requerido: true, ayuda: "Declarado: " + P.f.pesos(c.efectivo_ventas) + "." }),
+            difVentas,
+            P.campo("Bolsa 2 · Cambio recibido", h("div.campo-con-prefijo.campo-grande", h("span", "$"), recCambio), { requerido: true, ayuda: "Declarado: " + P.f.pesos(c.efectivo_cambio) + "." }),
+            difCambio,
+            h("div", P.btn("Coinciden con lo declarado", { tipo: "texto", chico: true, icono: "check", onclick: function () {
+              recVentas.value = aEntrada(c.efectivo_ventas); recCambio.value = aEntrada(c.efectivo_cambio); calcular();
+            } })),
+          ],
           P.campo("Observaciones", obs),
           h("p.texto-3.chico", { style: { margin: 0 } }, "Si el cambio vuelve a una caja, cargalo después como saldo de apertura."))),
       acciones: [
         P.btn("Cancelar", { onclick: function () { m.cerrar(); } }),
         P.btn("Reimprimir tickets", { tipo: "suave", icono: "imprimir", onclick: function () { imprimir({ bolsas: true }); } }),
         P.btn("Cerrar definitivamente e imprimir", { tipo: "primario", icono: "check", onclick: function (ev) {
-          var v = P.numeroDe(recVentas.value), k = P.numeroDe(recCambio.value);
+          var v = P.numeroDe(recVentas.value), k = relevo ? 0 : P.numeroDe(recCambio.value);
           if (isNaN(v)) { recVentas.classList.add("invalido"); recVentas.focus(); return; }
           if (isNaN(k)) { recCambio.classList.add("invalido"); recCambio.focus(); return; }
           P.ejecutar(ev.currentTarget, function () {
@@ -310,16 +429,20 @@
     return h("section.hoja.hoja-cuerpo.cierres-temporales",
       h("div.fila-separada",
         h("div", h("h2.seccion-titulo", "Cierres temporales por recibir"),
-          h("p.texto-3.chico", { style: { margin: "2px 0 0" } }, "Cada uno tiene dos bolsas con su ticket: recaudación y cambio. Recibilas y cerralos de a uno. Si alguien sigue en esa caja y necesita cambio, cargáselo desde acá.")),
+          h("p.texto-3.chico", { style: { margin: "2px 0 0" } }, "Cada uno tiene dos bolsas con su ticket: recaudación y cambio. Un relevo sin cierre tiene una sola bolsa, sin contar. Recibilas y cerralos de a uno. Si alguien sigue en esa caja y necesita cambio, cargáselo desde acá.")),
         P.chip(temporales.length + (temporales.length === 1 ? " pendiente" : " pendientes"), "PENDIENTE")),
       h("ul.lista-simple", temporales.map(function (c) {
+        var relevo = c.autorizacion === "RELEVO";
         return h("li",
           h("div",
             h("strong", "N° " + c.id + " · " + c.boca + " · " + c.caja),
-            h("div.texto-3.chico", c.usuario_nombre + " · " + P.f.fechaHora(c.fecha) + (Number(c.diferencia) ? " · " + (Number(c.diferencia) > 0 ? "sobrante " : "faltante ") + P.f.pesos(Math.abs(c.diferencia)) : ""))),
-          h("div.cierre-temporal-montos",
-            h("span.texto-3.chico", "Recaudación"), h("strong.dinero", P.f.pesos(c.efectivo_ventas)),
-            h("span.texto-3.chico", "Cambio"), h("strong.dinero", P.f.pesos(c.efectivo_cambio))),
+            relevo ? h("div.texto-3.chico", "Relevo sin cierre · turno de " + (c.turno_usuario_nombre || "otro usuario") + " · la tomó " + c.usuario_nombre + " · " + P.f.fechaHora(c.fecha))
+              : h("div.texto-3.chico", c.usuario_nombre + " · " + P.f.fechaHora(c.fecha) + (Number(c.diferencia) ? " · " + (Number(c.diferencia) > 0 ? "sobrante " : "faltante ") + P.f.pesos(Math.abs(c.diferencia)) : ""))),
+          relevo ? h("div.cierre-temporal-montos",
+            h("span.texto-3.chico", "Sin contar"), h("strong.dinero", P.f.pesos(c.efectivo_ventas)))
+            : h("div.cierre-temporal-montos",
+              h("span.texto-3.chico", "Recaudación"), h("strong.dinero", P.f.pesos(c.efectivo_ventas)),
+              h("span.texto-3.chico", "Cambio"), h("strong.dinero", P.f.pesos(c.efectivo_cambio))),
           h("div.fila.cierre-temporal-acciones",
             P.btn("Cargar cambio", { tipo: "suave", chico: true, icono: "efectivo", onclick: function () { P.cargarApertura(c.caja_id, alTerminar); } }),
             P.btn("Recibir y cerrar", { tipo: "primario", chico: true, icono: "check", onclick: function () { P.recibirTemporal(c, alTerminar); } })));
@@ -357,7 +480,8 @@
           P.btn("Saldo de apertura", { tipo: "suave", chico: true, icono: "efectivo", onclick: function () { modalApertura(caja, cajaId, refrescar); } }),
           P.btn("Ajuste de caja", { tipo: "suave", chico: true, icono: "transferencia", onclick: function () { modalAjuste(caja, cajaId, refrescar); } }));
       } else {
-        acciones.push(P.btn("Ver saldo de apertura", { tipo: "suave", chico: true, icono: "efectivo", onclick: function () { P.verificarApertura(true); } }));
+        acciones.push(P.btn("Saldo de apertura", { tipo: "suave", chico: true, icono: "efectivo", onclick: function () { P.verificarApertura(true); } }));
+        acciones.push(P.btn("Cargar dinero recibido", { tipo: "suave", chico: true, icono: "mas", onclick: function () { P.cargarDineroRecibido(refrescar); } }));
       }
       acciones.push(P.btn(P.puedeGestionarCajas() ? "Cerrar caja" : "Cierre temporal", { tipo: "primario", icono: "candado", onclick: function () { P.cerrarCaja(cajaId, refrescar); } }));
       c.appendChild(P.cabeceraConAcciones(esPropia ? "Mi caja" : "Caja", esPropia ? null : nombre, acciones));
@@ -458,41 +582,44 @@
     P.get("/caja/cierres/" + id).then(function (d) {
       var ci = d.cierre;
       var temporal = ci.tipo === "TEMPORAL";
+      var relevo = temporal && ci.autorizacion === "RELEVO";
       var pendiente = temporal && ci.estado === "PENDIENTE";
-      var estado = pendiente ? P.chip("Temporal · falta el cierre definitivo", "PENDIENTE")
-        : temporal ? P.chip("Temporal · cerrado por " + (ci.definitivo_usuario_nombre || "un administrador"), "CORRECTO")
+      var estado = pendiente ? P.chip((relevo ? "Relevo sin cierre" : "Temporal") + " · falta el cierre definitivo", "PENDIENTE")
+        : temporal ? P.chip((relevo ? "Relevo sin cierre" : "Temporal") + " · cerrado por " + (ci.definitivo_usuario_nombre || "un administrador"), "CORRECTO")
           : P.chip("Definitivo" + (ci.definitivo_usuario_nombre && ci.definitivo_usuario_nombre !== ci.usuario_nombre ? " · autorizó " + ci.definitivo_usuario_nombre : ""), "CORRECTO");
       var m = P.modal({
-        titulo: (temporal ? "Cierre temporal N° " : "Cierre N° ") + ci.id,
-        subtitulo: ci.boca + " · " + ci.caja + " · " + P.f.fechaHora(ci.fecha) + " · " + ci.usuario_nombre,
+        titulo: (relevo ? "Relevo sin cierre N° " : temporal ? "Cierre temporal N° " : "Cierre N° ") + ci.id,
+        subtitulo: ci.boca + " · " + ci.caja + " · " + P.f.fechaHora(ci.fecha) + " · " + (relevo ? "tomó la caja " : "") + ci.usuario_nombre,
         contenido: h("div.columna",
           h("div", estado),
           h("div.resumen-cuentas.cierre-resumen",
+            relevo && ci.turno_usuario_nombre ? h("div.texto-3.chico", h("span", "Turno de"), h("span", ci.turno_usuario_nombre)) : null,
             ci.turno_inicio ? h("div.texto-3.chico", h("span", "Turno desde"), h("span", P.f.fechaHora(ci.turno_inicio))) : null,
             d.efectivo ? P.resumenEfectivoCierre(d.efectivo) : [
               h("div", h("span", "Saldo inicial"), h("strong", P.f.pesos(ci.saldo_inicial))),
               h("div", h("span", "Ingresos"), h("strong", P.f.pesos(ci.ingresos))),
               h("div", h("span", "Egresos"), h("strong", P.f.pesos(ci.egresos)))],
             h("div.fuerte", h("span", "Efectivo esperado"), h("span", P.f.pesos(ci.saldo_esperado))),
-            temporal ? [
+            relevo ? filaImporte("Bolsa única · sin contar", ci.efectivo_ventas) : temporal ? [
               filaImporte("Bolsa 1 · Recaudación (declarado)", ci.efectivo_ventas),
               filaImporte("Bolsa 2 · Cambio (declarado)", ci.efectivo_cambio),
             ] : h("div", h("span", "Contado"), h("strong", P.f.pesos(ci.efectivo_contado))),
-            h("div", h("span", "Diferencia"), h("strong" + (Number(ci.diferencia) < 0 ? ".negativo" : ""), P.f.pesos(ci.diferencia))),
+            relevo ? null : h("div", h("span", "Diferencia"), h("strong" + (Number(ci.diferencia) < 0 ? ".negativo" : ""), P.f.pesos(ci.diferencia))),
             temporal ? null : h("div", h("span", "Retiro"), h("strong", P.f.pesos(ci.retiro))),
             h("div", h("span", "Queda en caja"), h("strong", P.f.pesos(ci.queda_en_caja))),
             temporal && !pendiente ? [
               h("hr.cierre-separador"),
               h("div.texto-3.chico", h("span", "Cierre definitivo"), h("span", (ci.definitivo_usuario_nombre || "") + " · " + P.f.fechaHora(ci.definitivo_fecha))),
-              filaImporte("Bolsa 1 · Recaudación (recibido)", ci.recibido_ventas),
-              filaImporte("Bolsa 2 · Cambio (recibido)", ci.recibido_cambio),
-              filaImporte("Diferencia frente a lo declarado", ci.diferencia_recepcion),
+              relevo ? filaImporte("Bolsa única (recibido)", ci.recibido_ventas) : [
+                filaImporte("Bolsa 1 · Recaudación (recibido)", ci.recibido_ventas),
+                filaImporte("Bolsa 2 · Cambio (recibido)", ci.recibido_cambio)],
+              filaImporte(relevo ? "Diferencia frente a lo esperado" : "Diferencia frente a lo declarado", ci.diferencia_recepcion),
               ci.observaciones_definitivo ? h("div.texto-3", ci.observaciones_definitivo) : null,
             ] : null,
             resumenVentas(ci, d.ventas_por_forma),
             ci.observaciones ? h("div.texto-3", ci.observaciones) : null)),
         acciones: [
-          temporal ? P.btn("Tickets de las bolsas", { tipo: "suave", icono: "imprimir", onclick: function () { P.imprimirCierre(d, { resumen: false, bolsas: true }).catch(P.error); } }) : null,
+          temporal ? P.btn(relevo ? "Ticket de la bolsa" : "Tickets de las bolsas", { tipo: "suave", icono: "imprimir", onclick: function () { P.imprimirCierre(d, { resumen: false, bolsas: true }).catch(P.error); } }) : null,
           P.btn("Imprimir resumen", { tipo: pendiente && P.puedeGestionarCajas() ? "secundario" : "primario", icono: "imprimir", onclick: function () { P.imprimirCierre(d).catch(P.error); } }),
           pendiente && P.puedeGestionarCajas() ? P.btn("Hacer el cierre definitivo", { tipo: "primario", icono: "check", onclick: function () {
             m.cerrar();

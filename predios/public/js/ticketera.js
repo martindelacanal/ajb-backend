@@ -116,8 +116,12 @@
       p.texto(it.descripcion);
       // Los pesables salen en kilos con precio por kilo (0,485 KG  22.000,00/KG  10.670,00).
       var kg = it.unidad === "KG";
-      columnasProducto(p, imprimible(kg ? P.f.kilos(it.cantidad).toUpperCase() : P.f.numero(it.cantidad)),
-        importeDetalle(it.precio_unitario) + (kg ? "/KG" : ""), importeDetalle(it.subtotal));
+      // Los alquileres, por día: unidades y días con el precio de cada día (2 X 3 DIAS  10.000,00/DIA  60.000,00).
+      var porDia = it.unidad === "DIA" && Number(it.dias) > 0;
+      var cantidad = porDia ? P.f.numero(it.unidades) + " X " + P.f.numero(it.dias) + (Number(it.dias) === 1 ? " DIA" : " DIAS")
+        : kg ? P.f.kilos(it.cantidad).toUpperCase() : P.f.numero(it.cantidad);
+      columnasProducto(p, imprimible(cantidad),
+        importeDetalle(it.precio_unitario) + (kg ? "/KG" : porDia ? "/DIA" : ""), importeDetalle(it.subtotal));
     });
     p.separar();
     p.par("IMPORTE TOTAL", P.f.pesos(v.total));
@@ -127,6 +131,7 @@
       p.par("VUELTO", P.f.pesos(v.vuelto || 0));
     }
     if (v.codigo_pago) p.texto("CODIGO DE PAGO: " + v.codigo_pago);
+    if (v.observaciones) { p.separar(); p.texto("NOTA: " + v.observaciones); }
     if (datos.afiliado && !descuento) { p.separar(); datosAfiliado(p, datos.afiliado); }
     if (e.razon_social || e.cuit || e.direccion || e.leyenda) {
       p.separar();
@@ -183,10 +188,14 @@
     p.par((prefijo ? prefijo + " " : "") + (d === 0 ? "SIN DIFERENCIA" : d > 0 ? "SOBRANTE" : "FALTANTE"), P.f.pesos(Math.abs(d)));
   }
 
+  function esRelevo(c) { return c.tipo === "TEMPORAL" && c.autorizacion === "RELEVO"; }
+
   function datosDelCierre(p, c) {
-    p.texto((c.tipo === "TEMPORAL" ? "CIERRE TEMPORAL NRO: " : "CIERRE DE CAJA NRO: ") + String(c.id).padStart(6, "0"));
+    var relevo = esRelevo(c);
+    p.texto((relevo ? "RELEVO SIN CIERRE NRO: " : c.tipo === "TEMPORAL" ? "CIERRE TEMPORAL NRO: " : "CIERRE DE CAJA NRO: ") + String(c.id).padStart(6, "0"));
     fechaHora(p, c.fecha);
-    if (c.usuario_nombre) p.texto("CERRO: " + c.usuario_nombre);
+    if (relevo && c.turno_usuario_nombre) p.texto("TURNO DE: " + c.turno_usuario_nombre);
+    if (c.usuario_nombre) p.texto((relevo ? "TOMO LA CAJA: " : "CERRO: ") + c.usuario_nombre);
     if (c.turno_inicio) p.texto("TURNO DESDE: " + P.f.fechaHora(c.turno_inicio));
   }
 
@@ -194,7 +203,7 @@
     if (c.tipo === "TEMPORAL" && c.estado !== "CERRADO") {
       p.texto("FALTA EL CIERRE DEFINITIVO", "centro");
       p.texto("LO HACE UN ADMINISTRADOR", "centro");
-      p.texto("AL RECIBIR LAS BOLSAS", "centro");
+      p.texto(esRelevo(c) ? "AL RECIBIR LA BOLSA" : "AL RECIBIR LAS BOLSAS", "centro");
     } else if (c.definitivo_usuario_nombre && (c.tipo === "TEMPORAL" || c.definitivo_usuario_nombre !== c.usuario_nombre)) {
       p.texto((c.tipo === "TEMPORAL" ? "CIERRE DEFINITIVO: " : "AUTORIZO: ") + c.definitivo_usuario_nombre);
       if (c.tipo === "TEMPORAL" && c.definitivo_fecha) p.texto("EL " + P.f.fechaHora(c.definitivo_fecha));
@@ -241,11 +250,44 @@
     return p.terminar(corte ? "cierre.corte" : "cierre");
   }
 
+  // Ticket de la bolsa única de un relevo sin cierre: todo el efectivo que esperaba el
+  // sistema, sin contar. Lo guarda quien tomó la caja hasta que Administración lo recibe.
+  function etiquetaRelevo(datos, ancho, corte) {
+    var c = datos.cierre, e = datos.empresa || {}, ef = datos.efectivo || {};
+    var p = new Papel(ancho);
+    encabezado(p, e, c, "BOLSA UNICA - SIN CONTAR");
+    p.texto("RELEVO SIN CIERRE", "centro");
+    p.separar();
+    datosDelCierre(p, c);
+    p.separar();
+    p.par("SALDO INICIAL", P.f.pesos(ef.saldo_inicial || 0));
+    if (Number(ef.agregados)) p.par("AGREGADOS EN EL DIA", P.f.pesos(ef.agregados));
+    p.par("VENTAS EN EFECTIVO", P.f.pesos(ef.ventas || 0));
+    if (Number(ef.anulaciones)) p.par("ANULACIONES", negativo(ef.anulaciones));
+    if (Number(ef.otros_cobros)) p.par("OTROS COBROS", P.f.pesos(ef.otros_cobros));
+    if (Number(ef.retiros)) p.par("RETIROS DEL DIA", negativo(ef.retiros));
+    p.separar();
+    p.texto("EFECTIVO ESPERADO EN ESTA BOLSA", "centro");
+    p.texto(P.f.pesos(c.efectivo_ventas), "centro");
+    p.texto("NADIE LO CONTO TODAVIA", "centro");
+    p.separar();
+    if (c.estado === "CERRADO") {
+      p.texto("RECIBIDA POR: " + (c.definitivo_usuario_nombre || ""));
+      if (c.recibido_ventas != null) p.par("RECIBIDO", P.f.pesos(c.recibido_ventas));
+    } else {
+      p.texto("GUARDAR CON LOS BILLETES HASTA QUE UN ADMINISTRADOR LA RECIBA Y LA CUENTE", "centro");
+    }
+    p.firma("FIRMA DE QUIEN TOMO LA CAJA");
+    p.firma("FIRMA DE QUIEN RECIBE");
+    return p.terminar(corte ? "cierre.corte" : "cierre");
+  }
+
   function resumenCierre(datos, ancho) {
     var c = datos.cierre, e = datos.empresa || {}, ef = datos.efectivo;
     var temporal = c.tipo === "TEMPORAL";
+    var relevo = esRelevo(c);
     var p = new Papel(ancho);
-    encabezado(p, e, c, temporal ? "*** CIERRE TEMPORAL ***" : "CIERRE DE CAJA");
+    encabezado(p, e, c, relevo ? "*** RELEVO SIN CIERRE ***" : temporal ? "*** CIERRE TEMPORAL ***" : "CIERRE DE CAJA");
     datosDelCierre(p, c);
     estadoDelCierre(p, c);
     p.separar();
@@ -268,7 +310,17 @@
     }
     p.separar();
     p.par("EFECTIVO ESPERADO", P.f.pesos(c.saldo_esperado));
-    if (temporal) {
+    if (relevo) {
+      p.par("BOLSA UNICA SIN CONTAR", P.f.pesos(c.efectivo_ventas));
+      p.par("QUEDA EN CAJA", P.f.pesos(0));
+      if (c.estado === "CERRADO") {
+        p.separar();
+        p.texto("RECIBIDO EN EL CIERRE DEFINITIVO");
+        p.par("BOLSA UNICA", P.f.pesos(c.recibido_ventas));
+        lineaDiferencia(p, c.diferencia_recepcion, "VS. ESPERADO:");
+        if (c.observaciones_definitivo) p.texto("OBS.: " + c.observaciones_definitivo);
+      }
+    } else if (temporal) {
       p.par("BOLSA 1 RECAUDACION", P.f.pesos(c.efectivo_ventas));
       p.par("BOLSA 2 CAMBIO", P.f.pesos(c.efectivo_cambio));
       p.par("TOTAL EN LAS BOLSAS", P.f.pesos(c.efectivo_contado));
@@ -294,7 +346,7 @@
       p.par((P.FORMAS[v.forma_pago] || v.forma_pago) + " (" + v.cantidad + ")", P.f.pesos(v.total));
     });
     if (c.observaciones) { p.separar(); p.texto("OBSERVACIONES: " + c.observaciones); }
-    p.firma("FIRMA DEL CAJERO");
+    p.firma(relevo ? "FIRMA DE QUIEN TOMO LA CAJA" : "FIRMA DEL CAJERO");
     p.firma(temporal && c.estado !== "CERRADO" ? "FIRMA DEL ADMINISTRADOR" : "FIRMA DE QUIEN RECIBE");
     return p.terminar("cierre");
   }
@@ -307,7 +359,8 @@
     var partes = [];
     if (opciones.resumen !== false) partes.push(resumenCierre(datos, ancho));
     // Cada bolsa sale en su propio papel; el primero arranca donde está el rollo.
-    if (opciones.bolsas && c.tipo === "TEMPORAL") partes.push(etiquetaBolsa(datos, "ventas", ancho, partes.length > 0), etiquetaBolsa(datos, "cambio", ancho, true));
-    return imprimir(partes, ancho, (c.tipo === "TEMPORAL" ? "Cierre temporal " : "Cierre ") + c.id);
+    if (opciones.bolsas && esRelevo(c)) partes.push(etiquetaRelevo(datos, ancho, partes.length > 0));
+    else if (opciones.bolsas && c.tipo === "TEMPORAL") partes.push(etiquetaBolsa(datos, "ventas", ancho, partes.length > 0), etiquetaBolsa(datos, "cambio", ancho, true));
+    return imprimir(partes, ancho, (esRelevo(c) ? "Relevo sin cierre " : c.tipo === "TEMPORAL" ? "Cierre temporal " : "Cierre ") + c.id);
   };
 })();

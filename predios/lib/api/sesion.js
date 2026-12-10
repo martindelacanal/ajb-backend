@@ -7,8 +7,9 @@
 const U = require("../util");
 const N = require("../negocio");
 const acceso = require("../acceso");
-const { turnoAbierto, turnoUsuario, exigirCierreOLiberar } = require("../turnos-caja");
+const { turnoAbierto, turnoUsuario, exigirCierreOLiberar, liberarTurnoVacio } = require("../turnos-caja");
 const clavesUsuario = require("../claves-usuario");
+const OpcionesBoca = require("../opciones-boca");
 
 async function bocasUsuario(db, ctx, usuario) {
   if (usuario.rol === "SEGURIDAD") return [];
@@ -26,15 +27,24 @@ async function puestosDisponibles(db, ctx, bocas) {
   if (!bocas.length) return [];
   const l = bocas.map(() => "?").join(", ");
   const filas = await db.all(
-    `SELECT b.id AS boca_id, b.nombre AS boca, b.es_almacen, b.es_origen, b.es_destino, c.id AS caja_id, c.nombre AS caja
+    `SELECT b.id AS boca_id, b.nombre AS boca, b.es_almacen, b.es_origen, b.es_destino, c.id AS caja_id, c.nombre AS caja,
+            tu.usuario_id AS ocupante_id, tu.usuario_nombre AS ocupante, tu.inicio AS ocupada_desde
      FROM predio_boca b LEFT JOIN predio_caja c ON c.predio_id = b.predio_id AND c.boca_id = b.id AND c.activo = 1
-     WHERE b.predio_id = ? AND b.activo = 1 AND b.id IN (${l}) ORDER BY b.nombre, c.nombre`, [ctx.pid, ...bocas]);
+     LEFT JOIN predio_turno tu ON tu.predio_id = c.predio_id AND tu.caja_id = c.id AND tu.estado = 'ABIERTO'
+     WHERE b.predio_id = ? AND b.activo = 1 AND b.id IN (${l}) ORDER BY b.nombre, c.nombre, tu.id`, [ctx.pid, ...bocas]);
   const mapa = new Map();
   for (const f of filas) {
     if (!mapa.has(f.boca_id)) {
       mapa.set(f.boca_id, { boca_id: f.boca_id, boca: f.boca, es_almacen: !!Number(f.es_almacen), es_origen: !!Number(f.es_origen), es_destino: !!Number(f.es_destino), cajas: [] });
     }
-    if (f.caja_id) mapa.get(f.boca_id).cajas.push({ caja_id: f.caja_id, caja: f.caja });
+    if (f.caja_id) {
+      // Quién tiene abierta la caja: se muestra antes de entrar, para el relevo sin cierre.
+      const cajas = mapa.get(f.boca_id).cajas;
+      const caja = { caja_id: f.caja_id, caja: f.caja, ocupante_id: f.ocupante_id ?? null, ocupante: f.ocupante ?? null, ocupada_desde: f.ocupada_desde ?? null };
+      const i = cajas.findIndex((c) => Number(c.caja_id) === Number(f.caja_id));
+      if (i < 0) cajas.push(caja);
+      else cajas[i] = caja;
+    }
   }
   return [...mapa.values()];
 }
@@ -52,8 +62,9 @@ async function crearSesion(ctx, usuario, recordar) {
         recordar ? null : U.fechaHora(new Date(Date.now() + 12 * 3600 * 1000)), ahora,
         String(ctx.ip || "").slice(0, 45), String(ctx.agenteHttp || "").slice(0, 200)]);
     const turno = usuario.rol === "SEGURIDAD" ? null : await turnoUsuario(t, ctx.pid, usuario.id);
-    // Un ingreso nuevo recupera el turno aunque haya vencido el token anterior.
-    // Quitar el puesto al token anterior evita cobrar desde dos equipos.
+    // Un ingreso nuevo recupera el turno abierto del usuario: vuelve a la caja en la que
+    // estaba (aunque haya cerrado sesión o vencido el token anterior). Sus otras sesiones
+    // abiertas, en otra PC u otra pestaña, siguen trabajando en el mismo turno.
     if (turno && (usuario.rol !== "SUPERVISOR" || (await bocasUsuario(t, ctx, usuario)).includes(Number(turno.boca_id))) &&
         (await turnoAbierto(t, ctx.pid, turno.caja_id))?.id === turno.id) {
       await asignarPuesto(t, U.sha256(token), usuario.id, turno.boca_id, turno.caja_id, turno.id);
@@ -231,6 +242,11 @@ async function armarSesion(ctx, usuario, sesion) {
     const b = await ctx.db.get("SELECT id AS boca_id, nombre AS boca, es_almacen FROM predio_boca WHERE predio_id = ? AND id = ?", [ctx.pid, sesion.boca_id]);
     if (b) puesto = { ...b, caja_id: null };
   }
+  // Qué se puede cobrar en esta boca: transferencia, pago dividido y alquileres por día.
+  if (puesto) {
+    const { transferencia, dividir, alquileres } = await OpcionesBoca.leer(ctx.db, ctx, puesto.boca_id, puesto.boca);
+    puesto.opciones = { transferencia, dividir, alquileres };
+  }
   return {
     usuario: { ...identidad, bocas },
     puestos,
@@ -251,10 +267,9 @@ async function verSesion(ctx) {
   return armarSesion(ctx, u, ctx.sesion || {});
 }
 
+// Un usuario puede tener el sistema abierto en varias PCs o pestañas a la vez: todas sus
+// sesiones comparten su turno. Lo que sigue siendo único es el turno abierto de cada caja.
 async function asignarPuesto(t, token, usuarioId, bocaId, cajaId, turnoId) {
-  if (turnoId) {
-    await t.run("UPDATE predio_sesion SET boca_id=NULL, caja_id=NULL, turno_id=NULL WHERE usuario_id=? AND turno_id IS NOT NULL AND token_hash<>?", [usuarioId, token]);
-  }
   const r = await t.run("UPDATE predio_sesion SET boca_id=?, caja_id=?, turno_id=? WHERE token_hash=? AND usuario_id=?", [bocaId, cajaId, turnoId, token, usuarioId]);
   if (!r.cambios) throw U.error("Volvé a ingresar para elegir un puesto.", 401);
 }
@@ -269,24 +284,31 @@ async function elegirPuesto(ctx) {
     const propio = await turnoUsuario(t, ctx.pid, u.id);
     if (propio && Number(propio.caja_id) !== cajaId) await exigirCierreOLiberar(t, ctx, propio);
     let turnoId = null;
+    let relevo = null;
     if (cajaId) {
       const caja = await N.exigir(t, ctx, "predio_caja", cajaId, "No encontramos la caja", { bloquear: true });
       if (Number(caja.boca_id) !== bocaId || !Number(caja.activo)) throw U.error("La caja no pertenece a esa boca");
       const responsable = await turnoAbierto(t, ctx.pid, cajaId);
       if (responsable && Number(responsable.usuario_id) !== Number(u.id)) {
-        throw U.error("La caja está ocupada por " + responsable.usuario_nombre + ". Debe cerrarla antes del relevo.", 409, { codigo: "CAJA_OCUPADA" });
-      }
-      turnoId = responsable?.id;
+        // Relevo sin cierre: quien llega puede seguir trabajando aunque el anterior no
+        // haya cerrado. Hay que confirmarlo, porque corta el turno del otro usuario.
+        if (ctx.body.relevo !== true) {
+          throw U.error(`${responsable.usuario_nombre} dejó abierta esta caja. Podés tomarla igual: su turno queda cerrado en forma temporal, sin contar, para que Administración lo revise.`, 409,
+            { codigo: "CAJA_OCUPADA", ocupante: responsable.usuario_nombre, desde: responsable.inicio, puede_relevar: true });
+        }
+        relevo = await require("./caja").relevar(t, ctx, caja, responsable);
+      } else turnoId = responsable?.id;
       if (!turnoId) {
         turnoId = await N.insertar(t, ctx, "predio_turno", { caja_id: cajaId, boca_id: bocaId, usuario_id: u.id, usuario_nombre: u.nombre, inicio: U.fechaHora(), estado: "ABIERTO" });
-        await N.auditar(t, ctx, "Inicio de turno", "caja", cajaId, { turno_id: turnoId, boca_id: bocaId });
+        await N.auditar(t, ctx, "Inicio de turno", "caja", cajaId, { turno_id: turnoId, boca_id: bocaId, relevo: relevo || undefined });
       }
     }
     await asignarPuesto(t, ctx.sesion?.token_hash, u.id, bocaId, cajaId, turnoId);
-    return { boca_id: bocaId, caja_id: cajaId, turno_id: turnoId };
+    return { boca_id: bocaId, caja_id: cajaId, turno_id: turnoId, relevo };
   });
   await acceso.registrarPuesto(ctx, bocaId, cajaId);
-  return armarSesion(ctx, u, puesto);
+  const sesion = await armarSesion(ctx, u, puesto);
+  return puesto.relevo ? { ...sesion, relevo: puesto.relevo } : sesion;
 }
 
 async function salirPuesto(ctx) {
@@ -301,13 +323,27 @@ async function salirPuesto(ctx) {
   return { ok: true, ...(await armarSesion(ctx, usuario, {})) };
 }
 
+// Cerrar sesión no exige cerrar la caja: el turno con ventas o movimientos queda abierto y
+// se recupera al volver a ingresar. Un turno vacío se libera, salvo que el usuario lo siga
+// usando desde otra sesión.
 async function logout(ctx) {
-  await ctx.db.tx(async (t) => {
-    await exigirCierreOLiberar(t, ctx, await turnoUsuario(t, ctx.pid, ctx.usuario.id));
+  const pendiente = await ctx.db.tx(async (t) => {
+    const turno = await turnoUsuario(t, ctx.pid, ctx.usuario.id);
+    let abierto = null;
+    if (turno) {
+      const otra = await t.get("SELECT 1 AS n FROM predio_sesion WHERE usuario_id = ? AND turno_id = ? AND token_hash <> ? LIMIT 1",
+        [ctx.usuario.id, turno.id, ctx.sesion.token_hash]);
+      if (otra || !(await liberarTurnoVacio(t, ctx, turno))) abierto = turno;
+    }
     await t.run("DELETE FROM predio_sesion WHERE token_hash = ?", [ctx.sesion.token_hash]);
-    await N.auditar(t, ctx, "Salida del sistema", "sesion", ctx.usuario.id, null);
+    await N.auditar(t, ctx, "Salida del sistema", "sesion", ctx.usuario.id, abierto ? { turno_abierto: abierto.id, caja_id: abierto.caja_id } : null);
+    if (!abierto) return null;
+    const caja = await t.get(
+      `SELECT c.nombre AS caja, b.nombre AS boca FROM predio_caja c JOIN predio_boca b ON b.predio_id = c.predio_id AND b.id = c.boca_id
+       WHERE c.predio_id = ? AND c.id = ?`, [ctx.pid, abierto.caja_id]);
+    return { turno_id: abierto.id, caja_id: abierto.caja_id, caja: caja?.caja || null, boca: caja?.boca || null, inicio: abierto.inicio };
   });
-  return { ok: true };
+  return { ok: true, turno_abierto: pendiente };
 }
 
 async function cambiarClave(ctx) {

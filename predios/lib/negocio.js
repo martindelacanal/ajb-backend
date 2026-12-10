@@ -200,7 +200,8 @@ const CONFIG_POR_DEFECTO = {
 };
 
 async function leerConfig(t, ctx) {
-  const filas = await t.all("SELECT clave, valor FROM predio_config WHERE predio_id = ? AND clave NOT LIKE 'porcion.%' AND clave <> 'vender_sin_stock'", [ctx.pid]);
+  // Las recetas de porciones y las opciones de cada boca tienen claves propias.
+  const filas = await t.all("SELECT clave, valor FROM predio_config WHERE predio_id = ? AND clave NOT LIKE 'porcion.%' AND clave NOT LIKE 'boca.opciones.%' AND clave <> 'vender_sin_stock'", [ctx.pid]);
   const config = { ...CONFIG_POR_DEFECTO };
   for (const f of filas) config[f.clave] = f.valor;
   return config;

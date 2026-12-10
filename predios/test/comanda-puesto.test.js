@@ -32,7 +32,7 @@ test("la comanda se conserva por caja y sólo su operador o un administrador pue
   assert.equal(respuesta.imprimir_comanda, false);
 });
 
-test("salir o cambiar de puesto con ventas en el turno exige cerrar la caja, incluso al administrador", async t => {
+test("dejar el puesto o cambiar de caja con ventas en el turno exige cerrar la caja, incluso al administrador", async t => {
   const { db, ctx, cajas: [caja, otra], llamar } = await escenario(t);
   await db.run("INSERT INTO predio_sesion(token_hash,usuario_id,creada) VALUES ('sesion',1,'2026-11-05')");
   const admin = { ...ctx, sesion: { token_hash: "sesion" } };
@@ -41,7 +41,9 @@ test("salir o cambiar de puesto con ventas en el turno exige cerrar la caja, inc
   await N.insertar(db, ctx, "predio_venta", {
     boca_id: caja.boca_id, caja_id: caja.id, turno_id: ingreso.puesto.turno_id, fecha: U.fechaHora(), forma_pago: "QR", estado: "CONFIRMADA", total: 10,
   });
-  for (const ruta of ["/sesion/salir-puesto", "/logout", "/sesion/puesto"]) {
+  // Cerrar sesión ya no exige el cierre (el turno se recupera al volver a ingresar);
+  // dejar el puesto o pasar a otra caja, sí.
+  for (const ruta of ["/sesion/salir-puesto", "/sesion/puesto"]) {
     await assert.rejects(llamar(admin, "POST", ruta, { boca_id: otra.boca_id, caja_id: otra.id }), { codigo: "TURNO_ABIERTO" });
   }
   // Ya no hay clave del día: el administrador cierra con su propia cuenta.
@@ -124,11 +126,11 @@ test("dos usuarios compiten por una caja, el titular retoma su turno y el relevo
   });
   const panel = await llamar(ctx, "GET", "/caja/panel");
   assert.equal(panel.cajas.find(c => c.id === caja.id).turno.usuario_nombre, usuarios[i]);
-  // El navegador original pierde su token. El dueño puede retomar la misma caja.
+  // El dueño entra desde otra PC u otra pestaña: retoma la misma caja y sus dos
+  // sesiones siguen trabajando en el mismo turno.
   const reingreso = await login(usuarios[i]);
   assert.equal(reingreso.puesto.turno_id, turno);
-  assert.equal((await autenticar(sesiones[i].token)).sesion.turno_id, null);
-  await assert.rejects(llamar(primero, "POST", "/caja/cierre/temporal", { efectivo_ventas: 15, efectivo_cambio: 0 }), { codigo: "SIN_PUESTO" });
+  assert.equal((await autenticar(sesiones[i].token)).sesion.turno_id, turno);
   const responsable = await autenticar(reingreso.token);
   const estado = await llamar(responsable, "GET", "/caja/estado");
   assert.equal(estado.apertura.fecha, "2026-11-05");

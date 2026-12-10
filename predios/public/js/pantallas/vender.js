@@ -1,6 +1,7 @@
 /* Vender: punto de venta de cada caja. Pensado para el teclado y el escáner de códigos:
    el escáner "escribe" el código y presiona Enter; el producto se agrega solo y, si se
-   repite, se suma a la misma fila. */
+   repite, se suma a la misma fila. En las bocas que alquilan (Recepción) los alquileres se
+   cobran por día: cantidad × días, sin depender del stock, con una nota para completar después. */
 (function () {
   "use strict";
   if (window.__SIN_SOPORTE) return;
@@ -16,7 +17,7 @@
     { valor: "SALDO", texto: "Saldo", icono: "saldo" },
   ];
 
-  function vacia() { return { items: [], huesped: null, forma: "EFECTIVO", recibido: "", codigo: "" }; }
+  function vacia() { return { items: [], huesped: null, forma: "EFECTIVO", recibido: "", codigo: "", nota: "" }; }
 
   P.ruta.registrar(/^\/vender$/, function (c) {
     var puesto = P.puesto();
@@ -38,6 +39,16 @@
       if (estado.segunda === "DESCUENTO") estado.segunda = "SALDO";
       estado.huesped = null;
     }
+    // Qué se cobra en esta boca: transferencia, pago dividido y alquileres por día.
+    var opcionesBoca = puesto.opciones || { transferencia: true, dividir: true, alquileres: false };
+    var formas = FORMAS.filter(function (f) { return f.valor !== "TRANSFERENCIA" || opcionesBoca.transferencia; });
+    if (!opcionesBoca.transferencia) {
+      if (estado.forma === "TRANSFERENCIA") estado.forma = "EFECTIVO";
+      if (estado.segunda === "TRANSFERENCIA") estado.segunda = null;
+    }
+    if (!opcionesBoca.dividir) estado.segunda = null;
+    estado.items = (estado.items || []).filter(function (it) { return it && it.producto && (opcionesBoca.alquileres || !it.dias); });
+    estado.items.forEach(function (it) { if (it.dias) { it.cantidad = Math.max(1, Math.round(it.cantidad) || 1); it.dias = Math.max(1, Math.round(it.dias) || 1); } });
     if (estado.segunda === estado.forma) estado.segunda = null;
     var ultimaVenta = datosPrevios ? datosPrevios.ultimaVenta : null;
     if (!ultimaVenta) {
@@ -70,11 +81,50 @@
     });
     var tablaItems = h("div.vender-items");
     var camposCantidad = [];
+    var camposDias = [];
+    // Alquileres por día de la boca: cuántos hay y cuántos quedan libres hoy.
+    var zonaAlquileres = h("div", { hidden: true });
+    var disponibilidad = {};
     var izquierda = h("div.columna",
       h("div.hoja.vender-buscador", combo.el,
         h("div.vender-ayuda",
           P.btn("¿No aparece el producto?", { tipo: "texto", chico: true, icono: "buscar", onclick: function () { buscarProductoAusente(combo.input.value.trim()); } }))),
+      zonaAlquileres,
       h("div.hoja", tablaItems));
+
+    function pintarAlquileres(productos) {
+      zonaAlquileres.hidden = false;
+      P.reemplazar(zonaAlquileres, h("section.hoja.alquileres", { "aria-label": "Alquileres por día" },
+        h("div.alquileres-cabecera", h("h2", "Alquileres por día"),
+          h("span.texto-3.chico", "Tocá uno para sumarlo y después ajustá la cantidad y los días.")),
+        productos.length ? h("div.alquileres-lista", productos.map(function (p) {
+          var sinPrecio = !(Number(p.precio_venta) > 0);
+          var completo = p.existentes != null && p.libres === 0;
+          var situacion = p.existentes == null ? (p.ocupados ? P.f.numero(p.ocupados) + (p.ocupados === 1 ? " cobrado" : " cobrados") + " para hoy" : "Sin cantidad cargada")
+            : P.f.numero(p.libres) + (p.libres === 1 ? " libre" : " libres") + " de " + P.f.numero(p.existentes);
+          return h("button.alquiler" + (completo ? ".alquiler-completo" : ""), { type: "button", disabled: sinPrecio,
+            title: sinPrecio ? "Falta cargarle el precio por día" : completo ? "Hoy no quedan libres. Se puede cobrar igual." : "Sumar a la venta",
+            onclick: function () {
+              agregar({ id: p.id, nombre: p.nombre, codigo: p.codigo, precio_venta: Number(p.precio_venta), destino: "ALQUILER", unidad: null, stock_boca: 0, por_dia: true });
+            } },
+          h("strong", p.nombre),
+          h("span.alquiler-precio", sinPrecio ? "Sin precio" : P.f.pesos(p.precio_venta) + " por día"),
+          h("span.alquiler-situacion", situacion));
+        })) : h("p.texto-3", { style: { margin: 0 } }, P.esAdmin()
+          ? "Todavía no hay alquileres. Crealos en Gestión > Productos con destino «Alquiler» y su precio por día: aparecen acá sin cargar stock."
+          : "Todavía no hay alquileres cargados. Pedile al administrador que los cree como productos de destino «Alquiler».")));
+    }
+    function cargarAlquileres() {
+      if (!opcionesBoca.alquileres) return;
+      P.get("/ventas/alquileres").then(function (r) {
+        if (!c.isConnected || !r.habilitado) return;
+        disponibilidad = {};
+        (r.productos || []).forEach(function (p) { disponibilidad[p.id] = p; });
+        pintarAlquileres(r.productos || []);
+        // Actualiza el aviso de «quedan N libres» si nadie está escribiendo en la lista.
+        if (estado.items.some(function (it) { return it.dias; }) && !tablaItems.contains(document.activeElement)) pintarItems();
+      }).catch(function () { /* el buscador sigue funcionando sin el panel */ });
+    }
 
     function buscarProductoAusente(texto, anterior) {
       combo.limpiar();
@@ -193,6 +243,17 @@
       if (!p) return;
       if (p.destino === "USO_INTERNO") { P.aviso("«" + p.nombre + "» es de uso interno y no se vende", "error"); return; }
       if (!(Number(p.precio_venta) > 0)) { P.aviso("«" + p.nombre + "» no tiene precio de venta: pedile al administrador que lo cargue", "error"); combo.foco(); return; }
+      // Alquiler por día: un renglón con cantidad y días. El cursor queda en los días.
+      if (p.por_dia) {
+        var alquiler = estado.items.filter(function (i) { return i.producto.id === p.id && i.dias; })[0];
+        if (alquiler) alquiler.cantidad = Math.round(alquiler.cantidad) + 1;
+        else estado.items.push({ producto: p, cantidad: 1, dias: 1 });
+        estado.resaltar = p.id;
+        pintarTodo();
+        var campoDias = alquiler ? null : camposDias[estado.items.length - 1];
+        if (campoDias) { campoDias.focus(); campoDias.select(); } else combo.foco();
+        return;
+      }
       var pesable = p.unidad === "KG";
       // Etiqueta de balanza: cada paquete es un renglón con el peso de la etiqueta.
       if (p.etiqueta && pesable) {
@@ -223,7 +284,7 @@
         });
         return;
       }
-      var existente = estado.items.filter(function (i) { return i.producto.id === p.id && !i.etiqueta; })[0];
+      var existente = estado.items.filter(function (i) { return i.producto.id === p.id && !i.etiqueta && !i.dias; })[0];
       if (existente) existente.cantidad = P.redondear(existente.cantidad + 1, 3);
       else { existente = { producto: p, cantidad: 1 }; estado.items.push(existente); }
       estado.resaltar = p.id;
@@ -274,6 +335,7 @@
     function pintarItems() {
       P.vaciar(tablaItems);
       camposCantidad = [];
+      camposDias = [];
       if (!estado.items.length) {
         tablaItems.appendChild(h("div.items-vacio",
           ilustracionVacia(),
@@ -286,8 +348,43 @@
       estado.items.forEach(function (it) { pedidoPorProducto[it.producto.id] = P.redondear((pedidoPorProducto[it.producto.id] || 0) + it.cantidad, 3); });
       var filas = estado.items.map(function (it, i) {
         var pesable = it.producto.unidad === "KG";
-        var sinStock = !it.producto.stock_oculto && it.producto.stock_boca < pedidoPorProducto[it.producto.id];
+        var sinStock = !it.dias && !it.producto.stock_oculto && it.producto.stock_boca < pedidoPorProducto[it.producto.id];
         var quitar = h("td.acciones", P.btn("", { tipo: "texto", chico: true, icono: "cerrar", etiqueta: "Quitar", onclick: function () { estado.items.splice(i, 1); pintarTodo(); combo.foco(); } }));
+        if (it.dias) {
+          // Alquiler por día: cantidad × días. El stock no limita; sólo se avisa si hoy quedan menos libres.
+          var unidades = h("input.campo-control", { value: P.f.numero(it.cantidad), inputmode: "numeric", "aria-label": "Cantidad de " + it.producto.nombre });
+          var dias = h("input.campo-control", { value: P.f.numero(it.dias), inputmode: "numeric", "aria-label": "Días de " + it.producto.nombre });
+          camposCantidad[i] = unidades;
+          camposDias[i] = dias;
+          unidades.addEventListener("change", function () {
+            var n = Math.round(P.numeroDe(unidades.value));
+            if (!(n >= 1) || n > 9999) { unidades.value = P.f.numero(it.cantidad); return; }
+            it.cantidad = n;
+            pintarTodo();
+          });
+          dias.addEventListener("change", function () {
+            var n = Math.round(P.numeroDe(dias.value));
+            if (!(n >= 1) || n > 365) { dias.value = P.f.numero(it.dias); P.aviso("Los días van de 1 a 365.", "error"); return; }
+            it.dias = n;
+            pintarTodo();
+          });
+          [unidades, dias].forEach(function (campo) {
+            campo.addEventListener("focus", function () { campo.select(); });
+            campo.addEventListener("keydown", function (ev) { if (ev.key === "Enter") { ev.preventDefault(); campo.blur(); combo.foco(); } });
+          });
+          var libres = disponibilidad[it.producto.id];
+          var faltan = libres && libres.libres != null && it.cantidad > libres.libres
+            ? (libres.libres === 0 ? "Hoy no quedan libres" : "Hoy quedan " + P.f.numero(libres.libres) + (libres.libres === 1 ? " libre" : " libres")) : null;
+          return h("tr.item-por-dia" + (estado.resaltar === it.producto.id ? ".nuevo" : ""),
+            h("td", h("div.cant-dias",
+              h("div.cant", unidades, h("span.cant-unidad", "×")),
+              h("div.cant", dias, h("span.cant-unidad", it.dias === 1 ? "día" : "días")))),
+            h("td", h("strong", it.producto.nombre),
+              h("div.texto-3.chico", [it.producto.codigo, "Alquiler"].filter(Boolean).join(" · ")),
+              faltan ? h("div.aviso-libres.chico", faltan) : null),
+            h("td.der.dinero", P.f.pesos(it.producto.precio_venta) + "/día"),
+            h("td.der.dinero.fuerte", P.f.pesos(subtotal(it))), quitar);
+        }
         var detalle = h("div.texto-3.chico", [it.producto.codigo, it.etiqueta ? "Etiqueta " + it.etiqueta : (pesable ? "Peso cargado a mano" : null),
           sinStock ? "Stock en la boca: " + P.f.cantidad(it.producto.stock_boca, it.producto.unidad) : null].filter(Boolean).join(" · "));
         var importe = h("td.der.dinero", P.f.pesos(it.producto.precio_venta) + (pesable ? "/kg" : ""));
@@ -337,7 +434,8 @@
           combo.foco();
         });
       } });
-      tablaItems.appendChild(h("div.tabla-desplazable", h("table.tabla.items",
+      var hayPorDia = estado.items.some(function (it) { return it.dias; });
+      tablaItems.appendChild(h("div.tabla-desplazable", h("table.tabla.items" + (hayPorDia ? ".items-con-dias" : ""),
         h("thead", h("tr", h("th", "Cantidad"), h("th", "Producto"), h("th.der", "Importe"), h("th.der", "Subtotal"),
           h("th.acciones", { scope: "col" }, vaciarItems))),
         h("tbody", filas))));
@@ -345,7 +443,7 @@
     }
 
     function subtotal(it) {
-      return P.redondear(it.producto.precio_venta * it.cantidad, 2);
+      return P.redondear(it.producto.precio_venta * it.cantidad * (it.dias || 1), 2);
     }
     function total() {
       return P.redondear(estado.items.reduce(function (s, it) { return s + subtotal(it); }, 0), 2);
@@ -369,7 +467,8 @@
       alElegir: function (opcion) {
         estado.huesped = opcion.dato;
         pintarTodo();
-        (document.getElementById("parte-pago") || (botonCobrar.disabled ? document.getElementById("dividir-pago") : botonCobrar)).focus();
+        var destino = document.getElementById("parte-pago") || (botonCobrar.disabled ? document.getElementById("dividir-pago") : botonCobrar);
+        if (destino) destino.focus();
       }
     });
     buscarHuesped.input.maxLength = 30;
@@ -380,6 +479,10 @@
     var codigo = P.input({ placeholder: "Opcional: número de operación", max: 60 });
     codigo.addEventListener("input", function () { estado.codigo = codigo.value; guardarBorrador(); });
     codigo.addEventListener("keydown", function (ev) { if (ev.key === "Enter") { ev.preventDefault(); cobrar(); } });
+    // Nota de la venta: para cobrar rápido y completar después (cabaña, parcela, quién retira).
+    var nota = P.input({ placeholder: "Opcional: cabaña, parcela, quién retira…", max: 255 });
+    nota.addEventListener("input", function () { estado.nota = nota.value; guardarBorrador(); });
+    nota.addEventListener("keydown", function (ev) { if (ev.key === "Enter") { ev.preventDefault(); cobrar(); } });
 
     var zonaAfiliado = h("div.cuenta-bloque");
     var zonaFormas = h("div.cuenta-bloque");
@@ -430,7 +533,7 @@
     function pintarFormas() {
       P.vaciar(zonaFormas);
       zonaFormas.appendChild(h("h2", "Forma de pago"));
-      zonaFormas.appendChild(h("div.formas", { style: { marginTop: "10px" } }, FORMAS.map(function (f) {
+      zonaFormas.appendChild(h("div.formas", { style: { marginTop: "10px" } }, formas.map(function (f) {
         return h("button.forma", { type: "button", "aria-pressed": String(estado.forma === f.valor), onclick: function () {
           estado.forma = f.valor; if(estado.segunda===f.valor)estado.segunda=null;
           pintarTodo();
@@ -445,7 +548,7 @@
       P.vaciar(zonaPago);
       dividir.input.checked = !!estado.segunda;
       if(estado.segunda){
-        var segundo = P.select(FORMAS.filter(function (f) { return f.valor !== estado.forma; }), estado.segunda, {
+        var segundo = P.select(formas.filter(function (f) { return f.valor !== estado.forma; }), estado.segunda, {
           alCambiar: function (v) {
             estado.segunda = v;
             pintarTodo();
@@ -504,19 +607,22 @@
       pintarFormas();
       pintarPago();
       pintarTotales();
+      if (nota.value !== (estado.nota || "")) nota.value = estado.nota || "";
       guardarBorrador();
     }
 
     cuenta.appendChild(zonaFormas);
-    cuenta.appendChild(dividir);
+    if (opcionesBoca.dividir) cuenta.appendChild(dividir);
     cuenta.appendChild(zonaAfiliado);
     cuenta.appendChild(zonaPago);
+    if (opcionesBoca.alquileres) cuenta.appendChild(h("div.cuenta-bloque", P.campo("Nota de la venta", nota, { ayuda: "Sale en el ticket. Se puede completar después desde Caja > Mis ventas." })));
     cuenta.appendChild(zonaTotal);
     cuenta.appendChild(h("div.cuenta-bloque", comanda));
     cuenta.appendChild(botonCobrar);
 
     c.appendChild(h("div.vender", izquierda, cuenta));
     pintarTodo();
+    cargarAlquileres();
     if (datosPrevios) {
       combo.input.value = datosPrevios.producto;
       if (usaSaldo() && !estado.huesped) buscarHuesped.input.value = datosPrevios.huesped;
@@ -552,8 +658,9 @@
       if (cobrando || botonCobrar.disabled || !estado.items.length) return;
       cobrando = true;
       var cuerpo = {
-        items: estado.items.map(function (it) { return { producto_id: it.producto.id, cantidad: it.cantidad, precio_unitario: it.producto.precio_venta, etiqueta: it.etiqueta || undefined }; }),
+        items: estado.items.map(function (it) { return { producto_id: it.producto.id, cantidad: it.cantidad, dias: it.dias || undefined, precio_unitario: it.producto.precio_venta, etiqueta: it.etiqueta || undefined }; }),
         forma_pago: estado.segunda ? "MIXTO" : estado.forma,
+        observaciones: opcionesBoca.alquileres && estado.nota && estado.nota.trim() ? estado.nota.trim() : undefined,
         pagos: partes(),
         recibido: (estado.forma === "EFECTIVO" || estado.segunda === "EFECTIVO") && estado.recibido ? P.importeDe(estado.recibido) : null,
         codigo_pago: !estado.segunda && estado.forma !== "EFECTIVO" && estado.forma !== "SALDO" ? estado.codigo : null,
@@ -566,6 +673,7 @@
           try { sessionStorage.setItem("predio.ultima-venta." + puesto.caja_id, String(r.id)); } catch (e) { /* nada */ }
           estado = vacia();
           pintarTodo();
+          cargarAlquileres();
           ventaHecha(r);
         });
       }).catch(function (e) {

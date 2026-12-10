@@ -179,8 +179,17 @@ async function despachar(ctx) {
     await N.actualizar(t, ctx, "predio_solicitud", id, {
       estado: "DESPACHADA", cantidad, fecha_despacho: U.fechaHora(), usuario_despacho_id: ctx.usuario.id, usuario_despacho: N.nombreActor(ctx),
     });
-    await N.auditar(t, ctx, "Despacho de solicitud", "solicitud", id, { producto: p.nombre, cantidad, pedida: Number(s.cantidad), sin_stock: faltantes.length ? faltantes : undefined });
-    return { id, mensaje: `Despachaste ${cantidad} × ${p.nombre}` };
+    // Los materiales de uso interno no esperan la confirmación del destino: quedan recibidos al despacharlos.
+    const recibida = p.destino === "USO_INTERNO";
+    if (recibida) await recibirInterno(t, ctx, await N.obtener(t, ctx, "predio_solicitud", id), { permitirCualquiera: true });
+    await N.auditar(t, ctx, "Despacho de solicitud", "solicitud", id, { producto: p.nombre, cantidad, pedida: Number(s.cantidad), sin_stock: faltantes.length ? faltantes : undefined,
+      recibida_al_despachar: recibida || undefined });
+    return {
+      id, recibida,
+      mensaje: recibida
+        ? `Despachaste ${cantidad} × ${p.nombre}. Como es de uso interno, ya quedó recibido en el destino.`
+        : `Despachaste ${cantidad} × ${p.nombre}`,
+    };
   });
 }
 
