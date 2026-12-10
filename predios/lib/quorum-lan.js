@@ -17,6 +17,9 @@ const publico = ({ id, nombre, url, caPublica, preferido }) => ({ id, nombre, ur
 const error = (mensaje, status = 503) => Object.assign(new Error(mensaje), { status });
 const RUTA_ALTA = "/api/sistema/grupo-local/incorporar-equipo";
 const direccionRaft = (id, puerto) => `${id.slice(0, 32)}.${id.slice(32)}.raft.predio.ajb:${puerto}`;
+// Espera antes de volver a lanzar un coordinador que el sistema operativo no
+// dejó iniciar: 1, 2, 4… hasta un intento por minuto.
+const esperaDeInicio = intento => Math.min(60000, 1000 * 2 ** Math.min(intento, 6));
 
 async function prepararRedQuorum(dirApp, puerto) {
   if (process.platform !== "win32") return;
@@ -48,14 +51,15 @@ function origenAcreditado(cabecera, c, miembros, ipPar, ubicacion) {
 }
 
 function iniciarConsenso({ base, dirApp, config, log, ubicacion, crearProceso = spawn,
-  intervaloVigilancia = 5000, esperaVigilancia = 4500 }) {
+  intervaloVigilancia = 5000, esperaVigilancia = 4500, esperaInicio = esperaDeInicio }) {
   const q = config.quorum;
   const ejecutable = path.join(dirApp, "windows", "ajb-quorum.exe");
   if (!fs.existsSync(ejecutable)) throw error("La versión instalada no incluye el coordinador del grupo de PCs");
   const carpeta = path.join(base, "ha", "quorum");
   protegerCarpetaTestigo(carpeta);
-  let sesion, reinicio, detenido = false, fallos = 0;
-  const disponible = actual => !detenido && sesion === actual && !actual.cerrado && !actual.recuperando;
+  let sesion, reinicio, detenido = false, fallos = 0, impedimento = null;
+  // Sin sesión todavía no hubo un coordinador: Windows impidió lanzarlo.
+  const disponible = actual => Boolean(actual) && !detenido && sesion === actual && !actual.cerrado && !actual.recuperando;
   function cancelarVigilancia(actual) {
     clearTimeout(actual.vigilancia);
     actual.comprobacion?.abort();
@@ -100,7 +104,29 @@ function iniciarConsenso({ base, dirApp, config, log, ubicacion, crearProceso = 
   }
   function arrancar() {
     if (detenido) return;
-    const proceso = crearProceso(ejecutable, [], { windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
+    let proceso;
+    try {
+      proceso = crearProceso(ejecutable, [], { windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
+      if (!proceso.stdin || !proceso.stdout || !proceso.stderr) {
+        // Sin descriptores libres Node devuelve un proceso que no llegó a
+        // existir, sin tuberías, y recién después avisa el motivo.
+        proceso.once("error", e => { if (!detenido) log("Coordinación LAN: " + e.message); });
+        throw error("el sistema no pudo crear sus tuberías");
+      }
+    } catch (e) {
+      // Windows puede impedir el lanzamiento (Control inteligente de aplicaciones,
+      // antivirus): spawn falla en el acto y no existe un proceso cuyo close
+      // programe otro intento. Sin este reintento el servidor quedaba fuera de
+      // servicio hasta que alguien lo reiniciara.
+      impedimento = String(e?.message || e);
+      const demora = esperaInicio(fallos++);
+      log(`El coordinador LAN no pudo iniciar (${impedimento}). Si se repite, Windows o el antivirus pueden estar bloqueando ajb-quorum.exe. Se reintenta en ${Math.max(1, Math.round(demora / 1000))} s`);
+      reinicio = setTimeout(arrancar, demora);
+      reinicio.unref?.();
+      return;
+    }
+    if (impedimento) log("El coordinador LAN pudo iniciar después de los reintentos");
+    impedimento = null;
     const actual = sesion = { proceso, localKey: crypto.randomBytes(32).toString("hex"), cerrado: false,
       inicio: performance.now(), publicadas: "{}", fallosVigilancia: 0, recuperando: false };
     actual.url = new Promise((resolve, reject) => {
@@ -161,6 +187,7 @@ function iniciarConsenso({ base, dirApp, config, log, ubicacion, crearProceso = 
   let enviando = false;
   async function publicar() {
     const actual = sesion;
+    if (!actual) return;
     const direcciones = ubicacion.direccionesRaft();
     const serializadas = JSON.stringify(direcciones);
     if (detenido || actual.cerrado || enviando || serializadas === actual.publicadas) return;
@@ -172,14 +199,19 @@ function iniciarConsenso({ base, dirApp, config, log, ubicacion, crearProceso = 
   const timer = ubicacion ? setInterval(publicar, 1000) : null;
   timer?.unref();
   if (ubicacion) publicar();
-  return { pedir, detener() {
-    detenido = true;
-    clearInterval(timer);
-    clearTimeout(reinicio);
-    clearTimeout(sesion.limite);
-    cancelarVigilancia(sesion);
-    if (!sesion.cerrado) sesion.proceso.stdin.end();
-  } };
+  return { pedir,
+    // Motivo por el que el sistema operativo no dejó lanzar el coordinador, o
+    // null si el último lanzamiento se pudo hacer.
+    impedimento: () => impedimento,
+    detener() {
+      detenido = true;
+      clearInterval(timer);
+      clearTimeout(reinicio);
+      if (!sesion) return;
+      clearTimeout(sesion.limite);
+      cancelarVigilancia(sesion);
+      if (!sesion.cerrado) sesion.proceso.stdin.end();
+    } };
 }
 
 function crearAutoridadQuorum({ config, consenso, ahora = Date.now }) {

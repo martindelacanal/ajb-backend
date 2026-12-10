@@ -35,17 +35,39 @@ function extraerPaquete(buffer) {
   if (bytes > 8192 || bytes + 40 > buffer.length) throw new Error("La cabecera de la copia no es válida");
   return { manifest: JSON.parse(buffer.subarray(12, 12 + bytes).toString("utf8")), buffer };
 }
-function crearServicioLan({ base, dirApp, config, db, ha, alReiniciar, prepararQuorum, ubicarGrupo, puertoHttps, log = () => {}, alEstado = () => {} }) {
+// Espera antes de volver a preparar un grupo que no pudo iniciarse: 5, 10, 20,
+// 40 segundos y después un intento por minuto.
+const esperaDePreparacion = intento => Math.min(60000, 5000 * 2 ** Math.min(intento, 4));
+
+function crearServicioLan({ base, dirApp, config, db, ha, alReiniciar, prepararQuorum, ubicarGrupo, puertoHttps, log = () => {}, alEstado = () => {},
+  opcionesConsenso, esperaPreparacion = esperaDePreparacion }) {
   const c = ha;
   const arranque = crypto.randomBytes(16).toString("hex");
   let core, ultimoEstado = null, detenido = false, avisando = false;
   let consenso, autoridad, cliente, ubicacion, relevo;
+  let falloPreparacion = null, intentosPreparacion = 0, reintentoPreparacion = null;
   const colaAvisos = [];
   function miembros() { return ultimoEstado?.miembros || core?.estado().miembros || c.miembros; }
   const verificar = crearVerificador({ grupoId: c.grupoId, miembros: () => miembros().map(m => ({ id: m.id, clave: c.claveDatos })) });
   async function estadoTestigo(opciones) {
-    if (c.quorumPendiente || (c.quorum && !cliente) || (c.relevoManual && !relevo)) throw new Error("La PC espera la activación del grupo");
-    const w = await (cliente ? cliente.estado(opciones) : relevo ? relevo.estado(opciones) : H.estadoTestigo(c, opciones));
+    // El detalle de la falla puede nombrar carpetas o cuentas de esta PC: queda
+    // en el registro del servidor y no viaja a los navegadores de la red.
+    const sinPreparar = () => new Error("El respaldo local todavía no pudo prepararse en esta PC. El sistema lo reintenta solo; el motivo está en el registro del servidor.");
+    if (c.quorumPendiente || (c.quorum && !cliente) || (c.relevoManual && !relevo)) {
+      throw falloPreparacion ? sinPreparar() : new Error("La PC espera la activación del grupo");
+    }
+    let w;
+    try {
+      w = await (cliente ? cliente.estado(opciones) : relevo ? relevo.estado(opciones) : H.estadoTestigo(c, opciones));
+    } catch (e) {
+      // Ninguna PC respondió. Si esta PC no terminó de prepararse o Windows no
+      // deja lanzar su coordinador, esa es la causa que conviene mostrar en
+      // lugar de una espera genérica.
+      if (falloPreparacion) throw Object.assign(sinPreparar(), { status: e.status });
+      const motivo = consenso?.impedimento();
+      if (!motivo) throw e;
+      throw Object.assign(new Error(`Windows no permitió iniciar el coordinador del respaldo en esta PC (${motivo}). El sistema lo reintenta solo.`), { status: e.status });
+    }
     if (!opciones?.compacto) ultimoEstado = w;
     return w;
   }
@@ -67,7 +89,13 @@ function crearServicioLan({ base, dirApp, config, db, ha, alReiniciar, prepararQ
       return extraerPaquete(r.buffer);
     },
     drenar: (m, cuerpo) => pedirMiembro(m, "/lan/drenar", { cuerpo, timeout: 15000 }),
-    solicitarRetorno: (m, cuerpo) => pedirMiembro(m, "/lan/retorno", { cuerpo, timeout: 8000 }),
+    solicitarRetorno(m, cuerpo) {
+      // Sin coordinador propio esta PC no puede recibir el control: pedirlo haría
+      // que el servidor en servicio pause sus ventas, en cada sondeo, para
+      // intentar una entrega imposible.
+      if (consenso?.impedimento()) return undefined;
+      return pedirMiembro(m, "/lan/retorno", { cuerpo, timeout: 8000 });
+    },
     transferirAlPrincipal: (...datos) => autoridad.transferirAlPrincipal(...datos),
   };
   async function publicarAvisos() {
@@ -158,6 +186,20 @@ function crearServicioLan({ base, dirApp, config, db, ha, alReiniciar, prepararQ
       log("Relevo automático reactivado: los respaldos confirmaron la última copia");
     });
   }
+  // Deja listo el grupo antes de empezar a sondear. Puede llamarse otra vez tras
+  // una falla: lo que ya quedó creado se conserva, de modo que un reintento
+  // nunca lanza un segundo coordinador sobre el mismo diario.
+  function preparar() {
+    if (c.quorum || c.quorumPendiente || c.relevoManual) ubicacion ??= ubicarGrupo?.(c);
+    if (c.quorumPendiente) return false;
+    if (c.relevoManual) relevo ??= crearRelevoManual({ base, config, c, core, ubicacion });
+    if (c.quorum && !autoridad) {
+      consenso ??= iniciarConsenso({ base, dirApp, config: c, log, ubicacion, ...opcionesConsenso });
+      cliente ??= clienteQuorum(c, { ubicacion, puertoHttps, miembrosLocales: async () => (await consenso.pedir("/local")).data?.miembros || [] });
+      autoridad = crearAutoridadQuorum({ config: c, consenso });
+    }
+    return true;
+  }
   const adaptador = {
     ...core, configuracion: c, transporte,
     origenIncorporacion(cabecera, ip) { return cliente ? origenAcreditado(cabecera, c, miembros(), ip, ubicacion) : null; },
@@ -183,15 +225,30 @@ function crearServicioLan({ base, dirApp, config, db, ha, alReiniciar, prepararQ
     revisarRetiro,
     retirarQuorum,
     async iniciar() {
-      if (c.quorum || c.quorumPendiente || c.relevoManual) ubicacion ??= ubicarGrupo?.(c);
-      if (c.quorumPendiente) return Promise.resolve();
-      if (c.relevoManual) relevo ??= crearRelevoManual({ base, config, c, core, ubicacion });
-      if (c.quorum && !autoridad) {
-        consenso = iniciarConsenso({ base, dirApp, config: c, log, ubicacion });
-        cliente = clienteQuorum(c, { ubicacion, puertoHttps, miembrosLocales: async () => (await consenso.pedir("/local")).data?.miembros || [] });
-        autoridad = crearAutoridadQuorum({ config: c, consenso });
+      let listo;
+      try {
+        listo = preparar();
+      } catch (e) {
+        // Una falla pasajera al preparar el grupo (Windows ocupado al arrancar,
+        // un programa bloqueado) no puede dejar al servidor esperando para
+        // siempre: antes nadie volvía a intentarlo hasta el siguiente reinicio.
+        falloPreparacion = String(e?.message || e);
+        if (!detenido && !reintentoPreparacion) {
+          const demora = esperaPreparacion(intentosPreparacion++);
+          log(`El respaldo local no pudo prepararse (${falloPreparacion}). Se reintenta en ${Math.max(1, Math.round(demora / 1000))} s`);
+          reintentoPreparacion = setTimeout(() => {
+            reintentoPreparacion = null;
+            // Las fallas de preparación ya dejan su propia línea en el registro.
+            adaptador.iniciar().catch(e2 => { if (!falloPreparacion) log("Respaldo local: " + e2.message); });
+          }, demora);
+          reintentoPreparacion.unref?.();
+        }
+        throw e;
       }
-      return core.iniciar();
+      if (falloPreparacion) log("El respaldo local quedó preparado después de los reintentos");
+      falloPreparacion = null;
+      intentosPreparacion = 0;
+      return listo ? core.iniciar() : undefined;
     },
     relevoLocal: () => relevo?.estadoLocal(),
     async habilitarRelevo(datos) {
@@ -381,7 +438,7 @@ function crearServicioLan({ base, dirApp, config, db, ha, alReiniciar, prepararQ
         else H.respuesta(res, 503, { mensaje: e.message, codigo: "SERVIDOR_CAMBIANDO" });
       }
     },
-    detener() { detenido = true; core.detener(); consenso?.detener(); relevo?.detener(); },
+    detener() { detenido = true; clearTimeout(reintentoPreparacion); core.detener(); consenso?.detener(); relevo?.detener(); },
     estadoTestigo: () => ultimoEstado,
     publicarAvisos,
   };
