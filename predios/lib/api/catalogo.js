@@ -775,7 +775,7 @@ module.exports = {
   precioVenta: PB.precioVenta,
   rutas: [
     { m: "GET", p: "/opciones/:fuente", h: opciones },
-    { m: "GET", p: "/productos/buscar", h: buscarProductos },
+    { m: "GET", p: "/productos/buscar", h: buscarProductos, vistaRemota: true },
     { m: "GET", p: "/productos/consultar-codigo", h: consultarCodigo, soloLocal: true },
     { m: "POST", p: "/productos/:id/codigo-barras", h: corregirCodigoBarras, escritura: true },
     { m: "GET", p: "/productos/:id", h: detalleProducto, roles: ["ADMIN"] },

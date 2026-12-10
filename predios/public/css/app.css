@@ -545,6 +545,9 @@ table.tabla { width: 100%; border-collapse: separate; border-spacing: 0; font-si
 .vender-titulo { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
 .vender-cabecera .subtitulo { margin: 4px 0 0; }
 .vender-acciones { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-bottom: 16px; }
+/* Vista de una caja desde el sistema general: aviso de que acá no se cobra. */
+.vender-vista { margin-bottom: 14px; }
+.vender-vista-nota { margin: 10px 0 0; text-align: center; }
 .vender-acciones .btn, .gestion-acciones-grupo .btn-suave.btn-chico,
 .cabecera-titulo-acciones .btn-suave.btn-chico { min-height: 40px; }
 .vender { display: grid; grid-template-columns: minmax(0, 1fr) 400px; gap: 18px; align-items: start; }

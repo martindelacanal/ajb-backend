@@ -25,7 +25,8 @@
   function itemsGestion() {
     var items = [
       { ruta: "/inicio", texto: "Inicio", icono: "inicio" },
-      P.modo === "local" ? { ruta: "/vender", texto: "Vender", icono: "vender" } : null,
+      // Desde el sistema general «Vender» muestra las cajas sin registrar cobros (vender.js).
+      { ruta: "/vender", texto: "Vender", icono: "vender" },
       { ruta: "/caja", texto: "Caja", icono: "caja", contador: "caja" },
       { ruta: "/compras", texto: "Compras", icono: "compras" },
       { ruta: "/gestion", texto: "Gestión", icono: "gestion" },

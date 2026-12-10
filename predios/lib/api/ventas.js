@@ -13,7 +13,7 @@ const OpcionesBoca = require("../opciones-boca");
 const { emitirAviso } = require("../avisos");
 const { autorizacionDescuento } = require("../autorizacion-descuento");
 const { FORMAS_PAGO } = require("../listados");
-const { esAdmin, esSupervisor, puedeGestionarCajas, bocasDe, exigirPuesto, exigirBoca, autorizar, disponibleAfiliado, turnoDeCaja } = require("./comun");
+const { ROLES_GESTION_CAJA, esAdmin, esSupervisor, puedeGestionarCajas, bocasDe, exigirPuesto, exigirBoca, autorizar, disponibleAfiliado, turnoDeCaja } = require("./comun");
 
 const FORMAS = FORMAS_PAGO.map((f) => f.valor).filter(f => f !== "DESCUENTO");
 const MAX_DIAS = 365;
@@ -530,6 +530,38 @@ async function anularVenta(ctx, permiso = null) {
   });
 }
 
+// Cajas de venta con lo que cobra cada boca y quién las atiende. La usa la pantalla «Vender»
+// abierta desde el sistema general para elegir qué caja mirar: allá se ve lo mismo que ve quien
+// cobra (productos, precios, alquileres y medios de pago), sin registrar ventas.
+async function puestosDeVenta(ctx) {
+  const db = ctx.db;
+  const todas = esAdmin(ctx);
+  const bocas = bocasDe(ctx);
+  if (!todas && !bocas.length) return [];
+  const filas = await db.all(
+    `SELECT b.id AS boca_id, b.nombre AS boca, b.es_almacen, c.id AS caja_id, c.nombre AS caja, c.imprimir_comanda,
+            tu.usuario_nombre AS ocupante, tu.inicio AS ocupada_desde
+     FROM predio_caja c JOIN predio_boca b ON b.predio_id = c.predio_id AND b.id = c.boca_id
+     LEFT JOIN predio_turno tu ON tu.predio_id = c.predio_id AND tu.caja_id = c.id AND tu.estado = 'ABIERTO'
+     WHERE c.predio_id = ? AND c.activo = 1 AND b.activo = 1${todas ? "" : ` AND b.id IN (${bocas.map(() => "?").join(", ")})`}
+     ORDER BY b.nombre, b.id, c.nombre, c.id, tu.id`, [ctx.pid, ...(todas ? [] : bocas)]);
+  const mapa = new Map();
+  for (const f of filas) {
+    if (!mapa.has(Number(f.boca_id))) {
+      const { transferencia, dividir, alquileres } = await OpcionesBoca.leer(db, ctx, f.boca_id, f.boca);
+      mapa.set(Number(f.boca_id), { boca_id: Number(f.boca_id), boca: f.boca, es_almacen: !!Number(f.es_almacen),
+        opciones: { transferencia, dividir, alquileres }, cajas: [] });
+    }
+    const cajas = mapa.get(Number(f.boca_id)).cajas;
+    const caja = { caja_id: Number(f.caja_id), caja: f.caja, imprimir_comanda: !!Number(f.imprimir_comanda),
+      ocupante: f.ocupante ?? null, ocupada_desde: f.ocupada_desde ?? null };
+    const i = cajas.findIndex((c) => c.caja_id === caja.caja_id);
+    if (i < 0) cajas.push(caja);
+    else cajas[i] = caja;
+  }
+  return [...mapa.values()];
+}
+
 // Permite a un cajero ver todas las ventas de su caja (con autorización) durante un rato.
 async function habilitarVerCaja(ctx) {
   const puesto = exigirPuesto(ctx);
@@ -550,7 +582,8 @@ module.exports = {
   rutas: [
     { m: "POST", p: "/ventas/avisar-sin-stock", h: avisarSinStock, escritura: true, soloLocal: true },
     { m: "POST", p: "/ventas", h: crearVenta, escritura: true, soloLocal: true },
-    { m: "GET", p: "/ventas/alquileres", h: alquileres, soloLocal: true },
+    { m: "GET", p: "/ventas/alquileres", h: alquileres, soloLocal: true, vistaRemota: true },
+    { m: "GET", p: "/ventas/puestos", h: puestosDeVenta, roles: ROLES_GESTION_CAJA },
     { m: "GET", p: "/ventas/:id", h: verVenta },
     { m: "POST", p: "/ventas/:id/nota", h: guardarNota, escritura: true },
     { m: "POST", p: "/ventas/:id/impresion", h: registrarImpresion, escritura: true },

@@ -706,7 +706,8 @@ rutas.push({
   m: "GET",
   p: "/saldos/presentes",
   h: buscarSaldo,
-  soloLocal: true
+  soloLocal: true,
+  vistaRemota: true
 });
 module.exports = {
   rutas,

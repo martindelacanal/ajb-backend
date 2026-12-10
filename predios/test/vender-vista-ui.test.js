@@ -1,0 +1,294 @@
+"use strict";
+
+// La pantalla «Vender» real (vender.js y componentes.js) sobre un DOM mínimo. En el camping se
+// trabaja en una caja y se cobra; desde el sistema general la misma pantalla es una vista de
+// cualquier caja: consulta lo que ve quien cobra y nunca envía un cobro.
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+const { webcrypto } = require("node:crypto");
+
+const PUBLICO = path.join(__dirname, "../public/js");
+const resolver = async (vueltas = 6) => { for (let i = 0; i < vueltas; i++) await new Promise((r) => setImmediate(r)); };
+
+const BOCAS = [
+  { boca_id: 5, boca: "Proveeduría", es_almacen: false, opciones: { transferencia: false, dividir: false, alquileres: false },
+    cajas: [{ caja_id: 3, caja: "Caja 1", imprimir_comanda: false, ocupante: null, ocupada_desde: null }] },
+  { boca_id: 6, boca: "Recepción", es_almacen: false, opciones: { transferencia: true, dividir: true, alquileres: true },
+    cajas: [{ caja_id: 7, caja: "Caja 1", imprimir_comanda: true, ocupante: "Adrián", ocupada_desde: "2026-12-10 08:15:00" }] },
+];
+const GASEOSA = { id: 11, nombre: "Gaseosa cola", codigo: "7790001000012", precio_venta: 1500, destino: "VENTA_DIRECTA", unidad: null, stock_boca: 6, exacto: true };
+
+function pantalla({ modo, rol = "ADMIN", puesto = null }) {
+  const pedidos = [], escrituras = [], ventanas = [], avisos = [], navegaciones = [], rutas = [], teclado = [];
+  let limpiezas = [], documento, contenedor = null;
+  class Elemento {
+    constructor(tag, clases = []) {
+      this.tag = tag; this.clases = clases; this.hijos = []; this.attrs = {}; this.events = {}; this.style = {};
+      this.value = ""; this.hidden = false; this.disabled = false; this.offsetParent = {}; this.scrollHeight = 100;
+      this.classList = { add: (...n) => this.clases.push(...n), remove: (...n) => { this.clases = this.clases.filter((c) => !n.includes(c)); }, contains: (n) => this.clases.includes(n) };
+    }
+    get isConnected() { for (let n = this; n; n = n.padre) if (n === documento.body) return true; return false; }
+    get className() { return this.clases.join(" "); }
+    set className(v) { this.clases = String(v).split(" ").filter(Boolean); }
+    get textContent() { return this.hijos.map((n) => n instanceof Elemento ? n.textContent : String(n)).join(""); }
+    set textContent(v) { this.hijos = [String(v)]; }
+    get lastChild() { return this.hijos[this.hijos.length - 1]; }
+    appendChild(n) { if (n instanceof Elemento) n.padre = this; this.hijos.push(n); return n; }
+    setAttribute(k, v) { this.attrs[k] = String(v); }
+    getAttribute(k) { return this.attrs[k] ?? null; }
+    addEventListener(k, fn) { (this.events[k] ||= []).push(fn); }
+    removeEventListener() {}
+    remove() { if (this.padre) this.padre.hijos.splice(this.padre.hijos.indexOf(this), 1); this.padre = null; }
+    contains(n) { return n === this || this.hijos.some((x) => x instanceof Elemento && x.contains(n)); }
+    todos() { return this.hijos.flatMap((n) => n instanceof Elemento ? [n, ...n.todos()] : []); }
+    querySelectorAll(s) { return this.todos().filter((n) => s[0] === "." ? n.clases.includes(s.slice(1)) : s[0] === "#" ? n.id === s.slice(1) : s[0] === "[" ? n.attrs["aria-pressed"] === "true" : n.tag === s); }
+    querySelector(s) { return this.querySelectorAll(s)[0] || null; }
+    getBoundingClientRect() { return { top: 20, bottom: 60, left: 20, width: 400 }; }
+    scrollIntoView() {}
+    focus() { documento.activeElement = this; this.disparar("focus"); }
+    select() {}
+    blur() {}
+    click() { this.disparar("click"); }
+    disparar(tipo, datos = {}) { for (const fn of this.events[tipo] || []) fn({ preventDefault() {}, stopPropagation() {}, currentTarget: this, target: this, ...datos }); }
+  }
+  documento = {
+    body: new Elemento("body"), activeElement: null,
+    getElementById: (id) => documento.body.todos().find((n) => n.id === id) || null,
+    createElementNS: (_ns, tag) => new Elemento(tag),
+    addEventListener(tipo, fn) { if (tipo === "keydown") teclado.push(fn); },
+    removeEventListener(tipo, fn) { const i = teclado.indexOf(fn); if (tipo === "keydown" && i >= 0) teclado.splice(i, 1); },
+  };
+  function h(nombre, attrs, ...hijos) {
+    const partes = nombre.split(/(?=[.#])/);
+    const n = new Elemento(partes[0], partes.slice(1).filter((p) => p[0] === ".").map((p) => p.slice(1)));
+    const id = partes.find((p) => p[0] === "#"); if (id) n.id = id.slice(1);
+    if (attrs instanceof Elemento || Array.isArray(attrs) || typeof attrs !== "object" || attrs === null) { hijos.unshift(attrs); attrs = {}; }
+    for (const [k, v] of Object.entries(attrs || {})) {
+      if (v === undefined || v === null || v === false) continue;
+      if (k.startsWith("on")) n.addEventListener(k.slice(2), v);
+      else if (k === "style") Object.assign(n.style, v);
+      else if (k === "class") n.clases.push(...String(v).split(" ").filter(Boolean));
+      else if (["value", "hidden", "id", "checked", "disabled", "title", "placeholder", "type"].includes(k)) n[k] = v;
+      else n.setAttribute(k, v);
+    }
+    for (const x of hijos.flat(Infinity)) if (x !== null && x !== undefined && x !== false) n.appendChild(x);
+    return n;
+  }
+  const almacen = new Map();
+  const sessionStorage = { getItem: (k) => almacen.has(k) ? almacen.get(k) : null, setItem: (k, v) => almacen.set(k, String(v)), removeItem: (k) => almacen.delete(k) };
+  const ruta = (clave) => rutas.find((r) => r.patron.test(clave));
+  // Como el marco de la aplicación: limpia la pantalla anterior y monta la nueva en un contenedor propio.
+  async function abrir(hash = "/vender") {
+    limpiezas.splice(0).forEach((fn) => fn());
+    if (contenedor) contenedor.remove();
+    contenedor = documento.body.appendChild(new Elemento("div", ["pagina"]));
+    const [camino, consulta = ""] = hash.split("?");
+    await ruta(camino).pantalla(contenedor, [], Object.fromEntries(new URLSearchParams(consulta)));
+    await resolver();
+    return contenedor;
+  }
+  const P = {
+    h, modo, predioCodigo: modo === "remoto" ? "MIRAMAR" : null, rutas,
+    estado: { sesion: { usuario: { id: 1, rol }, puesto } },
+    puesto: () => P.estado.sesion.puesto,
+    esAdmin: () => rol === "ADMIN", puedeGestionarCajas: () => ["ADMIN", "SUPERVISOR"].includes(rol),
+    ruta: { registrar: (patron, fn, opciones) => rutas.push({ patron, pantalla: fn, ...(opciones || {}) }),
+      ir: (destino) => { navegaciones.push(destino); return /^\/vender/.test(destino) ? abrir(destino) : undefined; } },
+    continuidad: { datosPantalla: () => null, registrarVentana() {}, guardarPantalla() {}, campoEditado() {} },
+    alSalir: (fn) => limpiezas.push(fn), hayVentana: () => false,
+    vaciar(n) { n.hijos = []; }, reemplazar(n, ...hijos) { n.hijos = []; for (const x of hijos.flat(Infinity)) if (x !== null && x !== undefined) n.appendChild(x); return n; },
+    f: { pesos: (v) => "$ " + Number(v), numero: (v) => String(Number(v)), cantidad: (v) => String(Number(v)), kilos: (v) => Number(v) + " kg", fechaHora: String },
+    redondear: (v, d = 2) => Math.round(Number(v) * 10 ** d) / 10 ** d,
+    numeroDe: (t) => Number(String(t).replace(",", ".")), importeDe: (t) => t === "" || t == null ? NaN : Number(String(t).replace(",", ".")),
+    qs: (obj) => { const q = new URLSearchParams(Object.entries(obj || {}).filter(([, v]) => v !== undefined && v !== null && v !== "")).toString(); return q ? "?" + q : ""; },
+    get: async (url) => {
+      pedidos.push(url);
+      if (url === "/ventas/puestos") return JSON.parse(JSON.stringify(BOCAS));
+      if (url.startsWith("/ventas/alquileres")) return { habilitado: true, fecha: "2026-12-10", productos: [{ id: 21, nombre: "Cabaña para 4", codigo: null, precio_venta: 30000, existentes: 2, ocupados: 0, libres: 2 }] };
+      if (url.startsWith("/productos/buscar")) return [{ ...GASEOSA }];
+      if (url.startsWith("/saldos/presentes")) return [{ id: 31, reserva_id: 315, dni: "30111222", legajo: "L-77", nombre: "Ana Pérez", saldo: 5000, exacto: true }];
+      throw new Error("Consulta inesperada: " + url);
+    },
+    post: async (url, cuerpo) => { escrituras.push({ url, cuerpo }); return { id: 9, total: 1500, vuelto: 0, imprimir_comanda: true }; },
+    error: (e) => avisos.push("error: " + e.message), aviso: (texto) => avisos.push(texto), icono: () => h("svg"),
+    btn(texto, opciones = {}) { const b = h("button", { onclick: opciones.onclick, class: "btn" }, texto || opciones.etiqueta || ""); b.texto = texto || opciones.etiqueta || ""; return b; },
+    modal(opciones) { ventanas.push(opciones); return { cerrar: (v) => opciones.alCerrar && opciones.alCerrar(v) }; },
+    confirmar: async () => true,
+    ejecutar: (boton, fn) => { if (boton) boton.disabled = true; return Promise.resolve().then(fn).finally(() => { if (boton) boton.disabled = false; }); },
+    cerrarCaja() {}, imprimirTicket: async () => {},
+  };
+  const entorno = { window: { P, innerHeight: 800, innerWidth: 1200, crypto: webcrypto, addEventListener() {}, removeEventListener() {} },
+    document: documento, sessionStorage, setTimeout, clearTimeout, Uint8Array };
+  for (const archivo of ["componentes.js", "pantallas/vender.js"]) vm.runInNewContext(fs.readFileSync(path.join(PUBLICO, archivo), "utf8"), entorno, { filename: archivo });
+
+  const botones = () => contenedor.todos().filter((n) => n.tag === "button").map((b) => b.textContent.trim()).filter(Boolean);
+  const boton = (texto, dentro = contenedor) => dentro.todos().find((n) => n.tag === "button" && n.textContent.trim().startsWith(texto));
+  const textos = () => contenedor.textContent;
+  // El lector escribe el código y presiona Enter: el producto exacto se carga solo.
+  async function escanear(codigo) {
+    const buscador = contenedor.querySelector(".vender-buscador").querySelector("input");
+    buscador.value = codigo; documento.activeElement = buscador;
+    buscador.disparar("keydown", { key: "Enter" });
+    await resolver();
+  }
+  const tecla = async (key) => { teclado.slice().forEach((fn) => fn({ key, preventDefault() {} })); await resolver(); };
+  return { P, abrir, ruta, pedidos, escrituras, ventanas, avisos, navegaciones, botones, boton, textos, escanear, tecla, almacen, contenedor: () => contenedor };
+}
+
+test("desde el sistema general «Vender» deja elegir una caja y la muestra sin cobrar", async () => {
+  const s = pantalla({ modo: "remoto" });
+  assert.ok(!s.ruta("/vender").local, "la ruta ya no es exclusiva de las PCs del camping");
+
+  await s.abrir();
+  assert.deepEqual(s.pedidos, ["/ventas/puestos"]);
+  assert.match(s.textos(), /Elegí la caja que querés ver/);
+  assert.match(s.textos(), /Recepción.*Atiende Adrián/);
+  assert.match(s.textos(), /Proveeduría.*Sin turno abierto/);
+  assert.equal(s.contenedor().querySelector(".vender"), null, "todavía no hay una caja elegida");
+
+  // Elige Recepción: la pantalla de venta de esa caja, en modo vista.
+  const recepcion = s.contenedor().querySelectorAll(".puesto").find((p) => /Recepción/.test(p.textContent));
+  s.boton("Caja 1", recepcion).click();
+  await resolver();
+  assert.deepEqual(s.navegaciones, ["/vender"]);
+  assert.equal(s.almacen.get("predio.vista-caja.MIRAMAR"), "7");
+  assert.match(s.textos(), /Estás viendo Recepción · Caja 1 desde Mi AJB/);
+  assert.match(s.textos(), /Ahora la atiende Adrián/);
+  assert.ok(s.pedidos.includes("/ventas/alquileres?vista_caja=7"), "pide los alquileres de la caja que se mira");
+  assert.match(s.textos(), /Cabaña para 4/);
+  for (const ausente of ["Cerrar caja", "Cierre temporal", "Reimprimir último", "¿No aparece el producto?"]) assert.ok(!s.botones().includes(ausente), ausente);
+  for (const presente of ["Ver otra caja", "Stock", "Caja", "Transferencia", "Saldo", "Cobrar"]) assert.ok(s.botones().some((b) => b.startsWith(presente)), presente);
+  const comanda = s.contenedor().todos().find((n) => n.tag === "label" && /Imprimir comanda/.test(n.textContent)).input;
+  assert.equal(comanda.checked, true, "muestra cómo está configurada la caja");
+  assert.equal(comanda.disabled, true, "sin permitir cambiarla desde la vista");
+
+  // Arma una venta con el lector: se ve el total, pero no se puede cobrar.
+  await s.escanear("7790001000012");
+  assert.ok(s.pedidos.includes("/productos/buscar?q=7790001000012&boca_id=6&venta=1&vista_caja=7"), s.pedidos.join(" | "));
+  assert.match(s.contenedor().querySelector(".vender-items").textContent, /Gaseosa cola/);
+  assert.match(s.contenedor().querySelector(".total").textContent, /\$ 1500/);
+  const cobrar = s.boton("Cobrar");
+  assert.equal(cobrar.disabled, true);
+  assert.equal(cobrar.title, "El cobro se registra en las PCs del camping");
+  assert.match(s.textos(), /Vista desde Mi AJB: acá no se cobra/);
+  cobrar.click();
+  await s.tecla("F9");
+  // Ni siquiera con el botón habilitado a mano: la vista no envía el cobro.
+  cobrar.disabled = false;
+  cobrar.click();
+  await s.tecla("F9");
+  assert.deepEqual(s.escrituras, []);
+  assert.deepEqual(s.ventanas, []);
+  assert.equal(cobrar.disabled, false, "no hubo un cobro en curso que lo volviera a pintar");
+
+  // Con saldo de la estadía: busca al huésped con la caja que se mira.
+  s.boton("Saldo").click();
+  await resolver();
+  const huesped = s.contenedor().todos().find((n) => n.tag === "input" && /DNI o legajo/.test(n.placeholder || ""));
+  huesped.value = "30111222"; huesped.disparar("keydown", { key: "Enter" });
+  await resolver();
+  assert.ok(s.pedidos.includes("/saldos/presentes?q=30111222&vista_caja=7"), s.pedidos.join(" | "));
+  assert.match(s.textos(), /Ana Pérez · T-315/);
+  assert.equal(s.boton("Cobrar").disabled, true);
+
+  // El borrador de la vista no se mezcla con el de una caja real.
+  assert.ok(s.almacen.has("predio.vista-venta.MIRAMAR.7"));
+  assert.ok(![...s.almacen.keys()].some((k) => k.startsWith("predio.venta.")));
+
+  // «Ver otra caja» vuelve a la elección y al volver a «Vender» se conserva la última.
+  s.boton("Ver otra caja").click();
+  await resolver();
+  assert.equal(s.navegaciones.at(-1), "/vender?elegir=1");
+  assert.match(s.textos(), /Elegí la caja que querés ver/);
+  await s.abrir();
+  assert.match(s.textos(), /Estás viendo Recepción · Caja 1 desde Mi AJB/);
+  assert.match(s.contenedor().querySelector(".vender-items").textContent, /Gaseosa cola/, "con la venta que estaba armada");
+  assert.deepEqual(s.escrituras, []);
+});
+
+test("un producto que la boca no vende se explica con un aviso, sin el pedido a Administración", async () => {
+  const s = pantalla({ modo: "remoto" });
+  s.P.get = async (url) => { s.pedidos.push(url); return url === "/ventas/puestos" ? [BOCAS[0]] : []; };
+  await s.abrir();
+  // Con una sola caja no hace falta elegir.
+  assert.match(s.textos(), /Estás viendo Proveeduría · Caja 1 desde Mi AJB/);
+  assert.match(s.textos(), /Ahora no tiene un turno abierto/);
+  assert.ok(!s.botones().includes("Ver otra caja"));
+  assert.ok(!s.botones().some((b) => b.startsWith("Transferencia")), "Proveeduría no cobra por transferencia");
+  assert.ok(!s.pedidos.some((u) => u.startsWith("/ventas/alquileres")), "ni alquila por día");
+  await s.escanear("999999");
+  assert.deepEqual(s.ventanas, [], "no abre «Producto que no aparece»");
+  assert.equal(s.avisos.length, 1);
+  assert.match(s.avisos[0], /«999999» no está entre lo que esta boca puede vender/);
+  assert.deepEqual(s.escrituras, []);
+});
+
+test("sin cajas para mirar, o sin permiso, la vista lo dice", async () => {
+  const sinCajas = pantalla({ modo: "remoto" });
+  sinCajas.P.get = async () => [];
+  await sinCajas.abrir();
+  assert.match(sinCajas.textos(), /Todavía no hay cajas activas en el camping/);
+  const supervisor = pantalla({ modo: "remoto", rol: "SUPERVISOR" });
+  supervisor.P.get = async () => [];
+  await supervisor.abrir();
+  assert.match(supervisor.textos(), /No tenés bocas con cajas asignadas/);
+  const cajero = pantalla({ modo: "remoto", rol: "CAJERO" });
+  await cajero.abrir();
+  assert.match(cajero.textos(), /Esta pantalla se usa en las PCs del camping/);
+  assert.deepEqual(cajero.pedidos, []);
+});
+
+test("en el camping la venta sigue igual: se trabaja en la caja y se cobra", async () => {
+  const puesto = { caja_id: 3, caja: "Caja 1", boca_id: 5, boca: "Proveeduría", turno_id: 40, imprimir_comanda: false, impresion_automatica: 0,
+    opciones: { transferencia: false, dividir: false, alquileres: true } };
+  const s = pantalla({ modo: "local", rol: "CAJERO", puesto });
+  await s.abrir();
+  assert.deepEqual(s.pedidos, ["/ventas/alquileres"], "sin el parámetro de la vista y sin pedir la lista de cajas");
+  assert.doesNotMatch(s.textos(), /desde Mi AJB/);
+  for (const presente of ["Cierre temporal", "Reimprimir último", "Stock", "Caja", "¿No aparece el producto?", "Cobrar"]) assert.ok(s.botones().some((b) => b.startsWith(presente)), presente);
+  assert.ok(!s.botones().includes("Ver otra caja"));
+  const comanda = s.contenedor().todos().find((n) => n.tag === "label" && /Imprimir comanda/.test(n.textContent)).input;
+  assert.equal(comanda.disabled, false);
+
+  await s.escanear("7790001000012");
+  assert.deepEqual(s.pedidos.slice(1), ["/productos/buscar?q=7790001000012&boca_id=5&venta=1"]);
+  const cobrar = s.boton("Cobrar");
+  assert.equal(cobrar.disabled, false);
+  assert.equal(cobrar.title || "", "");
+  await s.tecla("F9");
+  assert.equal(s.escrituras.length, 1);
+  assert.equal(s.escrituras[0].url, "/ventas");
+  assert.deepEqual(JSON.parse(JSON.stringify(s.escrituras[0].cuerpo.items)), [{ producto_id: 11, cantidad: 1, precio_unitario: 1500 }]);
+  assert.equal(s.escrituras[0].cuerpo.forma_pago, "EFECTIVO");
+  assert.match(s.escrituras[0].cuerpo.operacion, /^[0-9a-f]{32}$/);
+  assert.equal(s.ventanas.length, 1);
+  assert.equal(s.ventanas[0].titulo, "Venta N° 9 registrada");
+  assert.equal(s.contenedor().querySelector(".vender-items").querySelectorAll("tr").length, 0, "queda lista para la venta siguiente");
+  assert.ok(s.almacen.has("predio.venta.3"));
+  assert.ok(![...s.almacen.keys()].some((k) => k.startsWith("predio.vista-")));
+});
+
+test("en el camping, sin caja elegida, «Vender» pide elegirla y no ofrece la vista", async () => {
+  const s = pantalla({ modo: "local", rol: "ADMIN" });
+  await s.abrir();
+  assert.match(s.textos(), /Elegí una caja para vender/);
+  assert.deepEqual(s.pedidos, []);
+  s.boton("Elegir caja").click();
+  assert.deepEqual(s.navegaciones, ["/puesto"]);
+});
+
+test("el menú de gestión ofrece «Vender» en el camping y desde el sistema general", () => {
+  const fuente = fs.readFileSync(path.join(PUBLICO, "app.js"), "utf8");
+  const itemsGestion = /function itemsGestion\(\) \{[\s\S]*?\n {2}\}\r?\n/.exec(fuente)[0];
+  for (const modo of ["local", "remoto"]) {
+    for (const admin of [true, false]) {
+      const P = { modo, esAdmin: () => admin, puedeGestionarReservas: () => admin };
+      const items = Array.from(vm.runInNewContext(`${itemsGestion}; itemsGestion()`, { P, itemVehiculos: { ruta: "/vehiculos", texto: "Vehículos en el predio" } }));
+      assert.deepEqual(items.slice(0, 3).map((i) => i.texto), ["Inicio", "Vender", "Caja"], `${modo} · ${admin ? "Administración" : "Supervisión"}`);
+      assert.equal(items.filter((i) => i.ruta === "/vender").length, 1);
+    }
+  }
+});
