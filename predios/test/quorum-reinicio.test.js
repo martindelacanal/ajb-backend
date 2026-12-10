@@ -24,9 +24,12 @@ async function hasta(fn, ms = 5000) {
   assert.fail("No ocurrió la recuperación esperada del coordinador");
 }
 
-function simularCoordinador(t) {
+// bloqueos: cuántos lanzamientos impide el sistema operativo antes de permitir uno.
+// sinTuberias: cuántos devuelve sin tuberías, como hace Node cuando faltan descriptores.
+function simularCoordinador(t, { bloqueos = 0, sinTuberias = 0, esperaInicio } = {}) {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), "ajb-quorum-vigilancia-"));
   const app = path.join(base, "app"), procesos = [], mensajes = [];
+  const control = { bloqueos, sinTuberias, intentos: 0, superpuestos: 0 };
   fs.mkdirSync(path.join(app, "windows"), { recursive: true });
   fs.writeFileSync(path.join(app, "windows", "ajb-quorum.exe"), "simulado");
   const registro = { version: 42, data: { ultimaVenta: "confirmada" } };
@@ -34,9 +37,24 @@ function simularCoordinador(t) {
     puerto: 29001, direccion: "127.0.0.1:29001", secreto: "e".repeat(64), bootstrap: [],
   } };
   const consenso = iniciarConsenso({ base, dirApp: app, config, log: m => mensajes.push(m),
-    intervaloVigilancia: 30, esperaVigilancia: 90,
+    intervaloVigilancia: 30, esperaVigilancia: 90, esperaInicio,
     crearProceso() {
-      assert.ok(procesos.every(p => p.cerrado), "no se superponen procesos usando el diario");
+      // El supervisor reintenta todo lanzamiento que falla, así que una excepción
+      // lanzada acá pasaría por un bloqueo más: la superposición se anota y se
+      // comprueba al terminar la prueba.
+      if (!procesos.every(p => p.cerrado)) control.superpuestos++;
+      control.intentos++;
+      if (control.bloqueos > 0) {
+        control.bloqueos--;
+        // Así falla spawn cuando Windows impide ejecutar el archivo: lanza en el acto.
+        throw Object.assign(new Error("spawn UNKNOWN"), { errno: -4094, code: "UNKNOWN", syscall: "spawn" });
+      }
+      if (control.sinTuberias > 0) {
+        control.sinTuberias--;
+        const fallido = new EventEmitter();
+        setImmediate(() => fallido.emit("error", Object.assign(new Error("spawn EMFILE"), { errno: -4066, code: "EMFILE", syscall: "spawn" })));
+        return fallido;
+      }
       const p = new EventEmitter(), sockets = new Set();
       p.stdout = new PassThrough(); p.stderr = new PassThrough();
       p.sondeos = 0; p.muertes = 0; p.modo = "normal"; p.estadoHTTP = 200;
@@ -72,8 +90,9 @@ function simularCoordinador(t) {
     for (const p of procesos) p.cerrar();
     await hasta(() => procesos.every(p => p.cerrado));
     fs.rmSync(base, { recursive: true, force: true });
+    assert.equal(control.superpuestos, 0, "no se superponen procesos usando el diario");
   });
-  return { consenso, procesos, mensajes, journal, registro };
+  return { consenso, procesos, mensajes, journal, registro, control };
 }
 
 test("reinicia un coordinador vivo sin respuesta completa, espera close y conserva su identidad y diario", { timeout: 10000 }, async t => {
@@ -133,6 +152,56 @@ test("detener cancela el sondeo colgado y no reinicia ni mata después del cierr
   assert.equal(p.muertes, 0);
   assert.equal(procesos.length, 1);
   assert.ok(!mensajes.some(m => m.includes("dejó de responder")));
+});
+
+test("si Windows no deja lanzar el coordinador, el arranque no falla y lo reintenta hasta que inicia", { timeout: 10000 }, async t => {
+  const { consenso, procesos, mensajes, registro, control } = simularCoordinador(t, { bloqueos: 3, esperaInicio: () => 25 });
+  assert.equal(procesos.length, 0, "todavía no hay un coordinador en marcha");
+  assert.match(consenso.impedimento(), /spawn UNKNOWN/);
+  await assert.rejects(consenso.pedir("/local"), /recuperando/);
+  await hasta(() => procesos.length === 1);
+  assert.deepEqual(await consenso.pedir("/local"), registro);
+  assert.equal(consenso.impedimento(), null);
+  assert.equal(control.intentos, 4, "tres lanzamientos impedidos y el cuarto permitido");
+  assert.equal(mensajes.filter(m => /no pudo iniciar \(spawn UNKNOWN\)/.test(m)).length, 3);
+  assert.equal(mensajes.filter(m => m.includes("pudo iniciar después de los reintentos")).length, 1);
+});
+
+test("un coordinador que se detiene y Windows no deja relanzar se sigue reintentando", { timeout: 10000 }, async t => {
+  const { consenso, procesos, mensajes, registro, control } = simularCoordinador(t, { esperaInicio: () => 25 });
+  assert.deepEqual(await consenso.pedir("/local"), registro);
+  control.bloqueos = 2;
+  procesos[0].cerrar();
+  await hasta(() => control.intentos >= 2);
+  assert.equal(procesos.length, 1, "el relanzamiento fue impedido");
+  await assert.rejects(consenso.pedir("/local"), /recuperando/);
+  await hasta(() => procesos.length === 2);
+  assert.deepEqual(await consenso.pedir("/local"), registro);
+  assert.equal(consenso.impedimento(), null);
+  assert.equal(control.intentos, 4, "el original, dos relanzamientos impedidos y el que arrancó");
+  assert.equal(mensajes.filter(m => /no pudo iniciar \(spawn UNKNOWN\)/.test(m)).length, 2);
+});
+
+test("un lanzamiento que vuelve sin tuberías se trata como impedido y también se reintenta", { timeout: 10000 }, async t => {
+  const { consenso, procesos, mensajes, registro, control } = simularCoordinador(t, { sinTuberias: 2, esperaInicio: () => 25 });
+  assert.equal(procesos.length, 0);
+  assert.match(consenso.impedimento(), /no pudo crear sus tuberías/);
+  await hasta(() => procesos.length === 1);
+  assert.deepEqual(await consenso.pedir("/local"), registro);
+  assert.equal(control.intentos, 3, "dos lanzamientos sin tuberías y el tercero completo");
+  // El motivo que Node avisa después queda en el registro y no tumba al servidor.
+  assert.equal(mensajes.filter(m => m === "Coordinación LAN: spawn EMFILE").length, 2);
+});
+
+test("detener cancela el reintento de un coordinador que Windows no deja lanzar", { timeout: 10000 }, async t => {
+  const { consenso, procesos, control } = simularCoordinador(t, { bloqueos: Infinity, esperaInicio: () => 25 });
+  await hasta(() => control.intentos >= 3);
+  consenso.detener();
+  const intentos = control.intentos;
+  await esperar(250);
+  assert.equal(control.intentos, intentos, "no hay más lanzamientos después de detener");
+  assert.equal(procesos.length, 0);
+  await assert.rejects(consenso.pedir("/local"), /recuperando/);
 });
 
 test("el coordinador se recupera tras terminar, conserva el registro y respeta la detención", {

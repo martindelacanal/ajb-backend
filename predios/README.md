@@ -408,6 +408,35 @@ Si se interrumpe la instalación, usá `CONTINUAR-INSTALACION.bat` en la carpeta
 que se creó en esa PC. Si había un servidor suelto del mismo predio en la ruta
 estándar, el instalador lo detiene y conserva su carpeta y su base.
 
+### Si Windows no deja iniciar el coordinador
+
+Cada PC de un grupo automático ejecuta su coordinador, `windows/ajb-quorum.exe`.
+Windows puede impedir que arranque: el Control inteligente de aplicaciones o un
+antivirus bloquean a veces un programa sin firma digital. El 8/12/2026 pasó en
+la notebook de Miramar después de reiniciar por Windows Update, y el servidor
+quedó sin atender un día y medio, hasta que una actualización lo reinició.
+
+Ahora el servidor lo vuelve a intentar solo:
+
+- Un lanzamiento impedido se repite al segundo, a los 2, 4, 8… y después una vez
+  por minuto, tanto en el arranque como al relanzar el coordinador tras una caída.
+- Cualquier otra falla al preparar el grupo en el arranque (por ejemplo, Windows
+  ocupado mientras se protege la carpeta del grupo) se reintenta a los 5, 10, 20
+  y 40 segundos, y después una vez por minuto. Un reintento conserva el
+  coordinador que ya estaba lanzado: nunca quedan dos a la vez.
+
+Mientras dura, esa PC no puede ser el servidor. Si otra PC del grupo está
+atendiendo, le reenvía los pedidos como cualquier respaldo y no le pide el
+control hasta que su propio coordinador arranca. Si no hay otra, muestra la
+pantalla de espera con la causa: «Windows no permitió iniciar el coordinador
+del respaldo en esta PC (…). El sistema lo reintenta solo.» Para las demás
+fallas de preparación el aviso es «El respaldo local todavía no pudo prepararse
+en esta PC…» y el detalle queda sólo en el registro del servidor, porque puede
+nombrar carpetas o cuentas de la PC. En cuanto Windows deja de impedirlo, el
+grupo vuelve a elegir servidor sin que nadie reinicie nada. Si el aviso no se
+va, hay que revisar el bloqueo en esa PC; los pasos para Miramar están en
+`docs/mantenimiento-ssh.md`.
+
 ### Grupos ya configurados con un testigo separado
 
 Estos grupos usan la incorporación por rol desde **Sistema → PCs de respaldo**:

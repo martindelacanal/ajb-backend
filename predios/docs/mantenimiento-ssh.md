@@ -128,6 +128,31 @@ sudo ss -ltnp 'sport = :22099'
 
 Si SSH22 no responde desde esta PC, comprobar la IP pública actual contra el grupo AWS `sg-0b5c02df518400a6e`. No abrir el puerto administrativo a todo Internet. Si SSH22 responde pero no 22099, revisar la notebook, su Internet y la tarea del túnel. Si falta acceso remoto completo, RustDesk sigue siendo una vía de recuperación.
 
+## Control inteligente de aplicaciones de Windows
+
+El 8/12/2026, al reiniciar por Windows Update, el Control inteligente de aplicaciones (Smart App Control) de la notebook bloqueó `windows\ajb-quorum.exe`, el coordinador del respaldo, que no tiene firma digital. Quedaron los eventos 3077 y 3033 de `Microsoft-Windows-CodeIntegrity/Operational` de las 22:06 y las 22:14. El servidor respondió 503 `SERVIDOR_CAMBIANDO` a todo hasta las 11:08 del 10/12, cuando una actualización del paquete lo reinició y Windows dejó arrancar el mismo ejecutable.
+
+Estado desde el 10/12/2026:
+
+- **Control inteligente apagado.** A las 12:25 ART, por SSH y a pedido de Martín, `VerifiedAndReputablePolicyState` pasó de 1 a 0 y se aplicó con `CiTool.exe -r` (resultado 0). No se reinició Windows ni el servidor del predio: el coordinador siguió con el mismo proceso. Comprobado después: `SmartAppControlState = Off` y las políticas `VerifiedAndReputable*` sin aplicar. La clave, tal como estaba antes, quedó exportada en `C:\ProgramData\AJB\Mantenimiento\ci-policy-antes-de-apagar-sac-20261210.reg`.
+- **El servidor reintenta solo.** Si Windows vuelve a impedir el lanzamiento, el coordinador se relanza hasta que arranca, y la causa queda en el registro y en la pantalla de espera. Ver «Si Windows no deja iniciar el coordinador» en `predios/README.md`.
+
+Lecturas para diagnosticarlo; no cambian nada:
+
+```powershell
+$clave = 'HKLM:\SYSTEM\CurrentControlSet\Control\CI\Policy'
+(Get-ItemProperty $clave).VerifiedAndReputablePolicyState   # 0 apagado, 1 activo, 2 evaluación
+(Get-MpComputerStatus).SmartAppControlState
+Get-WinEvent -FilterHashtable @{ LogName = 'Microsoft-Windows-CodeIntegrity/Operational'; Id = 3077, 3033 } -MaxEvents 50 |
+  Where-Object Message -match 'ajb-quorum' | Select-Object TimeCreated, Id
+Get-Process ajb-quorum | Select-Object Id, StartTime
+(Invoke-WebRequest 'http://127.0.0.1:8080/api/estado-publico' -UseBasicParsing -TimeoutSec 8).StatusCode   # 200 en servicio; un 503 llega como error
+```
+
+En `C:\AJB-Predio\logs\servidor-AAAA-MM-DD.log` el bloqueo figura como «El coordinador LAN no pudo iniciar (spawn UNKNOWN)… Se reintenta en N s». Leerlo con `Get-Content -Tail`: pesa decenas de MB por día. En las versiones anteriores al 10/12/2026 era una sola línea, «Respaldo local: spawn UNKNOWN», y no había reintento.
+
+Si el valor vuelve a 1 o 2 después de una actualización de Windows, no cambiarlo sin un pedido expreso: es una protección de Windows. El procedimiento usado fue exportar la clave con `reg.exe export`, poner el valor en 0 y ejecutar `CiTool.exe -r` desde una sesión elevada ([valores y `CiTool` en Microsoft Learn](https://learn.microsoft.com/en-us/windows/security/application-security/application-control/app-control-for-business/appcontrol)). Para reactivarlo, Microsoft indica Seguridad de Windows → Control de aplicaciones y navegador → Control inteligente de aplicaciones; en algunas instalaciones exige restablecer Windows ([soporte de Microsoft](https://support.microsoft.com/en-us/topic/what-is-smart-app-control-285ea03d-fa88-4d56-882e-6698afdb7003)). La reactivación no se probó en esta notebook.
+
 ## Revocar o reactivar
 
 Para revocar desde la notebook, crear el archivo `C:\ProgramData\AJB\Mantenimiento\DESHABILITADO`, deshabilitar y detener la tarea `AJB Mantenimiento SSH Tunel`, y detener `sshd`. Finalizar también el cliente SSH del túnel si sigue vivo; identificarlo por su línea de comandos y no detener otros procesos SSH indiscriminadamente. El archivo evita reconexiones futuras; no corta por sí solo una sesión ya establecida. Deshabilitar la cuenta `ajbmantenimiento` si se quiere revocar también la identidad Windows.
