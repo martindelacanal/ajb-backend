@@ -1,7 +1,9 @@
 /* Vender: punto de venta de cada caja. Pensado para el teclado y el escáner de códigos:
    el escáner "escribe" el código y presiona Enter; el producto se agrega solo y, si se
    repite, se suma a la misma fila. En las bocas que alquilan (Recepción) los alquileres se
-   cobran por día: cantidad × días, sin depender del stock, con una nota para completar después. */
+   cobran por día: cantidad × días, sin depender del stock, con una nota para completar después.
+   Desde el sistema general (Mi AJB) la misma pantalla se abre como vista de cualquier caja:
+   muestra lo que ve quien cobra y deja armar una venta, pero no registra cobros. */
 (function () {
   "use strict";
   if (window.__SIN_SOPORTE) return;
@@ -19,14 +21,11 @@
 
   function vacia() { return { items: [], huesped: null, forma: "EFECTIVO", recibido: "", codigo: "", nota: "" }; }
 
-  P.ruta.registrar(/^\/vender$/, function (c) {
-    var puesto = P.puesto();
-    if (!puesto || !puesto.caja_id) {
-      c.appendChild(P.vacio("caja", "Elegí una caja para vender", "Las ventas quedan registradas en la caja en la que estás trabajando.",
-        P.btn("Elegir caja", { tipo: "primario", onclick: function () { P.ruta.ir("/puesto"); } })));
-      return;
-    }
-    var claveBorrador = "predio.venta." + puesto.caja_id;
+  // Pantalla de venta de una caja. Con `puesto.vista` (abierta desde el sistema general) se ve
+  // igual que en el camping, pero no cobra ni cambia nada de la caja.
+  function pantallaVenta(c, puesto) {
+    var vista = !!puesto.vista;
+    var claveBorrador = (vista ? "predio.vista-venta." + (P.predioCodigo || "") + "." : "predio.venta.") + puesto.caja_id;
     var datosPrevios = P.continuidad.datosPantalla();
     if (datosPrevios && datosPrevios.caja !== puesto.caja_id) datosPrevios = null;
     var estado = vacia();
@@ -62,22 +61,35 @@
     // ---------------------------------------------------------------- cabecera
     c.appendChild(h("div.vender-cabecera",
       h("div.vender-titulo", h("h1.titulo-pagina", "Vender"),
-        P.btn(P.puedeGestionarCajas() ? "Cerrar caja" : "Cierre temporal", { tipo: "secundario", icono: "candado", onclick: function () { P.cerrarCaja(puesto.caja_id); } }))));
+        vista ? (puesto.variasCajas ? P.btn("Ver otra caja", { tipo: "secundario", icono: "caja", onclick: function () { P.ruta.ir("/vender?elegir=1"); } }) : null)
+          : P.btn(P.puedeGestionarCajas() ? "Cerrar caja" : "Cierre temporal", { tipo: "secundario", icono: "candado", onclick: function () { P.cerrarCaja(puesto.caja_id); } }))));
+    if (vista) {
+      c.appendChild(h("div.vender-vista", P.mensaje(h("div",
+        h("strong", "Estás viendo " + puesto.boca + " · " + puesto.caja + " desde Mi AJB. "),
+        "Ves lo mismo que quien cobra: productos, precios, stock" + (opcionesBoca.alquileres ? ", alquileres" : "") + " y medios de pago, y podés armar una venta para ver el total. Los cobros se registran en las PCs del camping. ",
+        puesto.ocupante ? "Ahora la atiende " + puesto.ocupante + (puesto.ocupada_desde ? " (turno del " + P.f.fechaHora(puesto.ocupada_desde) + ")." : ".") : "Ahora no tiene un turno abierto."), "info")));
+    }
     c.appendChild(h("nav.vender-acciones", { "aria-label": "Acciones de caja" },
-      P.btn("Reimprimir último", { tipo: "suave", chico: true, icono: "imprimir", onclick: function () {
+      vista ? null : P.btn("Reimprimir último", { tipo: "suave", chico: true, icono: "imprimir", onclick: function () {
         if (!ultimaVenta) { P.aviso("Todavía no hiciste ventas en esta caja desde esta PC. Buscalas en Caja > Mis ventas.", "error"); return; }
         P.reimprimirVenta(ultimaVenta);
       } }),
       P.btn("Stock", { tipo: "suave", chico: true, icono: "stock", onclick: function () { P.ruta.ir("/stock"); } }),
-      P.btn("Caja", { tipo: "suave", chico: true, icono: "caja", onclick: function () { P.ruta.ir("/mi-caja"); } })));
+      P.btn("Caja", { tipo: "suave", chico: true, icono: "caja", onclick: function () { P.ruta.ir(vista ? "/caja/" + puesto.caja_id : "/mi-caja"); } })));
 
     // ---------------------------------------------------------------- productos
     var combo = P.comboProducto({
       venta: true, mostrarStock: true, limpiarAlElegir: true, autofocus: true, abrirAlEnfocar: false,
       bocaId: function () { return puesto.boca_id; },
+      vistaCaja: vista ? function () { return puesto.caja_id; } : null,
       placeholder: "Escaneá el código o escribí el producto  (F2)",
       alElegir: function (o) { agregar(o.dato); },
-      alEnterSinCoincidencia: function (texto) { if (texto) buscarProductoAusente(texto); },
+      alEnterSinCoincidencia: function (texto) {
+        if (!texto) return;
+        // El aviso de producto ausente es de quien cobra para Administración: en la vista sólo se informa.
+        if (vista) { P.aviso("«" + texto + "» no está entre lo que esta boca puede vender ahora: puede faltarle precio o stock, o ser de uso interno. Revisalo en Gestión > Productos.", "info", 8000); return; }
+        buscarProductoAusente(texto);
+      },
     });
     var tablaItems = h("div.vender-items");
     var camposCantidad = [];
@@ -87,7 +99,7 @@
     var disponibilidad = {};
     var izquierda = h("div.columna",
       h("div.hoja.vender-buscador", combo.el,
-        h("div.vender-ayuda",
+        vista ? null : h("div.vender-ayuda",
           P.btn("¿No aparece el producto?", { tipo: "texto", chico: true, icono: "buscar", onclick: function () { buscarProductoAusente(combo.input.value.trim()); } }))),
       zonaAlquileres,
       h("div.hoja", tablaItems));
@@ -116,7 +128,7 @@
     }
     function cargarAlquileres() {
       if (!opcionesBoca.alquileres) return;
-      P.get("/ventas/alquileres").then(function (r) {
+      P.get("/ventas/alquileres" + P.qs({ vista_caja: vista ? puesto.caja_id : null })).then(function (r) {
         if (!c.isConnected || !r.habilitado) return;
         disponibilidad = {};
         (r.productos || []).forEach(function (p) { disponibilidad[p.id] = p; });
@@ -456,7 +468,7 @@
       abrirAlEnfocar: false, elegirExactoAlEscribir: true, elegirUnico: false,
       buscar: function (texto) {
         if (!texto) return Promise.resolve([]);
-        return P.get("/saldos/presentes" + P.qs({ q: texto })).then(function (filas) {
+        return P.get("/saldos/presentes" + P.qs({ q: texto, vista_caja: vista ? puesto.caja_id : null })).then(function (filas) {
           return filas.map(function (p) {
             return { valor: p.id, texto: p.nombre, exacto: p.exacto, dato: p,
               detalle: ["DNI " + p.dni, p.legajo ? "Legajo " + p.legajo : "", "T-" + p.reserva_id].filter(Boolean).join(" · "),
@@ -508,6 +520,8 @@
       }).catch(function (e) { comanda.input.checked = anterior; P.error(e); }).finally(function () { comanda.input.disabled = false; });
     });
     comanda.input.setAttribute("data-sin-reanudar", "");
+    // En la vista se muestra cómo está configurada la caja, sin cambiarla.
+    if (vista) comanda.input.disabled = true;
 
     function partes() {
       var n = estado.segunda ? P.importeDe(estado.parte) : total();
@@ -598,7 +612,7 @@
         }
       }
       if(problema&&estado.items.length){zonaTotal.appendChild(h("p.texto-3",{"aria-live":"polite"},problema));habilitado=false;}
-      botonCobrar.disabled = !habilitado;
+      botonCobrar.disabled = vista || !habilitado;
     }
 
     function pintarTodo() {
@@ -619,6 +633,10 @@
     cuenta.appendChild(zonaTotal);
     cuenta.appendChild(h("div.cuenta-bloque", comanda));
     cuenta.appendChild(botonCobrar);
+    if (vista) {
+      botonCobrar.title = "El cobro se registra en las PCs del camping";
+      cuenta.appendChild(h("p.texto-3.chico.vender-vista-nota", "Vista desde Mi AJB: acá no se cobra. La venta se registra en las PCs del camping."));
+    }
 
     c.appendChild(h("div.vender", izquierda, cuenta));
     pintarTodo();
@@ -655,7 +673,8 @@
       return estado.intento.clave;
     }
     function cobrar() {
-      if (cobrando || botonCobrar.disabled || !estado.items.length) return;
+      // La vista desde el sistema general nunca registra una venta.
+      if (vista || cobrando || botonCobrar.disabled || !estado.items.length) return;
       cobrando = true;
       var cuerpo = {
         items: estado.items.map(function (it) { return { producto_id: it.producto.id, cantidad: it.cantidad, dias: it.dias || undefined, precio_unitario: it.producto.precio_venta, etiqueta: it.etiqueta || undefined }; }),
@@ -748,7 +767,81 @@
     mostrarAtajos();
     window.addEventListener("resize", mostrarAtajos);
     P.alSalir(function () { window.removeEventListener("resize", mostrarAtajos); });
-  }, { titulo: "Vender", local: true });
+  }
+
+  // ------------------------------------------------------------------ vista desde Mi AJB
+  // En el sistema general nadie trabaja en una caja. «Vender» muestra la de cualquier boca tal
+  // como la ve quien cobra (productos, precios, stock, alquileres y medios de pago) y deja armar
+  // una venta para ver el total. El cobro se registra siempre en las PCs del camping.
+  var CLAVE_VISTA = "predio.vista-caja." + (P.predioCodigo || "");
+  var cajaDeVista = null;
+
+  function cajaRecordada() {
+    if (cajaDeVista) return cajaDeVista;
+    try { return Number(sessionStorage.getItem(CLAVE_VISTA)) || null; } catch (e) { return null; }
+  }
+  function recordarCaja(cajaId) {
+    cajaDeVista = Number(cajaId);
+    try { sessionStorage.setItem(CLAVE_VISTA, String(cajaDeVista)); } catch (e) { /* sin almacenamiento */ }
+  }
+
+  function elegirCajaDeVista(c, bocas) {
+    c.appendChild(h("div.pagina-cabecera", h("div",
+      h("h1.titulo-pagina", "Vender"),
+      h("p.subtitulo", "Elegí la caja que querés ver. Vas a ver lo mismo que quien cobra: productos, precios, stock, alquileres y medios de pago. Los cobros se registran en las PCs del camping."))));
+    if (!bocas.length) {
+      c.appendChild(h("div.hoja.hoja-cuerpo", P.mensaje(P.esAdmin()
+        ? "Todavía no hay cajas activas en el camping. Se crean en Gestión > Bocas y cajas."
+        : "No tenés bocas con cajas asignadas. Pedile al administrador que te asigne una.", "aviso")));
+      return;
+    }
+    c.appendChild(h("div.puestos", bocas.map(function (b) {
+      return h("div.hoja.puesto",
+        h("div.fila", { style: { marginTop: 0 } }, h("span.medallon", { style: { width: "42px", height: "42px" } }, P.icono(b.es_almacen ? "stock" : "tienda")), h("h3", b.boca)),
+        h("div.fila", b.cajas.map(function (caja) {
+          return h("div.puesto-caja",
+            P.btn(caja.caja, { tipo: "primario", icono: "caja", onclick: function () { recordarCaja(caja.caja_id); P.ruta.ir("/vender"); } }),
+            h("span.texto-3.chico", caja.ocupante
+              ? "Atiende " + caja.ocupante + (caja.ocupada_desde ? " · desde el " + P.f.fechaHora(caja.ocupada_desde) : "")
+              : "Sin turno abierto"));
+        })));
+    })));
+  }
+
+  function vistaDesdeMiAjb(c, query) {
+    if (!P.puedeGestionarCajas()) {
+      c.appendChild(P.vacio("info", "Esta pantalla se usa en las PCs del camping", "Desde el sistema general podés ver las ventas en Estadísticas o en Caja."));
+      return;
+    }
+    c.appendChild(P.cargando("Buscando las cajas del camping…"));
+    return P.get("/ventas/puestos").then(function (bocas) {
+      if (!c.isConnected) return;
+      bocas = (bocas || []).filter(function (b) { return b.cajas && b.cajas.length; });
+      var cajas = [];
+      bocas.forEach(function (b) {
+        b.cajas.forEach(function (caja) {
+          cajas.push({ vista: true, boca_id: b.boca_id, boca: b.boca, caja_id: caja.caja_id, caja: caja.caja, opciones: b.opciones,
+            imprimir_comanda: caja.imprimir_comanda, ocupante: caja.ocupante, ocupada_desde: caja.ocupada_desde });
+        });
+      });
+      var recordada = cajaRecordada();
+      var elegida = query.elegir ? null
+        : cajas.filter(function (p) { return Number(p.caja_id) === recordada; })[0] || (cajas.length === 1 ? cajas[0] : null);
+      P.vaciar(c);
+      if (!elegida) { elegirCajaDeVista(c, bocas); return; }
+      elegida.variasCajas = cajas.length > 1;
+      recordarCaja(elegida.caja_id);
+      pantallaVenta(c, elegida);
+    });
+  }
+
+  P.ruta.registrar(/^\/vender$/, function (c, _params, query) {
+    var puesto = P.puesto();
+    if (puesto && puesto.caja_id) return pantallaVenta(c, puesto);
+    if (P.modo === "remoto") return vistaDesdeMiAjb(c, query || {});
+    c.appendChild(P.vacio("caja", "Elegí una caja para vender", "Las ventas quedan registradas en la caja en la que estás trabajando.",
+      P.btn("Elegir caja", { tipo: "primario", onclick: function () { P.ruta.ir("/puesto"); } })));
+  }, { titulo: "Vender" });
 
   function ilustracionVacia() {
     var NS = "http://www.w3.org/2000/svg";

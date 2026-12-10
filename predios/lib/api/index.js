@@ -7,7 +7,7 @@ const U = require("../util");
 const listados = require("../listados");
 const N = require("../negocio");
 const { exigirCambio } = require("../claves-usuario");
-const { puedeGestionarCajas, esSupervisor, bocasDe } = require("./comun");
+const { puedeGestionarCajas, esSupervisor, bocasDe, exigirBoca } = require("./comun");
 
 const modulos = [
   require("./sesion"),
@@ -86,19 +86,48 @@ function exigirPermisoRuta(usuario, ruta) {
   if (ruta.roles && !ruta.roles.includes(usuario?.rol)) throw U.error("Tu cuenta no tiene permiso para esta acción", 403);
 }
 
+// Vista de venta desde el sistema general. Allá nadie trabaja en una caja, pero la pantalla
+// «Vender» muestra la de cualquier boca tal como la ve quien cobra. Las consultas que la arman
+// (productos que se venden, alquileres, saldos de huéspedes) necesitan saber de qué boca y de
+// qué caja se trata: se les presta un puesto de sólo lectura, sin turno. Vale únicamente para
+// las consultas marcadas con `vistaRemota` y nunca acompaña a una escritura: los cobros se
+// siguen registrando en las PCs del camping.
+const PARAMETRO_VISTA = "vista_caja";
+
+function pideVista(ruta, query) {
+  return !!ruta && ruta.m === "GET" && ruta.vistaRemota === true && !ruta.escritura
+    && !!query && query[PARAMETRO_VISTA] !== undefined;
+}
+
+async function prestarPuestoDeVista(ctx) {
+  const cajaId = U.id(ctx.query[PARAMETRO_VISTA], "La caja");
+  if (!puedeGestionarCajas(ctx)) throw U.error("Tu cuenta no puede ver las cajas a distancia", 403);
+  const caja = await ctx.db.get(
+    `SELECT c.id, c.boca_id FROM predio_caja c JOIN predio_boca b ON b.predio_id = c.predio_id AND b.id = c.boca_id
+     WHERE c.predio_id = ? AND c.id = ? AND c.activo = 1 AND b.activo = 1`, [ctx.pid, cajaId]);
+  if (!caja) throw U.error("Esa caja ya no está disponible. Elegí otra.", 409, { codigo: "CAJA_NO_DISPONIBLE" });
+  exigirBoca(ctx, caja.boca_id, "No tenés asignada la boca de esa caja");
+  const query = { ...ctx.query };
+  delete query[PARAMETRO_VISTA];
+  ctx.query = query;
+  ctx.sesion = { boca_id: Number(caja.boca_id), caja_id: Number(caja.id), turno_id: null, vista: true };
+}
+
 // Ejecuta una ruta con un contexto ya autenticado (o público si la ruta lo permite).
 async function ejecutar(ctx, metodo, ruta) {
   const encontrada = buscarRuta(metodo, ruta);
   if (!encontrada) throw U.error("No encontramos esa operación", 404);
   const r = encontrada.ruta;
   exigirCambio(ctx.usuario, metodo, ruta);
-  if (ctx.modo === "central" && r.soloLocal) throw U.error("Esta operación se hace desde el camping", 409);
+  ctx.query = ctx.query || {};
+  const vista = ctx.modo === "central" && pideVista(r, ctx.query);
+  if (ctx.modo === "central" && r.soloLocal && !vista) throw U.error("Esta operación se hace desde el camping", 409);
   if (!r.publica && !ctx.usuario) throw U.error("Iniciá sesión para continuar", 401, { codigo: "SIN_SESION" });
   exigirPermisoRuta(ctx.usuario, r);
+  if (vista) await prestarPuestoDeVista(ctx);
   ctx.params = encontrada.params;
-  ctx.query = ctx.query || {};
   ctx.body = ctx.body && typeof ctx.body === "object" ? ctx.body : {};
   return r.h(ctx);
 }
 
-module.exports = { RUTAS, buscarRuta, ejecutar, exigirPermisoSeguridad, exigirPermisoRuta };
+module.exports = { RUTAS, buscarRuta, ejecutar, exigirPermisoSeguridad, exigirPermisoRuta, pideVista };

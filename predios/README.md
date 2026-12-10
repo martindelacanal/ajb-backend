@@ -31,6 +31,15 @@ es `scripts/migrar-predios.js`; las sesiones de cuentas propias usan
 - **Cambios hechos a distancia** (Mi AJB → Predios → panel): las lecturas salen de la réplica; las
   escrituras se guardan como orden en `predio_comando`, la notebook las ejecuta con la misma lógica
   y devuelve el resultado (en segundos si está conectada; si no, quedan en cola).
+- **«Vender» a distancia es una vista**: en Mi AJB, Administración y Supervisión (sólo sus bocas)
+  abren «Vender», eligen una caja (`GET /ventas/puestos`) y ven lo mismo que quien cobra:
+  productos con el precio y el stock de esa boca, alquileres por día, medios de pago y saldos de
+  huéspedes; pueden armar una venta para ver el total. No se cobra: `POST /ventas` y el resto de
+  las operaciones de caja siguen siendo de las PCs del camping. Las consultas que arman la
+  pantalla dependen del puesto de quien cobra; a distancia reciben la caja elegida en
+  `?vista_caja=<id>` y la API les presta un puesto de sólo lectura, sin turno
+  (`prestarPuestoDeVista` en `lib/api/index.js`). El parámetro vale únicamente en las consultas
+  marcadas con `vistaRemota` y en el camping se ignora.
 - **Antes de instalar la notebook** el sistema general es el dueño (`predio.escritor = 'CENTRAL'`):
   lo que se cargue a distancia se escribe directo en la réplica. Al conectarse por primera vez, la
   notebook descarga todo y toma el control (`escritor = 'LOCAL'`).

@@ -71,7 +71,9 @@ async function ejecutarComoAdminGeneral(res, predio, usuario, { metodo, ruta, cu
   base.alAvisosStock = base.alAvisosPrecios;
   const encontrada = apiPredio.buscarRuta(metodo, ruta);
   if (!encontrada) throw U.error("No encontramos esa operación", 404);
-  if (encontrada.ruta.soloLocal) throw U.error("Esta operación se hace desde las PCs del camping", 409);
+  // Las consultas de la vista de venta («Vender» abierto desde acá) son la única excepción:
+  // muestran una caja sin trabajar en ella. Los cobros siguen siendo de las PCs del camping.
+  if (encontrada.ruta.soloLocal && !apiPredio.pideVista(encontrada.ruta, base.query)) throw U.error("Esta operación se hace desde las PCs del camping", 409);
   if (encontrada.ruta.escritura) {
     if (predio.escritor === "CENTRAL") {
       // Todavía no hay notebook instalada: el sistema general es el dueño de los datos.
@@ -226,7 +228,7 @@ async function ejecutarComoCuentaPredio(res, predio, cuenta, token, { metodo, ru
   const encontrada = apiPredio.buscarRuta(metodo, ruta);
   if (!encontrada) throw U.error("No encontramos esa operación", 404);
   apiPredio.exigirPermisoRuta({ rol: rolCuentaPredio(cuenta) }, encontrada.ruta);
-  if (encontrada.ruta.soloLocal) throw U.error("Esta operación se hace desde las PCs del camping", 409);
+  if (encontrada.ruta.soloLocal && !apiPredio.pideVista(encontrada.ruta, query)) throw U.error("Esta operación se hace desde las PCs del camping", 409);
   if (!encontrada.ruta.escritura) {
     const db = crearMysql(pool(), { predioId: predio.id });
     const base = await contextoCuentaPredio(db, predio, cuenta, ip);
