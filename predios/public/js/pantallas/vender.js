@@ -538,6 +538,11 @@
         buscarHuesped.limpiar();
         return;
       }
+      // A distancia nadie está cobrando: el saldo de un huésped lo ve quien ya gestiona reservas y estadías.
+      if (vista && !P.puedeGestionarReservas()) {
+        zonaAfiliado.appendChild(h("p.texto-3", "Quien cobra busca acá al huésped por DNI o legajo. Desde Mi AJB, el saldo de un huésped lo ve quien tiene el permiso de reservas y estadías."));
+        return;
+      }
       if (!estado.huesped) zonaAfiliado.appendChild(P.campo("DNI o legajo del huésped", buscarHuesped.el));
       else zonaAfiliado.appendChild(h("div.columna", h("strong", estado.huesped.nombre + " · T-" + estado.huesped.reserva_id),
         h("span", "Saldo: " + P.f.pesos(estado.huesped.saldo)), P.btn("Cambiar persona", { tipo: "texto", onclick: function () {

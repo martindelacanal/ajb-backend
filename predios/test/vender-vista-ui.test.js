@@ -21,7 +21,7 @@ const BOCAS = [
 ];
 const GASEOSA = { id: 11, nombre: "Gaseosa cola", codigo: "7790001000012", precio_venta: 1500, destino: "VENTA_DIRECTA", unidad: null, stock_boca: 6, exacto: true };
 
-function pantalla({ modo, rol = "ADMIN", puesto = null }) {
+function pantalla({ modo, rol = "ADMIN", puesto = null, gestionaReservas = false }) {
   const pedidos = [], escrituras = [], ventanas = [], avisos = [], navegaciones = [], rutas = [], teclado = [];
   let limpiezas = [], documento, contenedor = null;
   class Elemento {
@@ -95,6 +95,7 @@ function pantalla({ modo, rol = "ADMIN", puesto = null }) {
     estado: { sesion: { usuario: { id: 1, rol }, puesto } },
     puesto: () => P.estado.sesion.puesto,
     esAdmin: () => rol === "ADMIN", puedeGestionarCajas: () => ["ADMIN", "SUPERVISOR"].includes(rol),
+    puedeGestionarReservas: () => rol === "ADMIN" || gestionaReservas,
     ruta: { registrar: (patron, fn, opciones) => rutas.push({ patron, pantalla: fn, ...(opciones || {}) }),
       ir: (destino) => { navegaciones.push(destino); return /^\/vender/.test(destino) ? abrir(destino) : undefined; } },
     continuidad: { datosPantalla: () => null, registrarVentana() {}, guardarPantalla() {}, campoEditado() {} },
@@ -226,6 +227,31 @@ test("un producto que la boca no vende se explica con un aviso, sin el pedido a 
   assert.deepEqual(s.escrituras, []);
 });
 
+test("a distancia, «Saldo» busca huéspedes sólo para quien gestiona reservas y estadías", async () => {
+  const campoHuesped = (s) => s.contenedor().todos().find((n) => n.tag === "input" && /DNI o legajo/.test(n.placeholder || ""));
+  const supervision = (gestionaReservas) => {
+    const s = pantalla({ modo: "remoto", rol: "SUPERVISOR", gestionaReservas });
+    s.P.get = async (url) => { s.pedidos.push(url); return url === "/ventas/puestos" ? [BOCAS[0]] : []; };
+    return s;
+  };
+  const sin = supervision(false);
+  await sin.abrir();
+  sin.boton("Saldo").click();
+  await resolver();
+  assert.match(sin.textos(), /Desde Mi AJB, el saldo de un huésped lo ve quien tiene el permiso de reservas y estadías/);
+  assert.equal(campoHuesped(sin), undefined, "no ofrece el buscador de huéspedes");
+  await sin.tecla("F4");
+  assert.ok(!sin.pedidos.some((u) => u.startsWith("/saldos/")), sin.pedidos.join(" | "));
+  assert.equal(sin.boton("Cobrar").disabled, true);
+
+  const con = supervision(true);
+  await con.abrir();
+  con.boton("Saldo").click();
+  await resolver();
+  assert.ok(campoHuesped(con), "con el permiso, el buscador de siempre");
+  assert.doesNotMatch(con.textos(), /lo ve quien tiene el permiso/);
+});
+
 test("sin cajas para mirar, o sin permiso, la vista lo dice", async () => {
   const sinCajas = pantalla({ modo: "remoto" });
   sinCajas.P.get = async () => [];
@@ -269,6 +295,17 @@ test("en el camping la venta sigue igual: se trabaja en la caja y se cobra", asy
   assert.equal(s.contenedor().querySelector(".vender-items").querySelectorAll("tr").length, 0, "queda lista para la venta siguiente");
   assert.ok(s.almacen.has("predio.venta.3"));
   assert.ok(![...s.almacen.keys()].some((k) => k.startsWith("predio.vista-")));
+
+  // Cobrar con el saldo de la estadía: quien cobra busca al huésped como siempre, tenga o no
+  // el permiso de reservas.
+  s.boton("Saldo").click();
+  await resolver();
+  const huesped = s.contenedor().todos().find((n) => n.tag === "input" && /DNI o legajo/.test(n.placeholder || ""));
+  assert.ok(huesped, "el buscador de huéspedes");
+  huesped.value = "30111222"; huesped.disparar("keydown", { key: "Enter" });
+  await resolver();
+  assert.equal(s.pedidos.at(-1), "/saldos/presentes?q=30111222");
+  assert.match(s.textos(), /Ana Pérez · T-315/);
 });
 
 test("en el camping, sin caja elegida, «Vender» pide elegirla y no ofrece la vista", async () => {

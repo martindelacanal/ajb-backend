@@ -142,6 +142,13 @@ test("Supervisión mira sólo las cajas de sus bocas y Seguridad ninguna", async
   assert.deepEqual((await s.leer(supervisora, "/ventas/puestos")).map((b) => [b.boca, b.cajas.length]), [["Proveeduría", 2]]);
   const productos = await s.leer(supervisora, `/productos/buscar?venta=1&q=gaseosa&vista_caja=${s.cajaProveeduria.id}`);
   assert.deepEqual(productos.map((p) => p.id), [s.gaseosa.id]);
+  // El saldo de los huéspedes, a distancia, es de quien gestiona reservas y estadías.
+  const SIN_PERMISO = "Para ver el saldo de un huésped desde Mi AJB hace falta el permiso de reservas y estadías.";
+  for (const q of ["30111222", "3"]) {
+    assert.equal((await s.rechazo(supervisora, `/saldos/presentes?q=${q}&vista_caja=${s.cajaProveeduria.id}`, 403)).mensaje, SIN_PERMISO);
+  }
+  s.db.conexion.prepare("UPDATE predio_usuario SET gestionar_reservas = 1 WHERE usuario = 'supervisora'").run();
+  assert.deepEqual((await s.leer(supervisora, `/saldos/presentes?q=30111222&vista_caja=${s.cajaProveeduria.id}`)).map((h) => h.id), [s.huesped]);
   for (const ruta of ["/productos/buscar?venta=1", "/ventas/alquileres?x=1", "/saldos/presentes?q=30111222"]) {
     const r = await s.rechazo(supervisora, `${ruta}&vista_caja=${s.cajaRecepcion.id}`, 403);
     assert.equal(r.mensaje, "No tenés asignada la boca de esa caja", ruta);

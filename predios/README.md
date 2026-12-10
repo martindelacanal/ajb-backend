@@ -33,10 +33,11 @@ es `scripts/migrar-predios.js`; las sesiones de cuentas propias usan
   y devuelve el resultado (en segundos si está conectada; si no, quedan en cola).
 - **«Vender» a distancia es una vista**: en Mi AJB, Administración y Supervisión (sólo sus bocas)
   abren «Vender», eligen una caja (`GET /ventas/puestos`) y ven lo mismo que quien cobra:
-  productos con el precio y el stock de esa boca, alquileres por día, medios de pago y saldos de
-  huéspedes; pueden armar una venta para ver el total. No se cobra: `POST /ventas` y el resto de
-  las operaciones de caja siguen siendo de las PCs del camping. Las consultas que arman la
-  pantalla dependen del puesto de quien cobra; a distancia reciben la caja elegida en
+  productos con el precio y el stock de esa boca, alquileres por día y medios de pago; pueden
+  armar una venta para ver el total. Los saldos de huéspedes («Saldo») los ve sólo quien ya
+  gestiona reservas y estadías: a distancia nadie está cobrando. No se cobra: `POST /ventas` y el
+  resto de las operaciones de caja siguen siendo de las PCs del camping. Las consultas que arman
+  la pantalla dependen del puesto de quien cobra; a distancia reciben la caja elegida en
   `?vista_caja=<id>` y la API les presta un puesto de sólo lectura, sin turno
   (`prestarPuestoDeVista` en `lib/api/index.js`). El parámetro vale únicamente en las consultas
   marcadas con `vistaRemota` y en el camping se ignora.
