@@ -570,6 +570,11 @@ async function administrar(ctx) {
 async function buscarSaldo(ctx) {
   const puesto = exigirPuesto(ctx);
   exigirBoca(ctx, puesto.boca_id);
+  // En la vista desde el sistema general nadie está cobrando: los huéspedes y sus saldos se
+  // muestran sólo a quien ya los ve en «Reservas y estadías».
+  if (puesto.vista && !puedeGestionarReservas(ctx.usuario)) {
+    throw U.error("Para ver el saldo de un huésped desde Mi AJB hace falta el permiso de reservas y estadías.", 403);
+  }
   const q = U.texto(ctx.query.q, {
     max: 30,
     requerido: true

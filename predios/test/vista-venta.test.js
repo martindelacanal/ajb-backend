@@ -156,6 +156,30 @@ test("la vista respeta las bocas de Supervisión y sólo acepta cajas vigentes",
   }
 });
 
+test("a distancia, el saldo de los huéspedes lo ve sólo quien gestiona reservas y estadías", async (t) => {
+  const e = await escenario(t);
+  const huesped = await N.insertar(e.db, e.admin, "predio_huesped", { reserva_id: 315, dni: "30111222", legajo: "L-77", nombre: "Ana Pérez", entrada: U.hoy(), saldo: 5000, afiliado: 1, titular: 1 });
+  const caja = { vista_caja: String(e.cajaProveeduria.id) };
+  const saldos = (actor, q = "30111222") => e.pedir(actor, "GET", "/saldos/presentes", { q, ...caja });
+  const SIN_PERMISO = { status: 403, message: "Para ver el saldo de un huésped desde Mi AJB hace falta el permiso de reservas y estadías." };
+
+  // Supervisión de la boca, sin ese permiso: ni con el DNI completo ni tanteando por el comienzo.
+  for (const q of ["30111222", "3", "L"]) await assert.rejects(saldos(e.supervisor, q), SIN_PERMISO, q);
+  // Con el permiso ya ve a los huéspedes en «Reservas y estadías»: acá también. Y Administración.
+  for (const permiso of [true, 1]) {
+    const conReservas = e.central({ ...e.supervisor.usuario, gestionar_reservas: permiso });
+    assert.deepEqual((await saldos(conReservas)).map((h) => [h.id, h.saldo]), [[huesped, 5000]]);
+  }
+  assert.deepEqual((await saldos(e.adminGeneral)).map((h) => h.id), [huesped]);
+  // El resto de la vista no depende de ese permiso.
+  assert.deepEqual(await e.pedir(e.supervisor, "GET", "/ventas/alquileres", caja), { habilitado: false, fecha: U.hoy(), productos: [] });
+  assert.deepEqual(await e.pedir(e.supervisor, "GET", "/productos/buscar", { venta: "1", ...caja }), []);
+  // En el camping, quien cobra sigue buscando al huésped para cobrarle con su saldo.
+  const nacho = await e.cajero(e.cajaProveeduria, "Nacho", 22);
+  assert.deepEqual((await e.pedir(nacho, "GET", "/saldos/presentes", { q: "30111222" })).map((h) => h.id), [huesped]);
+  assert.deepEqual((await e.pedir(nacho, "GET", "/saldos/presentes", { q: "30111222", ...caja })).map((h) => h.id), [huesped]);
+});
+
 test("mirar una caja nunca habilita cobrar ni escribir a distancia", async (t) => {
   const e = await escenario(t);
   const gaseosa = await e.producto({ nombre: "Gaseosa cola", codigo: "7790001000012", destino: "VENTA_DIRECTA", precio_venta_manual: 1500, cantidad_almacen: 6, boca_stock_id: e.proveeduria.id });
