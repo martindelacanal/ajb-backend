@@ -318,6 +318,28 @@
       var v = d.venta;
       var pedido = v.solicitud_anulacion;
       var accion = puedeAnular() ? (pedido ? "Confirmar anulación" : "Anular ticket") : "Solicitar anulación";
+      // Nota de la venta: para completar después lo que se cobró rápido (cabaña, parcela, quién retira).
+      var puestoActual = P.puesto() || {};
+      var conNota = !!v.observaciones || d.items.some(function (i) { return i.unidad === "DIA"; }) || !!(puestoActual.opciones && puestoActual.opciones.alquileres);
+      var zonaNota = h("div.venta-nota");
+      function pintarNota() {
+        P.reemplazar(zonaNota,
+          h("div", h("span.campo-etiqueta", "Nota de la venta"), h("div", v.observaciones || h("span.texto-3", "Sin nota"))),
+          v.estado !== "ANULADA" ? P.btn(v.observaciones ? "Editar nota" : "Agregar nota", { tipo: "texto", chico: true, icono: "editar", onclick: editarNota }) : null);
+      }
+      function editarNota() {
+        P.pedirTexto("Nota de la venta N° " + v.id, { etiqueta: "Nota", valor: v.observaciones || "", max: 255, aceptar: "Guardar nota",
+          placeholder: "Cabaña, parcela, quién retira…", subtitulo: "Sale en el ticket cuando se vuelve a imprimir. No cambia los importes." }).then(function (texto) {
+          if (texto === null) return;
+          P.post("/ventas/" + v.id + "/nota", { nota: texto }).then(function (r) {
+            if (r.encolado) return;
+            v.observaciones = r.observaciones || null;
+            P.aviso(r.mensaje, "ok");
+            pintarNota();
+          }).catch(P.error);
+        });
+      }
+      if (conNota) pintarNota();
       var m = P.modal({
         titulo: "Venta N° " + v.id, subtitulo: P.f.fechaHora(v.fecha) + " · " + v.boca + " · " + v.caja + " · " + v.usuario_nombre,
         ancho: "ancha",
@@ -325,8 +347,15 @@
           v.estado === "ANULADA" ? P.mensaje("Anulada por " + v.anulada_por + " el " + P.f.fechaHora(v.anulada_fecha) + ": " + (v.anulacion_motivo || ""), "error") : null,
           pedido ? P.mensaje("Pendiente de anulación. " + pedido.usuario_nombre + " la solicitó el " + P.f.fechaHora(pedido.fecha_solicitud) + ". Motivo: " + (pedido.detalle || "Sin detalle"), "aviso") : null,
           h("div.tabla-desplazable", h("table.tabla", h("thead", h("tr", h("th", "Producto"), h("th.der", "Cantidad"), h("th.der", "Unitario"), h("th.der", "Subtotal"))),
-            h("tbody", d.items.map(function (i) { return h("tr", h("td", i.descripcion), h("td.der", P.f.numero(i.cantidad)), h("td.der", P.f.pesos(i.precio_unitario)), h("td.der", P.f.pesos(i.subtotal))); })),
+            h("tbody", d.items.map(function (i) {
+              // Alquiler por día: cantidad × días, con el precio por día.
+              var porDia = i.unidad === "DIA" && i.dias;
+              return h("tr", h("td", i.descripcion),
+                h("td.der", porDia ? P.f.numero(i.unidades) + " × " + P.f.numero(i.dias) + (Number(i.dias) === 1 ? " día" : " días") : P.f.numero(i.cantidad)),
+                h("td.der", P.f.pesos(i.precio_unitario) + (porDia ? "/día" : "")), h("td.der", P.f.pesos(i.subtotal)));
+            })),
             h("tfoot", h("tr", h("td", { colspan: "3" }, "Total"), h("td.der", P.f.pesos(v.total)))))),
+          conNota ? zonaNota : null,
           h("div.datos",
             P.dato("Forma de pago", P.FORMAS[v.forma_pago] || v.forma_pago), v.codigo_pago ? P.dato("Código de pago", v.codigo_pago) : null,
             v.forma_pago === "EFECTIVO" ? P.dato("Recibido / vuelto", P.f.pesos(v.recibido) + " / " + P.f.pesos(v.vuelto)) : null,

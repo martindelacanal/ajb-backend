@@ -1,0 +1,69 @@
+"use strict";
+
+// Opciones de cobro de cada boca de expendio:
+//  - transferencia: sus cajas aceptan «Transferencia» como medio de pago;
+//  - dividir: sus cajas pueden dividir un cobro entre dos medios de pago;
+//  - alquileres: vende los productos de destino «Alquiler» por día y sin exigir stock
+//    (cabañas, dormis, acampes, sillas…). El stock que se les cargue en la boca es sólo
+//    la cantidad de unidades que existen, para informar cuántas quedan libres.
+// Se guardan en predio_config, una clave por boca: así viajan en las réplicas y en los
+// respaldos sin cambiar el modelo de datos. Mientras Administración no las guarde, rige
+// el valor por defecto: habilitadas sólo en la boca «Recepción».
+
+const U = require("./util");
+const N = require("./negocio");
+
+const PREFIJO = "boca.opciones.";
+const CAMPOS = ["transferencia", "dividir", "alquileres"];
+
+function clave(bocaId) {
+  return PREFIJO + Number(bocaId);
+}
+
+function porDefecto(nombre) {
+  const recepcion = /recepcion/.test(U.normalizarBusqueda(nombre));
+  return { transferencia: recepcion, dividir: recepcion, alquileres: recepcion };
+}
+
+function activo(valor) {
+  return valor === true || valor === 1 || valor === "1";
+}
+
+// Opciones vigentes de una boca. `nombre` evita releer la boca cuando ya se conoce.
+async function leer(db, ctx, bocaId, nombre) {
+  const fila = await db.get("SELECT valor FROM predio_config WHERE predio_id = ? AND clave = ?", [ctx.pid, clave(bocaId)]);
+  let guardadas = null;
+  if (fila) {
+    try { guardadas = JSON.parse(fila.valor); } catch (_e) { guardadas = null; }
+  }
+  if (guardadas && typeof guardadas === "object" && !Array.isArray(guardadas)) {
+    const opciones = { personalizadas: true };
+    for (const campo of CAMPOS) opciones[campo] = activo(guardadas[campo]);
+    return opciones;
+  }
+  if (nombre === undefined) {
+    const boca = await db.get("SELECT nombre FROM predio_boca WHERE predio_id = ? AND id = ?", [ctx.pid, bocaId]);
+    nombre = boca?.nombre;
+  }
+  return { ...porDefecto(nombre), personalizadas: false };
+}
+
+// Lee las opciones que llegan en un pedido. Devuelve undefined si no vinieron. Trae sólo
+// las que se indicaron: las demás conservan el valor que ya tenía la boca.
+function validar(valor) {
+  if (valor === undefined || valor === null) return undefined;
+  if (typeof valor !== "object" || Array.isArray(valor)) throw U.error("Revisá las opciones de cobro de la boca");
+  const opciones = {};
+  for (const campo of CAMPOS) {
+    if (valor[campo] !== undefined && valor[campo] !== null) opciones[campo] = U.bool(valor[campo]) === 1;
+  }
+  return opciones;
+}
+
+async function guardar(t, ctx, bocaId, opciones) {
+  const valor = {};
+  for (const campo of CAMPOS) valor[campo] = opciones[campo] ? 1 : 0;
+  await N.guardarConfig(t, ctx, clave(bocaId), JSON.stringify(valor));
+}
+
+module.exports = { PREFIJO, CAMPOS, porDefecto, leer, validar, guardar };

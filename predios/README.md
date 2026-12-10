@@ -168,7 +168,8 @@ solicitudes, bajas o movimientos se da de baja para no romper el historial (`lib
   El aviso de falta de precio aparece al escanear ese producto.
   «¿No aparece el producto?» permite buscar en todo el catálogo, incluidos los agotados,
   elegir un producto y enviar el aviso en un solo diálogo. La búsqueda habitual de
-  ventas exige stock positivo también para productos compuestos y alquileres.
+  ventas exige stock positivo también para productos compuestos y alquileres (salvo los
+  alquileres por día de las bocas que alquilan: ver «Recepción como boca de venta»).
   Si el stock disponible resulta insuficiente, la caja mantiene el carrito pendiente y
   permite avisar al administrador. El cobro se habilita al corregir cantidades o reponer stock.
   Para vender porciones, en la ficha de la venta compuesta se puede elegir un insumo
@@ -178,8 +179,8 @@ solicitudes, bajas o movimientos se da de baja para no romper el historial (`lib
 - Cada caja conserva su opción «Imprimir comanda». El ticket del cliente y la copia
   completa marcada COMANDA se imprimen en un único trabajo. La opción se sincroniza
   y no afecta a las demás cajas.
-- Cada caja tiene un responsable hasta el cierre. Si se interrumpe la conexión,
-  al volver a ingresar recupera su turno. El panel de cajas muestra quién atiende.
+- Cada caja tiene un responsable hasta el cierre. Si se interrumpe la conexión o cierra
+  sesión, al volver a ingresar recupera su turno. El panel de cajas muestra quién atiende.
   Un turno que cruza la medianoche conserva su apertura y se cierra a la hora real.
 - El **cierre definitivo** lo hace siempre un administrador desde su propia cuenta.
   Si atiende una caja, puede cerrarla directamente desde su turno.
@@ -209,6 +210,59 @@ solicitudes, bajas o movimientos se da de baja para no romper el historial (`lib
 - En los perecederos con stock y fecha de caducidad, el personal recibe el aviso
   con la anticipación configurada en el producto (7 días por defecto). A los
   administradores de Mi AJB se les avisa con un mes calendario de anticipación.
+
+## Recepción como boca de venta, relevo sin cierre y sesiones simultáneas
+
+Para cobrar en la Recepción sin pasar por reservas, ingresos ni salidas.
+
+- **Opciones de cobro por boca** (Gestión → Bocas y cajas → la boca): «Cobrar por
+  transferencia», «Dividir el cobro en dos medios de pago» y «Alquileres por día». Vienen
+  activadas sólo en la boca llamada «Recepción»; en las demás la caja no ofrece
+  transferencia ni pago dividido y el servidor los rechaza (`FORMA_NO_HABILITADA`). Se
+  guardan en `predio_config` con la clave `boca.opciones.<id>` (JSON con 1/0): viajan en
+  la réplica y en los respaldos sin cambiar el modelo de datos, y `leerConfig` no las
+  mezcla con la configuración general.
+- **Alquileres por día**: en una boca con esa opción, los productos de destino «Alquiler»
+  (cabaña, dormi, acampe, silla…) se cobran por *cantidad × días* al precio por día, sin
+  exigir ni mover stock. El renglón guarda `cantidad = unidades × días`, `unidad = "DIA"`
+  y `etiquetas = {"dias","unidades"}`; el ticket imprime «2 X 3 DIAS». La caja muestra el
+  panel «Alquileres por día» (`GET /ventas/alquileres`): el stock cargado en esa boca
+  indica cuántas unidades existen y el panel resta las cobradas que siguen vigentes (una
+  venta del día D por N días ocupa hasta D+N). Avisa cuando quedan menos libres, pero no
+  bloquea; sin unidades cargadas no hay tope. En las bocas sin la opción el alquiler se
+  comporta como antes: exige stock y no lo descuenta.
+- **Nota de la venta**: en esas bocas el cobro admite una nota (cabaña, parcela, quién
+  retira) que sale en el ticket y se puede completar o corregir después desde el detalle
+  de la venta (`POST /ventas/:id/nota`, auditado; no cambia importes).
+- **Stock inicial en otra boca**: al crear un producto, «Boca donde queda la cantidad
+  inicial» (`boca_stock_id`) lo carga directo en Recepción u otra boca que guarde stock,
+  sin traspaso. Para un producto que ya existe se usa «Sumar stock».
+- **Varias sesiones**: un usuario puede tener el sistema abierto en varias PCs o pestañas
+  a la vez; todas comparten su turno. Lo único exclusivo es el turno abierto de cada caja.
+- **Salir sin cerrar la caja**: «Cerrar sesión» no exige el cierre. El turno con ventas o
+  movimientos queda abierto a nombre del usuario y lo recupera al volver a ingresar. Dejar
+  el puesto o pasar a otra caja sigue exigiendo el cierre.
+- **Relevo sin cierre**: si alguien dejó una caja abierta, quien llega puede tomarla
+  (`POST /sesion/puesto` con `relevo: true`, previa confirmación en pantalla). Un turno
+  vacío sólo se libera. Si tuvo ventas o movimientos se asienta un cierre temporal «por
+  relevo» (`predio_cierre.autorizacion = "RELEVO"`) sin contar: todo el efectivo esperado
+  pasa a una única bolsa que guarda quien llega, con su ticket; la caja queda en $ 0 y
+  Administración o Supervisión la recibe y hace el cierre definitivo como con cualquier
+  temporal (aviso en la campana). Las anulaciones pendientes frenan el relevo.
+- **Cambio inicial**: al empezar, quien atiende declara con cuánto cambio arranca
+  (`POST /caja/apertura/declarar`); si lo deja para después, se le vuelve a preguntar la
+  próxima vez que entra. Sólo suma: si declara menos de lo que el sistema
+  tiene asentado, la caja no se toca y la apertura queda «No coincide» para
+  Administración. «Cargar dinero recibido» (`POST /caja/ingreso`) registra más cambio
+  durante el turno, con el detalle obligatorio. Retirar dinero sigue siendo de
+  Administración o Supervisión.
+- **Cajas deshabilitadas**: en Gestión → Bocas y cajas, «Deshabilitar» saca una caja de la
+  pantalla de ingreso sin borrar su historia. No se puede con un turno abierto.
+- **Materiales de uso interno**: al despachar una solicitud de un producto de destino
+  «Uso interno», queda recibida en el mismo paso, sin esperar la confirmación del destino.
+- Las órdenes remotas que usan estas funciones (`boca_stock_id`, `opciones` de una boca,
+  nota de la venta) llevan la capacidad `recepcion-boca-v1`: esperan a que la notebook
+  tenga esta versión. Nada de esto cambia el esquema ni el modelo del respaldo LAN.
 
 ## Balanza, venta por peso y conteo de stock al cerrar
 
@@ -400,7 +454,8 @@ disponible. Recuperar el archivo no instala servicios ni habilita otro escritor.
   usado por una porción puede dejar stock negativo en el origen con confirmación explícita.
 - La caja comprueba todas las cantidades en la boca del puesto. La venta directa descuenta
   unidades y la compuesta descuenta porciones o su insumo. El alquiler comprueba disponibilidad
-  y conserva las unidades para el siguiente alquiler.
+  y conserva las unidades para el siguiente alquiler; en las bocas con «Alquileres por día»
+  se cobra por cantidad y días sin comprobar stock.
 - Disponible de un afiliado = límite − consumos con descuento todavía sin liquidar.
 - Ya no hay clave del día: las autorizaciones en la PC de caja (pedir productos, ver todas
   las ventas de la caja) las aprueba el administrador con su usuario y su contraseña, o a

@@ -13,8 +13,14 @@
     VENTA_DIRECTA: "Se vende tal cual y descuenta stock de la boca.",
     VENTA_COMPUESTA: "Descuenta las porciones de esta boca o, si elegís un insumo base, la fracción estimada que usa cada porción.",
     USO_INTERNO: "Insumos del predio (limpieza, oficina): no se venden.",
-    ALQUILER: "Se alquila y vuelve (sombrillas, reposeras): se cobra sin descontar stock.",
+    ALQUILER: "Se alquila y vuelve (cabañas, dormis, acampes, sillas). En las bocas con «Alquileres por día», como Recepción, se cobra por cantidad y días sin exigir stock: el que le cargues ahí sólo indica cuántas unidades hay. En las demás se cobra por unidad, sin descontar stock.",
   };
+  var OPCIONES_BOCA = ["transferencia", "dividir", "alquileres"];
+  // Igual que en el servidor: una boca llamada «Recepción» arranca con las tres opciones.
+  function opcionesPorNombre(texto) {
+    var recepcion = /recepcion/.test(String(texto || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase());
+    return { transferencia: recepcion, dividir: recepcion, alquileres: recepcion };
+  }
 
   P.solapasGestion = function (c, actual) {
     var solapas = [
@@ -236,6 +242,12 @@
       configurarPorcion();
       var cantidad = P.input({ inputmode: "decimal", valor: editar ? valorEditable(stockAlmacenDe(detalle)) : "0" });
       cantidad.style.textAlign = "right";
+      // Al crear, la cantidad inicial puede quedar en cualquier boca (por ejemplo, Recepción).
+      var almacenInicial = editar ? null : datos.filter(function (b) { return b.es_almacen; })[0];
+      // Sólo las bocas que guardan stock (las de destino no venden ni entregan).
+      var bocasConStock = editar ? [] : datos.filter(function (b) { return b.es_origen || b.es_almacen; });
+      var bocaStock = editar ? null : P.select(bocasConStock.map(function (b) { return { valor: b.valor, texto: b.texto + (b.es_almacen ? " (proveeduría)" : "") }; }),
+        almacenInicial ? almacenInicial.valor : (bocasConStock[0] ? bocasConStock[0].valor : ""));
       var perecedero = P.check("Es perecedero", Number(p.perecedero) === 1, null, function (v) {
         zonaVence.hidden = !v;
         zonaAviso.hidden = !v;
@@ -301,7 +313,8 @@
         h("div.grilla.grilla-2", P.campo("Nombre", nombre, { requerido: true }), P.campo("Código de barras o interno (opcional)", codigo)),
         h("div.grilla.grilla-2", P.campo("Se vende", unidad, { ayuda: "Por peso: stock, compras y traspasos en kilos; en la caja se escanea la etiqueta de la balanza o se escribe el peso." }), zonaPlu),
         h("div.grilla.grilla-2", P.campo("Destino del producto", h("div", destino, ayudaDestino)),
-          P.campo(editar ? "Cantidad en proveeduría (ajuste)" : "Cantidad en proveeduría", cantidad, { ayuda: editar ? "Si la cambiás, queda registrado como ajuste manual." : "Stock inicial en la boca que recibe las compras." })),
+          P.campo(editar ? "Cantidad en proveeduría (ajuste)" : "Cantidad inicial", cantidad, { ayuda: editar ? "Si la cambiás, queda registrado como ajuste manual." : "Stock con el que arranca. Un alquiler por día puede quedar en 0." })),
+        editar ? null : P.campo("Boca donde queda la cantidad inicial", bocaStock, { ayuda: "Normalmente la proveeduría, que recibe las compras. Elegí otra (por ejemplo, Recepción) para cargarle el stock directo, sin traspaso." }),
         zonaReceta,
         h("div.grilla.grilla-2",
           P.campo("Precio de compra", h("div.campo-con-prefijo", h("span", "$"), sufijosPorKilo[0], compra)),
@@ -396,6 +409,10 @@
             if (P.numeroDe(cantidad.value) === stockAlmacenDe(detalle)) delete cuerpo.cantidad_almacen;
             // Guardar nombre, stock u otros datos no debe cambiar un precio ya fijado.
             if (!precioIntervenido) { delete cuerpo.precio_compra; delete cuerpo.margen; delete cuerpo.precio_venta_manual; }
+          }
+          // La boca viaja sólo si no es la proveeduría: así un alta común no espera a una notebook sin actualizar.
+          if (!editar && cuerpo.cantidad_almacen > 0 && bocaStock.value && !(almacenInicial && Number(bocaStock.value) === Number(almacenInicial.valor))) {
+            cuerpo.boca_stock_id = Number(bocaStock.value);
           }
           if (!cuerpo.nombre.trim()) { mostrarPanel("datos"); nombre.classList.add("invalido"); nombre.focus(); return; }
           P.ejecutar(ev.currentTarget, function () {
@@ -574,18 +591,39 @@
     var margen = P.input({ inputmode: "decimal", valor: valorEditable(base.margen_venta), placeholder: "Usar precio general" });
     var desc = P.input({ valor: base.descripcion, max: 255, placeholder: "Opcional" });
     var activo = P.check("Boca activa", editar ? Number(base.activo) === 1 : true);
+    // Qué cobran las cajas de la boca. Recepción las trae activadas.
+    var opcionesIniciales = editar ? (base.opciones || {}) : opcionesPorNombre("");
+    var opcionesTocadas = false;
+    function tocarOpciones() { opcionesTocadas = true; }
+    var checksOpciones = {
+      transferencia: P.check("Cobrar por transferencia", !!opcionesIniciales.transferencia, "Sus cajas ofrecen «Transferencia» como medio de pago.", tocarOpciones),
+      dividir: P.check("Dividir el cobro en dos medios de pago", !!opcionesIniciales.dividir, "Por ejemplo, una parte en efectivo y el resto con tarjeta.", tocarOpciones),
+      alquileres: P.check("Alquileres por día", !!opcionesIniciales.alquileres, "Los productos de destino «Alquiler» (cabañas, dormis, acampes, sillas) se cobran por cantidad y días, sin exigir stock.", tocarOpciones),
+    };
+    if (!editar) nombre.addEventListener("input", function () {
+      if (opcionesTocadas) return;
+      var sugeridas = opcionesPorNombre(nombre.value);
+      OPCIONES_BOCA.forEach(function (k) { checksOpciones[k].input.checked = sugeridas[k]; });
+    });
     var m = P.modal({
       titulo: editar ? base.nombre : "Nueva boca de expendio",
       reanudar: { id: "gestion-boca", datos: { id: base.id } },
       contenido: h("div.columna", P.campo("Nombre", nombre, { requerido: true }),
         P.campo("Sentido", sentido, { ayuda: "Origen: entrega productos (tiene stock). Destino: recibe o consume productos." }),
         almacen, P.campo("Margen de venta de la boca (%)", margen, { ayuda: "Se aplica al costo de referencia de cada producto. Podés definir un margen especial en su ficha." }),
+        P.campo("Qué cobran las cajas de esta boca", h("div.columna", OPCIONES_BOCA.map(function (k) { return checksOpciones[k]; })),
+          { ayuda: "Lo que no esté marcado no aparece al cobrar en sus cajas." }),
         P.campo("Descripción", desc), editar ? activo : null),
       acciones: [P.btn("Cancelar", { onclick: function () { m.cerrar(); } }), P.btn("Guardar", { tipo: "primario", onclick: function (ev) {
         var valorMargen = porcentajeOpcional(margen);
         if (!porcentajeValido(valorMargen)) { marcarMargenInvalido(margen); return; }
         var cuerpo = { nombre: nombre.value, sentido: sentido.valor(), es_almacen: almacen.input.checked, descripcion: desc.value, margen_venta: valorMargen };
         if (editar) cuerpo.activo = activo.input.checked;
+        // Las opciones viajan sólo si cambian lo que ya rige: una edición común no espera a una notebook sin actualizar.
+        var vigentes = editar ? opcionesIniciales : opcionesPorNombre(nombre.value);
+        var elegidas = {};
+        OPCIONES_BOCA.forEach(function (k) { elegidas[k] = checksOpciones[k].input.checked; });
+        if (OPCIONES_BOCA.some(function (k) { return !!vigentes[k] !== elegidas[k]; })) cuerpo.opciones = elegidas;
         P.ejecutar(ev.currentTarget, function () {
           return (editar ? P.put("/bocas/" + base.id, cuerpo) : P.post("/bocas", cuerpo)).then(function (r) { if (!r.encolado) P.aviso(r.mensaje, "ok"); P.olvidarOpciones(); m.cerrar(); if (alGuardar) alGuardar(); });
         }).catch(function () {});
@@ -601,7 +639,7 @@
       var nombre = P.input({ valor: base.nombre || "Caja 1", max: 80 });
       var ancho = P.segmentado([{ valor: 80, texto: "80 mm" }, { valor: 58, texto: "58 mm" }], base.ancho_ticket || 80);
       var auto = P.check("Imprimir el ticket automáticamente al cobrar", editar ? Number(base.impresion_automatica) === 1 : true);
-      var activo = P.check("Caja activa", editar ? Number(base.activo) === 1 : true);
+      var activo = P.check("Caja habilitada", editar ? Number(base.activo) === 1 : true, "Si la deshabilitás, deja de aparecer al ingresar. Se puede volver a habilitar.");
       var m = P.modal({
         titulo: editar ? "Editar caja" : "Nueva caja",
         reanudar: { id: "gestion-caja", datos: { id: base.id } },
@@ -622,8 +660,27 @@
   P.ruta.registrar(/^\/gestion\/bocas$/, function (c) {
     P.solapasGestion(c, "/gestion/bocas");
     function abrirBoca(datos) {
-      var cargar = datos.id ? P.get("/bocas/" + datos.id).then(function (r) { return r.boca; }) : Promise.resolve({});
+      var cargar = datos.id ? P.get("/bocas/" + datos.id).then(function (r) { return Object.assign({}, r.boca, { opciones: r.opciones || {} }); }) : Promise.resolve({});
       return cargar.then(function (boca) { return formBoca(boca, function () { tBocas.recargar(); }); }).catch(P.error);
+    }
+    // Una caja deshabilitada no aparece al ingresar: evita que alguien abra la que no se usa.
+    function alternarCaja(f, recargar) {
+      var habilitar = Number(f.activo) !== 1;
+      var nombreCaja = f.boca + " · " + f.nombre;
+      P.confirmar(habilitar ? "Vuelve a aparecer para elegirla al ingresar."
+        : "Deja de aparecer al ingresar, así nadie la abre por error. Sus ventas y cierres anteriores se conservan y se puede volver a habilitar cuando haga falta.",
+      { titulo: (habilitar ? "¿Habilitar " : "¿Deshabilitar ") + nombreCaja + "?", aceptar: habilitar ? "Habilitar" : "Deshabilitar" }).then(function (si) {
+        if (!si) return null;
+        return P.get("/cajas/" + f.id).then(function (r) {
+          var caja = r.caja;
+          return P.put("/cajas/" + f.id, { boca_id: caja.boca_id, nombre: caja.nombre, ancho_ticket: caja.ancho_ticket,
+            impresion_automatica: Number(caja.impresion_automatica) === 1, activo: habilitar });
+        }).then(function (r) {
+          if (!r.encolado) P.aviso(habilitar ? nombreCaja + " quedó habilitada." : nombreCaja + " quedó deshabilitada: ya no aparece al ingresar.", "ok");
+          P.olvidarOpciones();
+          recargar();
+        });
+      }).catch(P.error);
     }
     function abrirCaja(datos) {
       var cargar = datos.id ? P.get("/cajas/" + datos.id).then(function (r) { return r.caja; }) : Promise.resolve({});
@@ -636,14 +693,19 @@
     });
     var tCajas = P.tabla({
       listado: "cajas",
+      celdas: { activo: function (valor) { return Number(valor) === 1 ? P.chip("Habilitada", true) : P.chip("Deshabilitada", false); } },
       alClickFila: function (f) { if (P.esAdmin()) abrirCaja({ id: f.id }); else P.ruta.ir("/caja/" + f.id); },
+      acciones: P.esAdmin() ? function (f, recargar) {
+        var activa = Number(f.activo) === 1;
+        return P.btn(activa ? "Deshabilitar" : "Habilitar", { tipo: activa ? "texto" : "suave", chico: true, onclick: function () { alternarCaja(f, recargar); } });
+      } : null,
     });
     c.appendChild(h("div.fila-separada", { style: { marginBottom: "12px" } }, h("h2.seccion-titulo", "Bocas de expendio"),
       P.esAdmin() ? P.btn("Nueva boca", { tipo: "primario", icono: "mas", onclick: function () { abrirBoca({}); } }) : null));
     c.appendChild(tBocas.el);
     c.appendChild(h("div.fila-separada", { style: { margin: "26px 0 12px" } }, h("h2.seccion-titulo", "Cajas"),
       P.esAdmin() ? P.btn("Nueva caja", { tipo: "primario", icono: "mas", onclick: function () { abrirCaja({}); } }) : null));
-    c.appendChild(h("p.texto-3", { style: { marginTop: "-6px" } }, "Cada boca puede tener varias cajas. Al ingresar, el usuario elige en qué caja trabaja."));
+    c.appendChild(h("p.texto-3", { style: { marginTop: "-6px" } }, "Cada boca puede tener varias cajas. Al ingresar, el usuario elige en qué caja trabaja. Las deshabilitadas no aparecen para elegir: deshabilitá las que no se usan."));
     c.appendChild(tCajas.el);
     if (P.esAdmin()) {
       P.continuidad.registrarVentana("gestion-boca", abrirBoca);

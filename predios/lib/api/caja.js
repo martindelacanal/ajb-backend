@@ -18,7 +18,7 @@ const N = require("../negocio");
 const { esAdmin, esSupervisor, puedeGestionarCajas, exigirBoca, bocasDe, turnoDeCaja, ROLES_GESTION_CAJA } = require("./comun");
 const { emitirAviso } = require("../avisos");
 
-const { turnoAbierto, verificarOperador } = require("../turnos-caja");
+const { turnoAbierto, verificarOperador, liberarTurnoVacio } = require("../turnos-caja");
 
 const CONCEPTOS_AJUSTE = ["CIERRE_CAJA", "INGRESO_DINERO", "RETIRO_DINERO", "OTROS"];
 const ACCIONES_CIERRE = ["Cierre de caja", "Cierre temporal de caja"];
@@ -165,7 +165,12 @@ async function estado(ctx) {
        WHERE predio_id = ? AND turno_id = ? AND estado = 'CONFIRMADA'`, [ctx.pid, turnoId]);
     turno = { cantidad: Number(turno.cantidad), total: U.redondear(Number(turno.total), 2) };
   }
-  return { caja, jornada, responsable, boca: boca ? { id: boca.id, nombre: boca.nombre } : null, apertura: apertura || null, resumen, turno };
+  // Quien atiende la caja puede declarar su cambio inicial mientras nadie lo haya cargado.
+  const operador = esOperador(ctx, cajaId, responsable);
+  return {
+    caja, jornada, responsable, boca: boca ? { id: boca.id, nombre: boca.nombre } : null, apertura: apertura || null, resumen, turno,
+    operador, puede_declarar_apertura: operador && !apertura,
+  };
 }
 
 async function cargarApertura(ctx) {
@@ -214,6 +219,89 @@ async function cargarApertura(ctx) {
     });
     const quien = turno ? `${turno.usuario_nombre} lo confirma al contar la caja` : "Quien abra la caja lo confirma al empezar";
     return { id, mensaje: `Saldo de apertura de ${caja.nombre}: ${U.pesos(importe)}. ${quien}.` };
+  });
+}
+
+// Quien abre la caja declara el cambio con el que arranca («la planta»). Sólo suma: si
+// declara menos de lo que el sistema tiene asentado, la caja no se toca y queda marcado
+// «no coincide» para Administración, que es quien puede corregir o retirar dinero.
+async function declararApertura(ctx) {
+  const cajaId = cajaDelPedido(ctx, null);
+  const importe = U.numero(ctx.body.importe, { min: 0, max: 99999999, campo: "El cambio inicial" });
+  const observacion = U.texto(ctx.body.observacion, { max: 120 });
+  return ctx.db.tx(async (t) => {
+    const caja = await exigirAccesoCaja(t, ctx, cajaId, true);
+    const turno = await turnoAbierto(t, ctx.pid, cajaId);
+    if (!esOperador(ctx, cajaId, turno)) throw U.error("El cambio inicial lo declara quien está atendiendo la caja, desde su turno.", 403, { codigo: "SIN_TURNO" });
+    await verificarOperador(t, ctx, cajaId);
+    const fecha = turno.inicio.slice(0, 10);
+    const existente = await t.get("SELECT * FROM predio_apertura WHERE predio_id = ? AND caja_id = ? AND fecha = ?", [ctx.pid, cajaId, fecha]);
+    const vigente = existente ? await aperturaVigente(t, ctx.pid, cajaId, fecha) : null;
+    if (vigente) {
+      throw U.error(vigente.verificacion === "PENDIENTE"
+        ? "Administración ya cargó el saldo de apertura de esta caja: contá el cambio y confirmalo."
+        : "Esta caja ya tiene su saldo de apertura. Si te dieron más cambio, cargalo como dinero recibido.", 409, { codigo: "APERTURA_VIGENTE" });
+    }
+    // Mismo fondo que usa Administración: lo que quedó del último cierre más las aperturas ya cargadas.
+    const fondo = await t.get(
+      `SELECT COALESCE(SUM(CASE WHEN tipo = 'INGRESO' THEN importe ELSE -importe END), 0) AS s FROM predio_caja_movimiento
+       WHERE predio_id = ? AND caja_id = ? AND (cierre_id IS NOT NULL OR concepto = 'SALDO_APERTURA')`, [ctx.pid, cajaId]);
+    const asentado = U.redondear(Number(fondo?.s || 0), 2);
+    const diferencia = U.redondear(importe - asentado, 2);
+    const coincide = diferencia >= 0;
+    const quien = N.nombreActor(ctx);
+    const ahora = U.fechaHora();
+    let movimientoId = null;
+    if (diferencia > 0) {
+      movimientoId = await N.insertar(t, ctx, "predio_caja_movimiento", {
+        caja_id: cajaId, boca_id: caja.boca_id, fecha: ahora, concepto: "SALDO_APERTURA", tipo: "INGRESO", importe: diferencia,
+        observaciones: `Cambio inicial declarado por ${quien}: ${U.pesos(importe)}${observacion ? ` · ${observacion}` : ""}`.slice(0, 255),
+        turno_id: turno.id, usuario_id: ctx.usuario.id, usuario_nombre: quien,
+      });
+    }
+    const datos = {
+      importe: coincide ? importe : asentado, verificacion: coincide ? "CORRECTO" : "NO_COINCIDE", verificado_por: quien, verificado_fecha: ahora,
+      observacion: ((coincide ? "Declarado por quien abrió la caja" : `Declaró ${U.pesos(importe)} al abrir; el sistema tenía ${U.pesos(asentado)}`)
+        + (observacion ? ` · ${observacion}` : "")).slice(0, 255),
+      movimiento_id: movimientoId,
+    };
+    let id;
+    if (existente) {
+      id = existente.id;
+      await N.actualizar(t, ctx, "predio_apertura", id, datos);
+    } else {
+      id = await N.insertar(t, ctx, "predio_apertura", { caja_id: cajaId, fecha, ...datos });
+    }
+    await N.auditar(t, ctx, coincide ? "Cambio inicial declarado al abrir la caja" : "Cambio inicial declarado NO coincide", "caja", cajaId, {
+      apertura_id: id, fecha, declarado: importe, asentado, agregado: diferencia > 0 ? diferencia : 0, turno_id: turno.id,
+    });
+    return {
+      id, coincide, importe: datos.importe,
+      mensaje: coincide ? `Quedó registrado que arrancás con ${U.pesos(importe)} de cambio.`
+        : "Quedó registrado lo que declaraste, pero no coincide con lo que el sistema tiene asentado para esta caja. Administración lo va a revisar: podés seguir trabajando.",
+    };
+  });
+}
+
+// Dinero que recibe quien atiende la caja durante su turno (más cambio, un refuerzo).
+// Sólo ingresos: retirar dinero es de Administración o Supervisión (POST /caja/ajuste).
+async function registrarIngreso(ctx) {
+  const cajaId = cajaDelPedido(ctx, null);
+  const importe = U.numero(ctx.body.importe, { min: 0.01, max: 99999999, campo: "El importe" });
+  const observaciones = U.texto(ctx.body.observaciones, { max: 255, campo: "El detalle (de quién o para qué)", requerido: true });
+  return ctx.db.tx(async (t) => {
+    const caja = await exigirAccesoCaja(t, ctx, cajaId, true);
+    const turno = await turnoAbierto(t, ctx.pid, cajaId);
+    if (!esOperador(ctx, cajaId, turno)) throw U.error("El dinero recibido lo carga quien está atendiendo la caja, desde su turno.", 403, { codigo: "SIN_TURNO" });
+    await verificarOperador(t, ctx, cajaId);
+    const saldo = await saldoCaja(t, ctx, cajaId);
+    const quien = N.nombreActor(ctx);
+    const id = await N.insertar(t, ctx, "predio_caja_movimiento", {
+      caja_id: cajaId, boca_id: caja.boca_id, fecha: U.fechaHora(), concepto: "INGRESO_DINERO", tipo: "INGRESO", importe, observaciones,
+      turno_id: turno.id, usuario_id: ctx.usuario.id, usuario_nombre: quien,
+    });
+    await N.auditar(t, ctx, "Dinero recibido en la caja", "caja", cajaId, { importe, observaciones, turno_id: turno.id, saldo_anterior: saldo });
+    return { id, saldo: U.redondear(saldo + importe, 2), mensaje: `Quedaron registrados ${U.pesos(importe)} recibidos en ${caja.nombre}` };
   });
 }
 
@@ -301,19 +389,19 @@ function comprobarRevision(ctx, r) {
   }
 }
 
-async function exigirSinAnulacionesPendientes(t, ctx, cajaId, anterior) {
+async function exigirSinAnulacionesPendientes(t, ctx, cajaId, anterior, mensaje) {
   const corte = anterior && anterior.ultima_venta_id === undefined ? "v.fecha>?" : "v.id>?";
   const pendiente = await t.get(`SELECT p.id FROM predio_permiso p JOIN predio_venta v ON v.predio_id=p.predio_id AND v.id=p.referencia_id
     WHERE p.predio_id=? AND v.caja_id=? AND p.tipo='ANULAR_VENTA' AND p.estado='PENDIENTE' AND v.estado='CONFIRMADA' AND ${corte} LIMIT 1`,
   [ctx.pid, cajaId, anterior?.ultima_venta_id ?? anterior?.fecha ?? 0]);
   if (pendiente) {
-    throw U.error("Hay ventas pendientes de anulación. Administración o un supervisor autorizado debe resolverlas antes de cerrar la caja.", 409, { codigo: "ANULACIONES_PENDIENTES" });
+    throw U.error(mensaje || "Hay ventas pendientes de anulación. Administración o un supervisor autorizado debe resolverlas antes de cerrar la caja.", 409, { codigo: "ANULACIONES_PENDIENTES" });
   }
 }
 
 // Asienta un cierre: lo registra, ajusta la diferencia, saca de la caja lo que se lleva,
 // cierra los movimientos y el turno y libera el puesto.
-async function asentarCierre(t, ctx, { caja, turno, r, contado, queda, observaciones, temporal, autorizacion, datos }) {
+async function asentarCierre(t, ctx, { caja, turno, r, contado, queda, observaciones, temporal, autorizacion, datos, detalleRetiro }) {
   const cajaId = Number(caja.id);
   const diferencia = U.redondear(contado - r.saldo_esperado, 2);
   const turnoId = turno?.id || null;
@@ -340,7 +428,8 @@ async function asentarCierre(t, ctx, { caja, turno, r, contado, queda, observaci
   if (retiro > 0) {
     await N.insertar(t, ctx, "predio_caja_movimiento", {
       caja_id: cajaId, boca_id: caja.boca_id, fecha: ahora, concepto: temporal ? "CIERRE_TEMPORAL" : "CIERRE_CAJA", tipo: "EGRESO", importe: retiro,
-      observaciones: temporal ? `Bolsas de recaudación y de cambio en custodia · cierre temporal N° ${cierreId}` : `Retiro de la recaudación · cierre N° ${cierreId}`,
+      observaciones: detalleRetiro ? detalleRetiro(cierreId)
+        : temporal ? `Bolsas de recaudación y de cambio en custodia · cierre temporal N° ${cierreId}` : `Retiro de la recaudación · cierre N° ${cierreId}`,
       cierre_id: cierreId, turno_id: turnoId, usuario_id: ctx.usuario.id, usuario_nombre: N.nombreActor(ctx),
     });
   }
@@ -438,6 +527,37 @@ async function cerrarTemporal(ctx) {
       mensaje: `Cierre temporal N° ${c.cierreId} registrado ${textoDiferencia(c.diferencia)}. Guardá cada bolsa con su ticket.`,
     };
   });
+}
+
+// Relevo sin cierre: alguien toma una caja que otro usuario dejó abierta. Si el turno
+// anterior no tuvo ventas ni movimientos, se libera y listo. Si tuvo, se asienta un cierre
+// temporal «por relevo» sin contar: todo el efectivo esperado pasa a una única bolsa que
+// guarda quien llega, la caja queda en cero y Administración o Supervisión hace el cierre
+// definitivo al recibirla, igual que con cualquier cierre temporal. Así el que sigue
+// trabaja con su propio cambio y lo del anterior queda separado para contarlo después.
+async function relevar(t, ctx, caja, turno) {
+  if (await liberarTurnoVacio(t, ctx, turno)) return { liberado: true, anterior: turno.usuario_nombre, desde: turno.inicio };
+  const cajaId = Number(caja.id);
+  const r = await resumenAbierto(t, ctx, caja);
+  await exigirSinAnulacionesPendientes(t, ctx, cajaId, r.ultimo_cierre,
+    `${turno.usuario_nombre} dejó ventas pendientes de anulación en esta caja. Administración o un supervisor autorizado debe resolverlas (también a distancia) antes del relevo.`);
+  const contado = Math.max(0, r.saldo_esperado);
+  const quien = N.nombreActor(ctx);
+  const autorizacion = { metodo: "RELEVO", relevo_id: ctx.usuario.id, relevo: quien, anterior_id: turno.usuario_id, anterior: turno.usuario_nombre };
+  const c = await asentarCierre(t, ctx, {
+    caja, turno, r, contado, queda: 0, temporal: true, autorizacion,
+    observaciones: `Relevo sin cierre: ${quien} tomó la caja que dejó abierta ${turno.usuario_nombre}. Efectivo sin contar.`.slice(0, 255),
+    datos: () => ({ efectivo_ventas: contado, efectivo_cambio: 0 }),
+    detalleRetiro: (cierreId) => `Bolsa única sin contar en custodia · relevo sin cierre N° ${cierreId}`,
+  });
+  const boca = await N.obtener(t, ctx, "predio_boca", caja.boca_id);
+  await emitirAviso(t, ctx, {
+    tipo: "CIERRE_TEMPORAL",
+    titulo: `Relevo sin cierre N° ${c.cierreId} · ${boca?.nombre || "Caja"} · ${caja.nombre}`,
+    mensaje: `${quien} tomó la caja que ${turno.usuario_nombre} había dejado abierta desde el ${turno.inicio}. El turno anterior quedó cerrado en forma temporal sin contar: el sistema esperaba ${U.pesos(contado)} en efectivo, que ${quien} tiene que guardar aparte en una bolsa con su ticket. Falta que Administración o Supervisión reciba esa bolsa, la cuente y haga el cierre definitivo. La caja siguió trabajando desde $ 0 con el cambio que declare ${quien}.`,
+    detalle: { cierre_id: c.cierreId, caja_id: cajaId, relevo: true, anterior: turno.usuario_nombre, efectivo_ventas: contado, efectivo_cambio: 0 },
+  });
+  return { cierre_id: c.cierreId, esperado: contado, anterior: turno.usuario_nombre, desde: turno.inicio };
 }
 
 // Recibe las bolsas de un cierre temporal y lo cierra en forma definitiva.
@@ -543,6 +663,7 @@ module.exports = {
   ultimoCierre,
   saldoCaja,
   separarEfectivo,
+  relevar,
   APERTURA_VIGENTE,
   alcanceCajas,
   rutas: [
@@ -550,7 +671,9 @@ module.exports = {
     { m: "GET", p: "/caja/panel", h: panelCajas, roles: ROLES_GESTION_CAJA },
     { m: "POST", p: "/cajas/:id/comanda", h: configurarComanda, escritura: true },
     { m: "POST", p: "/caja/apertura", h: cargarApertura, escritura: true, roles: ROLES_GESTION_CAJA },
+    { m: "POST", p: "/caja/apertura/declarar", h: declararApertura, escritura: true, soloLocal: true },
     { m: "POST", p: "/caja/apertura/:id/verificar", h: verificarApertura, escritura: true },
+    { m: "POST", p: "/caja/ingreso", h: registrarIngreso, escritura: true, soloLocal: true },
     { m: "POST", p: "/caja/ajuste", h: ajuste, escritura: true, roles: ROLES_GESTION_CAJA },
     { m: "GET", p: "/caja/cierre/previa", h: previaCierre },
     { m: "POST", p: "/caja/cierre", h: cerrar, escritura: true },

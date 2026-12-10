@@ -87,7 +87,8 @@
     if (P.modo === "local") {
       if (!esSeguridad() && !(P.puesto() && P.puesto().caja_id)) items.push({ texto: P.puedeGestionarCajas() ? "Trabajar en una caja" : "Elegir boca o caja", icono: "caja", accion: function () { P.ruta.ir("/puesto"); } });
       if (P.puesto() && P.puesto().caja_id) items.push({ texto: P.puedeGestionarCajas() ? "Cerrar mi caja" : "Cierre temporal", icono: "candado", accion: function () { P.cerrarCaja(P.puesto().caja_id); } });
-      if (P.puesto() && P.puesto().caja_id) items.push({ texto: "Ver saldo de apertura", icono: "efectivo", accion: function () { P.verificarApertura(true); } });
+      if (P.puesto() && P.puesto().caja_id) items.push({ texto: "Saldo de apertura", icono: "efectivo", accion: function () { P.verificarApertura(true); } });
+      if (P.puesto() && P.puesto().caja_id) items.push({ texto: "Cargar dinero recibido", icono: "mas", accion: function () { P.cargarDineroRecibido(); } });
       if (!ses.usuario.es_admin_general) items.push({ texto: "Cambiar mi contraseña", icono: "candado", accion: cambiarClave });
       items.push("-");
       items.push({ texto: "Cerrar sesión", icono: "salir", accion: salir });
@@ -115,11 +116,16 @@
 
   P.salir = function () { salir(); };
   function salir() {
-    P.post("/logout", {}, { sinRedireccion: true }).then(function () {
+    P.post("/logout", {}, { sinRedireccion: true }).then(function (r) {
       P.sesion.borrar();
       P.estado.sesion = null;
       if (typeof P.notificarCierreRemoto === "function") P.notificarCierreRemoto();
       location.hash = "";
+      // Salir no cierra la caja: el turno queda abierto y se retoma al volver a ingresar.
+      var abierto = r && r.turno_abierto;
+      if (abierto) {
+        P.aviso("Tu caja (" + [abierto.boca, abierto.caja].filter(Boolean).join(" · ") + ") sigue abierta a tu nombre. Cuando vuelvas a ingresar seguís en el mismo turno.", "info", 10000);
+      }
       iniciar();
     }).catch(function (e) { if (e.status === 401) P.sesionVencida(); else P.error(e); });
   }
@@ -309,7 +315,7 @@
         P.estado.sesion.puesto = null;
         P.repintarMarco();
         P.ruta.ir(P.puedeGestionarCajas() ? "/caja" : "/puesto");
-        P.aviso("Tu sesión dejó de operar en esta caja.", "info");
+        P.aviso("Tu sesión dejó de operar en esta caja: el turno se cerró o la tomó otra persona.", "info", 9000);
       }
       var antes = P.estado.avisos;
       P.estado.avisos = a;
@@ -555,7 +561,12 @@
           arrancarMarco();
           if (P.puesto().caja_id) { P.ruta.ir("/vender"); setTimeout(function () { P.verificarApertura(false); }, 400); }
           else P.ruta.ir("/solicitudes");
-        }).catch(function (e) { P.error(e); arrancarMarco(); P.ruta.ir("/puesto"); });
+        }).catch(function (e) {
+          // Si otra persona dejó abierta la única caja, la pantalla de puestos ofrece tomarla.
+          if (!(e.codigo === "CAJA_OCUPADA" && e.datos && e.datos.puede_relevar)) P.error(e);
+          arrancarMarco();
+          P.ruta.ir("/puesto");
+        });
       }
       arrancarMarco();
       P.ruta.ir("/puesto");
@@ -565,6 +576,10 @@
     if (esSeguridad() && P.ruta.actual() !== "/vehiculos") P.ruta.ir("/vehiculos");
     else if (!location.hash || location.hash === "#" || location.hash === "#/") P.ruta.ir(P.puedeGestionarCajas() ? "/inicio" : "/vender");
     else navegar();
+    // Quien vuelve a su caja sin haber declarado el cambio inicial lo ve una vez al entrar.
+    if (!P.puedeGestionarCajas() && P.puesto() && P.puesto().caja_id) {
+      setTimeout(function () { if (P.verificarApertura && !P.hayVentana()) P.verificarApertura(false); }, 600);
+    }
   };
 
   function arrancarMarco() {

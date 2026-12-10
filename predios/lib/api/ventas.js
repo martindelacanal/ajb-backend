@@ -8,13 +8,35 @@ const { verificarOperador } = require("../turnos-caja");
 const N = require("../negocio");
 const Porciones = require("../porciones");
 const Balanza = require("../../public/js/balanza");
-const { productoEnBoca, bloquearPrecios } = require("../precio-boca");
+const { productoEnBoca, bloquearPrecios, precioBocaSql, joinMargenSql } = require("../precio-boca");
+const OpcionesBoca = require("../opciones-boca");
 const { emitirAviso } = require("../avisos");
 const { autorizacionDescuento } = require("../autorizacion-descuento");
 const { FORMAS_PAGO } = require("../listados");
 const { esAdmin, esSupervisor, puedeGestionarCajas, bocasDe, exigirPuesto, exigirBoca, autorizar, disponibleAfiliado, turnoDeCaja } = require("./comun");
 
 const FORMAS = FORMAS_PAGO.map((f) => f.valor).filter(f => f !== "DESCUENTO");
+const MAX_DIAS = 365;
+
+// Días de un renglón que se cobra por día. Vacío = el renglón se cobra por cantidad.
+function leerDias(valor) {
+  if (valor === undefined || valor === null || valor === "") return null;
+  const n = typeof valor === "number" ? valor : (/^\d{1,3}$/.test(String(valor).trim()) ? Number(valor) : NaN);
+  if (!Number.isInteger(n) || n < 1 || n > MAX_DIAS) throw U.error(`Ingresá una cantidad entera de días, de 1 a ${MAX_DIAS}.`);
+  return n;
+}
+
+// Días y unidades de un renglón cobrado por día: se guardan junto al renglón.
+function leerPorDia(texto) {
+  try {
+    const guardado = JSON.parse(texto);
+    const dias = Number(guardado?.dias);
+    const unidades = Number(guardado?.unidades);
+    return dias > 0 && unidades > 0 ? { dias, unidades } : null;
+  } catch (_e) {
+    return null;
+  }
+}
 async function avisarFaltante(t, ctx, { producto, busqueda, cantidad, stock }) {
   const puesto = exigirPuesto(ctx);
   const caja = await N.exigir(t, ctx, "predio_caja", puesto.caja_id, "La caja ya no existe");
@@ -69,6 +91,9 @@ async function datosTicket(db, ctx, ventaId) {
      WHERE v.predio_id = ? AND v.id = ?`, [ctx.pid, ventaId]);
   if (!v) throw U.error("No encontramos la venta", 404);
   const items = await db.all("SELECT * FROM predio_venta_item WHERE predio_id = ? AND venta_id = ? ORDER BY id", [ctx.pid, ventaId]);
+  for (const it of items) {
+    if (it.unidad === "DIA") Object.assign(it, leerPorDia(it.etiquetas));
+  }
   const config = await N.leerConfig(db, ctx);
   // Las ventas anteriores a la captura de la autorización conservan el total original.
   const esDescuento = Number(v.importe_haberes)>0 || ["DESCUENTO", "DESCUENTO_HABERES"].includes(v.forma_pago);
@@ -133,8 +158,13 @@ async function crearVenta(ctx) {
       preciosEsperados.set(productoId, esperado);
     }
     const cantidad = U.numero(it.cantidad, { min: 0.001, max: 99999, decimales: 3, campo: "La cantidad" });
-    agrupados.set(productoId, U.redondear((agrupados.get(productoId) || 0) + cantidad, 3));
+    // Un alquiler (cabaña, acampe, silla…) lleva unidades enteras y la cantidad de días.
+    const dias = leerDias(it.dias);
+    if (dias && !Number.isInteger(cantidad)) throw U.error("En los alquileres ingresá una cantidad entera: cuántas unidades se llevan.");
+    const clave = `${productoId}|${dias || 0}`;
+    agrupados.set(clave, { productoId, dias, cantidad: U.redondear((agrupados.get(clave)?.cantidad || 0) + cantidad, 3) });
     if (it.etiqueta !== undefined && it.etiqueta !== null && it.etiqueta !== "") {
+      if (dias) throw U.error("Un renglón que se cobra por día no lleva etiqueta de balanza.");
       const codigo = String(it.etiqueta).trim();
       if (!/^\d{13}$/.test(codigo)) throw U.error("La etiqueta de balanza no es válida. Volvé a escanearla.", 400, { codigo: "ETIQUETA_INVALIDA" });
       etiquetas.set(productoId, [...(etiquetas.get(productoId) || []), { codigo, kg: cantidad }]);
@@ -165,6 +195,15 @@ async function crearVenta(ctx) {
     if (!Number(caja.activo)) throw U.error("La caja está deshabilitada", 409);
     await verificarOperador(t, ctx, caja.id);
     if (Number(caja.boca_id) !== Number(puesto.boca_id)) throw U.error("Elegí nuevamente la boca y la caja", 409, { codigo: "SIN_PUESTO" });
+    // La transferencia, el cobro dividido y los alquileres por día se habilitan por boca.
+    const opcionesBoca = await OpcionesBoca.leer(t, ctx, caja.boca_id);
+    const formasPedidas = [forma, ...(Array.isArray(b.pagos) ? b.pagos.map(p => p?.forma) : [])];
+    if (!opcionesBoca.transferencia && formasPedidas.includes("TRANSFERENCIA")) {
+      throw U.error("En esta boca no se cobra por transferencia. Elegí otro medio de pago.", 409, { codigo: "FORMA_NO_HABILITADA", forma: "TRANSFERENCIA" });
+    }
+    if (!opcionesBoca.dividir && forma === "MIXTO") {
+      throw U.error("En esta boca el cobro se hace con un solo medio de pago.", 409, { codigo: "FORMA_NO_HABILITADA", forma: "MIXTO" });
+    }
     const lineas = [];
     const preciosCambiaron = [];
     const faltantes = [];
@@ -172,7 +211,7 @@ async function crearVenta(ctx) {
     const requeridos = new Map();
     // Todas las cajas bloquean los productos en el mismo orden. Se conserva el
     // orden del carrito para el ticket y se evitan bloqueos cruzados entre cajas.
-    for (const productoId of [...agrupados.keys()].sort((a, b) => a - b)) {
+    for (const productoId of [...new Set([...agrupados.values()].map(g => g.productoId))].sort((a, b) => a - b)) {
       const p = await productoEnBoca(t, ctx, productoId, caja.boca_id, { bloquear: true });
       if (!p) throw U.error("Uno de los productos no existe", 404);
       productos.set(productoId, p);
@@ -190,10 +229,20 @@ async function crearVenta(ctx) {
         }
       }
     }
-    for (const [productoId, cantidad] of agrupados) {
+    for (const { productoId, dias, cantidad: pedida } of agrupados.values()) {
       const p = productos.get(productoId);
       if (!Number(p.activo)) throw U.error(`«${p.nombre}» está dado de baja`);
       if (p.destino === "USO_INTERNO") throw U.error(`«${p.nombre}» es de uso interno y no se vende`);
+      // En las bocas que alquilan, un alquiler se cobra por día (precio × unidades × días) y
+      // no depende del stock: el que tenga cargado sólo dice cuántas unidades existen.
+      const porDia = p.destino === "ALQUILER" && opcionesBoca.alquileres;
+      if (dias && !porDia) {
+        throw U.error(`«${p.nombre}» no se cobra por día en esta boca. Sacalo del carrito y volvé a agregarlo.`, 409, { codigo: "SIN_COBRO_POR_DIA" });
+      }
+      if (porDia && !Number.isInteger(pedida)) throw U.error(`Ingresá una cantidad entera de «${p.nombre}».`);
+      const diasLinea = porDia ? dias || 1 : null;
+      const cantidad = porDia ? pedida * diasLinea : pedida;
+      if (cantidad > 99999) throw U.error(`Revisá la cantidad y los días de «${p.nombre}»: son demasiados para un solo renglón.`);
       const precio = Number(p.precio_caja);
       if (preciosEsperados.has(productoId) && preciosEsperados.get(productoId) !== precio)
         preciosCambiaron.push({ producto_id: productoId, precio_venta: precio });
@@ -201,8 +250,10 @@ async function crearVenta(ctx) {
       const receta = p.destino === "VENTA_COMPUESTA" ? await Porciones.leer(t, ctx, productoId) : null;
       if (receta && !Number.isInteger(cantidad)) throw U.error(`Ingresá una cantidad entera de porciones para «${p.nombre}».`);
       const stockId = Number(receta?.insumo_id || productoId);
-      const linea = { producto: p, cantidad, precio, stockId, rendimiento: receta?.rendimiento, subtotal: U.redondear(precio * cantidad, 2) };
+      const linea = { producto: p, cantidad, precio, stockId, rendimiento: receta?.rendimiento, subtotal: U.redondear(precio * cantidad, 2),
+        dias: diasLinea, unidades: porDia ? pedida : null };
       lineas.push(linea);
+      if (porDia) continue;
       const grupo = requeridos.get(stockId) || { producto: receta?.nombre || p.nombre, lineas: [] };
       grupo.lineas.push(linea);
       if (receta) {
@@ -273,8 +324,9 @@ async function crearVenta(ctx) {
       await N.insertar(t, ctx, "predio_venta_item", {
         venta_id: ventaId, producto_id: l.producto.id, descripcion: l.producto.nombre, codigo: l.producto.codigo,
         cantidad: l.cantidad, precio_unitario: l.precio, subtotal: l.subtotal, destino: l.producto.destino,
-        unidad: l.producto.unidad === "KG" ? "KG" : null,
-        etiquetas: etiquetas.has(Number(l.producto.id)) ? JSON.stringify(etiquetas.get(Number(l.producto.id))) : null,
+        unidad: l.dias ? "DIA" : (l.producto.unidad === "KG" ? "KG" : null),
+        etiquetas: l.dias ? JSON.stringify({ dias: l.dias, unidades: l.unidades })
+          : (etiquetas.has(Number(l.producto.id)) ? JSON.stringify(etiquetas.get(Number(l.producto.id))) : null),
       });
       if (l.producto.destino !== "ALQUILER") {
         await N.moverStock(t, ctx, {
@@ -305,6 +357,68 @@ async function verVenta(ctx) {
     datos.venta.solicitud_anulacion = await solicitudPendiente(ctx.db, ctx, id) || null;
   }
   return datos;
+}
+
+// Nota de la venta: quién se lo llevó, qué cabaña o parcela, lo que falte completar. Se puede
+// escribir al cobrar y corregir después, sin tocar los importes.
+async function guardarNota(ctx) {
+  const id = U.id(ctx.params.id);
+  const nota = U.texto(ctx.body.nota, { max: 255, campo: "La nota" });
+  return ctx.db.tx(async (t) => {
+    const v = await N.exigir(t, ctx, "predio_venta", id, "No encontramos la venta", { bloquear: true });
+    if (!puedeVerVenta(ctx, v)) throw U.error("No tenés acceso a esta venta", 403);
+    const antes = v.observaciones || null;
+    if (antes === nota) return { id, observaciones: nota, mensaje: "La nota ya estaba guardada" };
+    await N.actualizar(t, ctx, "predio_venta", id, { observaciones: nota });
+    await N.auditar(t, ctx, "Nota de la venta", "venta", id, { antes, despues: nota });
+    return { id, observaciones: nota, mensaje: nota ? "Nota guardada" : "Nota borrada" };
+  });
+}
+
+// Alquileres de la boca: cuántas unidades hay de cada uno y cuántas quedan libres hoy. Una
+// venta por día ocupa sus unidades desde el día del cobro hasta completar los días cobrados.
+async function alquileres(ctx) {
+  const puesto = exigirPuesto(ctx);
+  exigirBoca(ctx, puesto.boca_id);
+  const db = ctx.db;
+  const opcionesBoca = await OpcionesBoca.leer(db, ctx, puesto.boca_id);
+  if (!opcionesBoca.alquileres) return { habilitado: false, fecha: U.hoy(), productos: [] };
+  const hoy = U.hoy();
+  const productos = await db.all(
+    `SELECT p.id, p.nombre, p.codigo, ${precioBocaSql} AS precio_venta, COALESCE(s.cantidad, 0) AS existentes
+     FROM predio_producto p JOIN predio_boca b ON b.predio_id = p.predio_id AND b.id = ? ${joinMargenSql}
+     LEFT JOIN predio_stock s ON s.predio_id = p.predio_id AND s.producto_id = p.id AND s.boca_id = b.id
+     WHERE p.predio_id = ? AND p.activo = 1 AND p.destino = 'ALQUILER' ORDER BY p.nombre`, [puesto.boca_id, ctx.pid]);
+  const ventas = await db.all(
+    `SELECT i.producto_id, i.etiquetas, v.id AS venta_id, v.fecha, v.observaciones
+     FROM predio_venta_item i JOIN predio_venta v ON v.predio_id = i.predio_id AND v.id = i.venta_id
+     WHERE i.predio_id = ? AND i.unidad = 'DIA' AND v.estado = 'CONFIRMADA' AND v.boca_id = ? AND v.fecha >= ?
+     ORDER BY v.id`, [ctx.pid, puesto.boca_id, `${U.sumarDias(hoy, -MAX_DIAS)} 00:00:00`]);
+  const ocupacion = new Map();
+  for (const v of ventas) {
+    const porDia = leerPorDia(v.etiquetas);
+    if (!porDia) continue;
+    const hasta = U.sumarDias(String(v.fecha).slice(0, 10), porDia.dias);
+    if (hasta <= hoy) continue;
+    const lista = ocupacion.get(Number(v.producto_id)) || [];
+    lista.push({ venta_id: v.venta_id, unidades: porDia.unidades, dias: porDia.dias, desde: String(v.fecha).slice(0, 10), hasta, nota: v.observaciones || null });
+    ocupacion.set(Number(v.producto_id), lista);
+  }
+  return {
+    habilitado: true,
+    fecha: hoy,
+    productos: productos.map((p) => {
+      const vigentes = ocupacion.get(Number(p.id)) || [];
+      const ocupados = vigentes.reduce((suma, o) => suma + o.unidades, 0);
+      const existentes = Math.max(0, Math.floor(Number(p.existentes || 0)));
+      return {
+        id: p.id, nombre: p.nombre, codigo: p.codigo, precio_venta: Number(p.precio_venta || 0),
+        // Sin unidades cargadas no hay tope: se informa sólo cuántas están cobradas.
+        existentes: existentes || null, ocupados, libres: existentes ? Math.max(0, existentes - ocupados) : null,
+        excedido: existentes > 0 && ocupados > existentes, vigentes,
+      };
+    }),
+  };
 }
 
 async function registrarImpresion(ctx) {
@@ -436,7 +550,9 @@ module.exports = {
   rutas: [
     { m: "POST", p: "/ventas/avisar-sin-stock", h: avisarSinStock, escritura: true, soloLocal: true },
     { m: "POST", p: "/ventas", h: crearVenta, escritura: true, soloLocal: true },
+    { m: "GET", p: "/ventas/alquileres", h: alquileres, soloLocal: true },
     { m: "GET", p: "/ventas/:id", h: verVenta },
+    { m: "POST", p: "/ventas/:id/nota", h: guardarNota, escritura: true },
     { m: "POST", p: "/ventas/:id/impresion", h: registrarImpresion, escritura: true },
     { m: "POST", p: "/ventas/:id/anular", h: anularVenta, escritura: true },
     { m: "POST", p: "/ventas/ver-caja", h: habilitarVerCaja, escritura: true, soloLocal: true },

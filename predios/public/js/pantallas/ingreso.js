@@ -236,11 +236,36 @@
   };
 
   // ------------------------------------------------------------------ elegir boca y caja
-  P.elegirPuesto = function (boca_id, caja_id) {
-    return P.post("/sesion/puesto", Object.assign({ boca_id: boca_id, caja_id: caja_id || null }, P.equipo.datos())).then(function (r) {
-      P.estado.sesion = Object.assign({}, P.estado.sesion, r);
+  P.elegirPuesto = function (boca_id, caja_id, extra) {
+    return P.post("/sesion/puesto", Object.assign({ boca_id: boca_id, caja_id: caja_id || null }, extra || {}, P.equipo.datos())).then(function (r) {
+      var sesion = Object.assign({}, r);
+      delete sesion.relevo;
+      P.estado.sesion = Object.assign({}, P.estado.sesion, sesion);
       P.equipo.recordarPuesto(r.puesto);
       return r;
+    });
+  };
+
+  // Relevo sin cierre: la caja quedó abierta a nombre de otro usuario y quien llega la toma igual.
+  function confirmarRelevo(boca, caja, datos) {
+    var quien = datos.ocupante || "Otro usuario";
+    return P.confirmar(h("div.columna",
+      h("p", { style: { margin: 0 } }, quien + " dejó abierta " + caja + " de " + boca + (datos.desde ? " (turno del " + P.f.fechaHora(datos.desde) + ")" : "") + " y no hizo el cierre."),
+      P.mensaje(h("div", h("strong", "Si la tomás ahora:"), h("ul", { style: { margin: "6px 0 0", paddingLeft: "18px" } },
+        h("li", "El turno de " + quien + " queda cerrado en forma temporal, sin contar."),
+        h("li", "Sale un ticket con el efectivo que el sistema esperaba en la caja: guardá ese dinero aparte, en una bolsa con el ticket, para Administración."),
+        h("li", "Vos arrancás de cero, con tu propio cambio."))), "aviso")),
+    { titulo: "¿Tomar la caja que dejó " + quien + "?", aceptar: "Tomar la caja" });
+  }
+
+  // Entra a una caja. Devuelve null si la persona decide no tomar una caja ajena.
+  P.entrarACaja = function (bocaId, cajaId, nombres) {
+    nombres = nombres || {};
+    return P.elegirPuesto(bocaId, cajaId).catch(function (e) {
+      if (e.codigo !== "CAJA_OCUPADA" || !(e.datos && e.datos.puede_relevar)) throw e;
+      return confirmarRelevo(nombres.boca || "la boca", nombres.caja || "la caja", e.datos).then(function (ok) {
+        return ok ? P.elegirPuesto(bocaId, cajaId, { relevo: true }) : null;
+      });
     });
   };
 
@@ -249,7 +274,7 @@
     var puestos = (ses.puestos || []).filter(function (p) { return P.puedeGestionarCajas() ? p.cajas.length : true; });
     contenedor.appendChild(h("div.pagina-cabecera", h("div",
       h("h1.titulo-pagina", P.puedeGestionarCajas() ? "Trabajar en una caja" : "¿Dónde trabajás hoy?"),
-      h("p.subtitulo", P.puedeGestionarCajas() ? "Elegí la caja para operar." : "Elegí tu boca y caja. Al cerrar tu turno, la caja queda disponible para el relevo."))));
+      h("p.subtitulo", P.puedeGestionarCajas() ? "Elegí la caja para operar." : "Elegí tu boca y caja. Si quien estaba antes no la cerró, podés tomarla igual: lo suyo queda separado para Administración."))));
     if (P.puesto() && P.puesto().caja_id) {
       contenedor.appendChild(P.btn(P.puedeGestionarCajas() ? "Cerrar " + P.puesto().caja : "Cierre temporal", { tipo: "primario", icono: "candado", onclick: function () { P.cerrarCaja(P.puesto().caja_id); } }));
       return;
@@ -263,18 +288,26 @@
         h("div.fila", { style: { marginTop: 0 } }, h("span.medallon", { style: { width: "42px", height: "42px" } }, P.icono(p.es_almacen ? "stock" : "tienda")), h("h3", p.boca)),
         h("div.fila",
           p.cajas.length ? p.cajas.map(function (c) {
-            return P.btn(c.caja, { tipo: "primario", icono: "caja", onclick: function (ev) {
-              P.ejecutar(ev.currentTarget, function () { return P.elegirPuesto(p.boca_id, c.caja_id).then(function () { P.despuesDePuesto(); }); });
+            // Una caja con el turno abierto de otra persona se puede tomar igual (relevo sin cierre).
+            var ajena = !!c.ocupante && Number(c.ocupante_id) !== Number(ses.usuario.id);
+            var boton = P.btn(c.caja, { tipo: ajena ? "secundario" : "primario", icono: "caja", onclick: function (ev) {
+              P.ejecutar(ev.currentTarget, function () {
+                return P.entrarACaja(p.boca_id, c.caja_id, { boca: p.boca, caja: c.caja }).then(function (r) { if (r) P.despuesDePuesto(r.relevo); });
+              });
             } });
+            return ajena ? h("div.puesto-caja", boton,
+              h("span.texto-3.chico", "La dejó abierta " + c.ocupante + (c.ocupada_desde ? " · " + P.f.fechaHora(c.ocupada_desde) : ""))) : boton;
           }) : P.btn("Entrar (sin caja)", { tipo: "secundario", onclick: function (ev) {
             P.ejecutar(ev.currentTarget, function () { return P.elegirPuesto(p.boca_id, null).then(function () { P.ruta.ir(p.es_almacen ? "/compras" : "/solicitudes"); P.repintarMarco(); }); });
           } })));
     })));
   };
 
-  P.despuesDePuesto = function () {
+  P.despuesDePuesto = function (relevo) {
     P.repintarMarco();
     P.ruta.ir("/vender");
+    // Después de un relevo primero se muestra qué hacer con el efectivo del turno anterior.
+    if (relevo && P.relevoHecho) { P.relevoHecho(relevo); return; }
     setTimeout(function () { if (P.verificarApertura) P.verificarApertura(false); }, 300);
   };
 })();

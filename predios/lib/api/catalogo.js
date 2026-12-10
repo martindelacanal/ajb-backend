@@ -9,6 +9,7 @@ const U = require("../util");
 const N = require("../negocio");
 const Porciones = require("../porciones");
 const PB = require("../precio-boca");
+const OpcionesBoca = require("../opciones-boca");
 const Balanza = require("../../public/js/balanza");
 const Conteo = require("./conteo");
 const { DESTINOS } = require("../listados");
@@ -101,7 +102,9 @@ async function etiquetaDe(db, ctx, texto) {
   return Balanza.leer(texto, await N.leerConfig(db, ctx));
 }
 
-function presentarBusqueda(f, { q, costos, catalogoAviso, ocultarStock, etiqueta }) {
+function presentarBusqueda(f, { q, costos, catalogoAviso, ocultarStock, etiqueta, alquila }) {
+  // En una boca que alquila, el alquiler se cobra por día y no depende del stock.
+  const porDia = !!alquila && f.destino === "ALQUILER";
   const exacto = etiqueta ? true : !!q && f.codigo === q;
   const aproximado = !etiqueta && !!q && f.codigo !== q && proximidadCodigo(f.codigo, q) !== null;
   const stock = Number(f.stock_boca || 0);
@@ -114,13 +117,14 @@ function presentarBusqueda(f, { q, costos, catalogoAviso, ocultarStock, etiqueta
     perecedero: !!Number(f.perecedero), fecha_caducidad: f.fecha_caducidad,
     // Mientras el cajero cuenta a ciegas, el servidor sigue filtrando lo vendible pero no dice cuánto hay.
     stock_boca: ocultarStock ? null : stock, stock_oculto: ocultarStock || undefined,
+    por_dia: porDia || undefined,
     receta: f.insumo_id ? { insumo_id: Number(f.insumo_id), nombre: f.insumo_nombre, rendimiento: Number(f.rendimiento), unidad: f.insumo_unidad === "KG" ? "KG" : null } : undefined,
     etiqueta: etiqueta ? etiqueta.etiqueta : undefined, peso: etiqueta ? etiqueta.kg : undefined,
     exacto,
     sugerido: aproximado,
     coincidencia: exacto ? (etiqueta ? "ETIQUETA" : "EXACTA") : (aproximado ? "CODIGO_APROXIMADO" : "TEXTO"),
     estado_venta: catalogoAviso ? (f.destino === "USO_INTERNO" ? "USO_INTERNO" : Number(f.precio_venta || 0) <= 0 ? "SIN_PRECIO"
-      : stock <= 0 || (peso && stock < peso) ? "SIN_STOCK" : "DISPONIBLE") : undefined,
+      : !porDia && (stock <= 0 || (peso && stock < peso)) ? "SIN_STOCK" : "DISPONIBLE") : undefined,
   };
 }
 
@@ -149,6 +153,7 @@ async function buscarProductos(ctx) {
   const db = ctx.db;
   const params = [bocaId || -1, ctx.pid];
   const enCaja = soloVenta || catalogoAviso;
+  const alquila = enCaja && (await OpcionesBoca.leer(db, ctx, bocaId)).alquileres;
   const stockSql = enCaja ? Porciones.stockVentaSql : "COALESCE(s.cantidad, 0)";
   const uniones = `LEFT JOIN predio_boca b ON b.predio_id = p.predio_id AND b.id = ?
     ${PB.joinMargenSql} ${enCaja ? Porciones.joinStockVenta : `${Porciones.joinReceta}
@@ -164,10 +169,10 @@ async function buscarProductos(ctx) {
   let where = "p.predio_id = ? AND p.activo = 1";
   if (soloVenta) {
     where += ` AND p.destino <> 'USO_INTERNO' AND (${PB.precioBocaSql}) > 0`;
-    where += ` AND (${stockSql}) > 0`;
+    where += alquila ? ` AND ((${stockSql}) > 0 OR p.destino = 'ALQUILER')` : ` AND (${stockSql}) > 0`;
   }
   const baseWhere = where;
-  const opcionesPresentar = { q, costos, catalogoAviso, ocultarStock };
+  const opcionesPresentar = { q, costos, catalogoAviso, ocultarStock, alquila };
   // Etiqueta de balanza: si ningún producto tiene esos 13 dígitos como código, se busca el
   // producto por el código de la etiqueta. Nunca se ofrece «corregir» el código con la etiqueta.
   const etiqueta = q ? await etiquetaDe(db, ctx, q) : null;
@@ -232,7 +237,10 @@ async function consultarCodigo(ctx) {
   p.unidad = p.unidad === "KG" ? "KG" : null;
   const peso = etiqueta && p.unidad === "KG" ? etiqueta.kg : null;
   if (etiqueta) Object.assign(p, { etiqueta: etiqueta.etiqueta, peso: etiqueta.kg });
-  const estado = p.precio_venta <= 0 ? "SIN_PRECIO" : (p.stock_boca <= 0 || (peso && p.stock_boca < peso) ? "SIN_STOCK" : "DISPONIBLE");
+  // Un alquiler, en una boca que alquila, se cobra por día y no depende del stock.
+  const porDia = p.destino === "ALQUILER" && (await OpcionesBoca.leer(ctx.db, ctx, puesto.boca_id)).alquileres;
+  if (porDia) p.por_dia = true;
+  const estado = p.precio_venta <= 0 ? "SIN_PRECIO" : (!porDia && (p.stock_boca <= 0 || (peso && p.stock_boca < peso)) ? "SIN_STOCK" : "DISPONIBLE");
   if (await Conteo.conteoEnCurso(ctx.db, ctx)) { p.stock_boca = null; p.stock_oculto = true; }
   return { producto: p, estado };
 }
@@ -339,7 +347,9 @@ async function codigoDuplicado(t, ctx, codigo, exceptoId) {
 async function crearProducto(ctx) {
   exigirAdmin(ctx);
   const datos = validarProducto(ctx.body);
-  const cantidadAlmacen = U.numero(ctx.body.cantidad_almacen ?? 0, { min: 0, max: 9999999, decimales: 3, campo: "La cantidad en almacén" });
+  const cantidadAlmacen = U.numero(ctx.body.cantidad_almacen ?? 0, { min: 0, max: 9999999, decimales: 3, campo: "La cantidad inicial" });
+  // Boca donde queda la cantidad inicial. Sin elegir, va a la proveeduría (el almacén).
+  const bocaStockId = U.id(ctx.body.boca_stock_id, "La boca del stock inicial", false);
   datos.precio_venta = ctx.body.precio_venta_manual !== undefined && ctx.body.precio_venta_manual !== null && ctx.body.precio_venta_manual !== ""
     ? PB.redondearVenta(U.numero(ctx.body.precio_venta_manual, { min: 0, campo: "El precio de venta" }))
     : PB.precioVenta(datos.precio_compra, datos.margen);
@@ -358,15 +368,22 @@ async function crearProducto(ctx) {
       producto_id: id, fecha: U.fechaHora(), precio_compra: datos.precio_compra, margen: datos.margen,
       precio_venta: datos.precio_venta, origen: "ALTA", usuario_nombre: N.nombreActor(ctx),
     });
+    let bocaStock = null;
     if (cantidadAlmacen > 0) {
-      const almacen = await N.bocaAlmacen(t, ctx);
-      if (!almacen) throw U.error("Primero marcá una boca como almacén en Gestión → Bocas", 409);
+      if (bocaStockId) {
+        bocaStock = await N.exigir(t, ctx, "predio_boca", bocaStockId, "No encontramos la boca del stock inicial");
+        if (!Number(bocaStock.activo)) throw U.error("Elegí una boca activa para el stock inicial");
+      } else {
+        bocaStock = await N.bocaAlmacen(t, ctx);
+        if (!bocaStock) throw U.error("Primero marcá una boca como almacén en Gestión → Bocas", 409);
+      }
       await N.moverStock(t, ctx, {
-        bocaId: almacen.id, productoId: id, cantidad: cantidadAlmacen, tipo: "ALTA_INICIAL",
+        bocaId: bocaStock.id, productoId: id, cantidad: cantidadAlmacen, tipo: "ALTA_INICIAL",
         referenciaTipo: "producto", referenciaId: id, detalle: "Cantidad inicial al crear el producto",
       });
     }
-    await N.auditar(t, ctx, "Alta de producto", "producto", id, { ...datos, receta: ctx.body.receta || undefined, cantidad_almacen: cantidadAlmacen });
+    await N.auditar(t, ctx, "Alta de producto", "producto", id, { ...datos, receta: ctx.body.receta || undefined, cantidad_almacen: cantidadAlmacen,
+      boca_stock: bocaStockId && bocaStock ? bocaStock.nombre : undefined });
     return { id, mensaje: "Producto creado" };
   });
 }
@@ -534,9 +551,25 @@ function validarBoca(body) {
   };
 }
 
+// Guarda las opciones de cobro de una boca existente. Si no vinieron y la boca cambia de
+// nombre, conserva las que regían por su nombre anterior.
+async function guardarOpcionesBoca(t, ctx, id, nombreAntes, nombreNuevo, nuevas) {
+  const previas = await OpcionesBoca.leer(t, ctx, id, nombreAntes);
+  const finales = nuevas ? { ...previas, ...nuevas } : (!previas.personalizadas && nombreNuevo !== nombreAntes ? previas : null);
+  if (!finales) return null;
+  const cambio = {};
+  for (const campo of OpcionesBoca.CAMPOS) {
+    if (!!previas[campo] !== !!finales[campo]) cambio[campo] = { antes: !!previas[campo], despues: !!finales[campo] };
+  }
+  if (previas.personalizadas && !Object.keys(cambio).length) return null;
+  await OpcionesBoca.guardar(t, ctx, id, finales);
+  return Object.keys(cambio).length ? cambio : null;
+}
+
 async function guardarBoca(ctx) {
   exigirAdmin(ctx);
   const id = ctx.params.id ? U.id(ctx.params.id) : null;
+  const opcionesNuevas = OpcionesBoca.validar(ctx.body.opciones);
   return ctx.db.tx(async (t) => {
     await PB.bloquearPrecios(t, ctx);
     const antes = id ? await N.exigir(t, ctx, "predio_boca", id, "No encontramos la boca", { bloquear: true }) : null;
@@ -554,13 +587,17 @@ async function guardarBoca(ctx) {
       await N.actualizar(t, ctx, "predio_boca", id, datos);
       const cambios = N.diferencias(antes, await N.obtener(t, ctx, "predio_boca", id));
       if (cambios.margen_venta) await PB.registrarMargenBoca(t, ctx, id);
+      const cambioOpciones = await guardarOpcionesBoca(t, ctx, id, antes.nombre, datos.nombre, opcionesNuevas);
+      if (cambioOpciones) cambios.opciones = cambioOpciones;
       if (Object.keys(cambios).length) await N.auditar(t, ctx, "Modificación de boca", "boca", id, cambios);
       return { id, mensaje: "Boca actualizada" };
     }
     const orden = await t.get("SELECT COALESCE(MAX(orden), 0) + 1 AS o FROM predio_boca WHERE predio_id = ?", [ctx.pid]);
     const nuevo = await N.insertar(t, ctx, "predio_boca", { ...datos, activo: 1, orden: Number(orden.o) });
     if (datos.margen_venta != null) await PB.registrarMargenBoca(t, ctx, nuevo);
-    await N.auditar(t, ctx, "Alta de boca", "boca", nuevo, datos);
+    const opcionesAlta = opcionesNuevas ? { ...OpcionesBoca.porDefecto(datos.nombre), ...opcionesNuevas } : undefined;
+    if (opcionesAlta) await OpcionesBoca.guardar(t, ctx, nuevo, opcionesAlta);
+    await N.auditar(t, ctx, "Alta de boca", "boca", nuevo, { ...datos, opciones: opcionesAlta });
     return { id: nuevo, mensaje: "Boca creada" };
   });
 }
@@ -607,7 +644,7 @@ async function detalleBoca(ctx) {
   const id = U.id(ctx.params.id);
   const boca = await N.exigir(ctx.db, ctx, "predio_boca", id, "No encontramos la boca");
   const cajas = await ctx.db.all("SELECT * FROM predio_caja WHERE predio_id = ? AND boca_id = ? ORDER BY nombre", [ctx.pid, id]);
-  return { boca, cajas };
+  return { boca, cajas, opciones: await OpcionesBoca.leer(ctx.db, ctx, id, boca.nombre) };
 }
 
 // ------------------------------------------------------------------ usuarios
