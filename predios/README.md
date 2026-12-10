@@ -249,6 +249,18 @@ Para cobrar en la Recepción sin pasar por reservas, ingresos ni salidas.
   pasa a una única bolsa que guarda quien llega, con su ticket; la caja queda en $ 0 y
   Administración o Supervisión la recibe y hace el cierre definitivo como con cualquier
   temporal (aviso en la campana). Las anulaciones pendientes frenan el relevo.
+  - Como nadie contó, ese cierre no guarda `efectivo_contado` ni `diferencia` (quedan
+    vacíos; `efectivo_ventas` es lo que debería haber en la bolsa). En el listado de
+    cierres figura como «Relevo sin cierre» y recién muestra «Contado» y «Diferencia»
+    cuando Administración recibe la bolsa: son lo recibido y su diferencia con lo esperado.
+  - No se le puede sacar la caja a quien la está usando: si su responsable registró una
+    venta o un movimiento en los últimos 3 minutos y sigue con una sesión abierta, el
+    pedido se rechaza con `CAJA_EN_USO` (dice desde qué hora se puede). Se destraba solo
+    al pasar ese tiempo, o en el acto si el responsable cierra sesión. Administración y
+    Supervisión, que pueden cerrar cualquier caja, no tienen ese freno.
+  - El relevo no pide autorización de un administrador a propósito: la idea es que quien
+    llega pueda seguir cobrando. El resguardo es el registro (auditoría con los dos
+    nombres, ticket y aviso inmediato a Administración), no un bloqueo.
 - **Cambio inicial**: al empezar, quien atiende declara con cuánto cambio arranca
   (`POST /caja/apertura/declarar`); si lo deja para después, se le vuelve a preguntar la
   próxima vez que entra. Sólo suma: si declara menos de lo que el sistema

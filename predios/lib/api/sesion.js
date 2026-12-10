@@ -10,6 +10,7 @@ const acceso = require("../acceso");
 const { turnoAbierto, turnoUsuario, exigirCierreOLiberar, liberarTurnoVacio } = require("../turnos-caja");
 const clavesUsuario = require("../claves-usuario");
 const OpcionesBoca = require("../opciones-boca");
+const { puedeGestionarCajas } = require("./comun");
 
 async function bocasUsuario(db, ctx, usuario) {
   if (usuario.rol === "SEGURIDAD") return [];
@@ -274,6 +275,29 @@ async function asignarPuesto(t, token, usuarioId, bocaId, cajaId, turnoId) {
   if (!r.cambios) throw U.error("Volvé a ingresar para elegir un puesto.", 401);
 }
 
+// Una caja con ventas o movimientos en los últimos minutos, cuyo responsable sigue con el
+// sistema abierto, se está usando: no se toma por relevo. Se libera sola cuando pasa ese
+// tiempo o en el acto si su responsable cierra sesión (cerrar sesión no cierra la caja).
+const MINUTOS_CAJA_EN_USO = 3;
+
+// Última venta o movimiento de caja de un turno ('YYYY-MM-DD HH:MM:SS'); null si no tuvo.
+async function ultimaActividadTurno(t, pid, turnoId) {
+  const venta = await t.get("SELECT MAX(fecha) AS fecha FROM predio_venta WHERE predio_id=? AND turno_id=?", [pid, turnoId]);
+  const movimiento = await t.get("SELECT MAX(fecha) AS fecha FROM predio_caja_movimiento WHERE predio_id=? AND turno_id=?", [pid, turnoId]);
+  return [venta?.fecha, movimiento?.fecha].filter(Boolean).map(String).sort().pop() || null;
+}
+
+// Si la caja se está usando, devuelve desde cuándo se la puede tomar; si no, null.
+async function cajaEnUsoHasta(t, turno, actividad) {
+  if (t.dialecto !== "sqlite" || !actividad) return null;
+  const limite = Date.parse(`${actividad.replace(" ", "T")}-03:00`) + MINUTOS_CAJA_EN_USO * 60000;
+  // Una fecha ilegible o adelantada (reloj corregido) no deja la caja trabada.
+  const falta = limite - Date.now();
+  if (!(falta > 0 && falta <= MINUTOS_CAJA_EN_USO * 60000)) return null;
+  const abierta = await t.get("SELECT 1 AS n FROM predio_sesion WHERE usuario_id = ? AND turno_id = ? LIMIT 1", [turno.usuario_id, turno.id]);
+  return abierta ? U.fechaHora(new Date(limite)) : null;
+}
+
 async function elegirPuesto(ctx) {
   const bocaId = U.id(ctx.body.boca_id, "La boca");
   const cajaId = ctx.body.caja_id ? U.id(ctx.body.caja_id, "La caja") : null;
@@ -292,9 +316,17 @@ async function elegirPuesto(ctx) {
       if (responsable && Number(responsable.usuario_id) !== Number(u.id)) {
         // Relevo sin cierre: quien llega puede seguir trabajando aunque el anterior no
         // haya cerrado. Hay que confirmarlo, porque corta el turno del otro usuario.
+        const actividad = await ultimaActividadTurno(t, ctx.pid, responsable.id);
+        // Lo que no se puede es sacarle la caja a quien la está usando en este momento.
+        // Administración y Supervisión, que pueden cerrar cualquier caja, no tienen ese freno.
+        const enUsoHasta = puedeGestionarCajas(ctx) ? null : await cajaEnUsoHasta(t, responsable, actividad);
+        if (enUsoHasta) {
+          throw U.error(`${responsable.usuario_nombre} está usando esta caja: registró una venta o un movimiento hace instantes y sigue con el sistema abierto. Si ya terminó, pedile que cierre sesión (no hace falta que cierre la caja) y la tomás enseguida. Si ya se fue, vas a poder tomarla a partir de las ${enUsoHasta.slice(11, 16)}.`, 409,
+            { codigo: "CAJA_EN_USO", ocupante: responsable.usuario_nombre, desde: responsable.inicio, ultima_actividad: actividad, disponible_desde: enUsoHasta });
+        }
         if (ctx.body.relevo !== true) {
           throw U.error(`${responsable.usuario_nombre} dejó abierta esta caja. Podés tomarla igual: su turno queda cerrado en forma temporal, sin contar, para que Administración lo revise.`, 409,
-            { codigo: "CAJA_OCUPADA", ocupante: responsable.usuario_nombre, desde: responsable.inicio, puede_relevar: true });
+            { codigo: "CAJA_OCUPADA", ocupante: responsable.usuario_nombre, desde: responsable.inicio, ultima_actividad: actividad, puede_relevar: true });
         }
         relevo = await require("./caja").relevar(t, ctx, caja, responsable);
       } else turnoId = responsable?.id;

@@ -105,7 +105,15 @@ const TIPOS_CIERRE = [
   { valor: "DEFINITIVO", texto: "Definitivo" },
   { valor: "PENDIENTE", texto: "Temporal · falta el definitivo" },
   { valor: "TEMPORAL_CERRADO", texto: "Temporal · cerrado" },
+  { valor: "RELEVO_PENDIENTE", texto: "Relevo sin cierre · falta el definitivo" },
+  { valor: "RELEVO_CERRADO", texto: "Relevo sin cierre · cerrado" },
 ];
+
+// Un relevo sin cierre no tiene conteo propio: nadie contó el efectivo al tomar la caja.
+// En el listado, «Contado» y «Diferencia» muestran lo que recibió Administración al hacer
+// el cierre definitivo, y quedan vacíos mientras la bolsa está pendiente.
+const CONTADO_CIERRE = "CASE WHEN ci.autorizacion = 'RELEVO' THEN ci.recibido_ventas + COALESCE(ci.recibido_cambio, 0) ELSE ci.efectivo_contado END";
+const DIFERENCIA_CIERRE = "CASE WHEN ci.autorizacion = 'RELEVO' THEN ci.diferencia_recepcion ELSE ci.diferencia END";
 
 // Autor de lo que vino del sistema anterior (creado_por): permite filtrarlo para revisarlo.
 const IMPORTADOR = "Sistema anterior (importación)";
@@ -916,14 +924,16 @@ L.cierres = {
     { clave: "boca", titulo: "Boca", expr: "b.nombre" },
     { clave: "caja", titulo: "Caja", expr: "c.nombre" },
     { clave: "usuario_nombre", titulo: "Cerró", expr: "ci.usuario_nombre", buscar: true },
-    { clave: "tipo", titulo: "Tipo", expr: "CASE WHEN ci.tipo = 'TEMPORAL' AND ci.estado = 'PENDIENTE' THEN 'PENDIENTE' WHEN ci.tipo = 'TEMPORAL' THEN 'TEMPORAL_CERRADO' ELSE 'DEFINITIVO' END",
+    { clave: "tipo", titulo: "Tipo", expr: `CASE WHEN ci.tipo = 'TEMPORAL' AND ci.autorizacion = 'RELEVO' AND ci.estado = 'PENDIENTE' THEN 'RELEVO_PENDIENTE'
+        WHEN ci.tipo = 'TEMPORAL' AND ci.autorizacion = 'RELEVO' THEN 'RELEVO_CERRADO'
+        WHEN ci.tipo = 'TEMPORAL' AND ci.estado = 'PENDIENTE' THEN 'PENDIENTE' WHEN ci.tipo = 'TEMPORAL' THEN 'TEMPORAL_CERRADO' ELSE 'DEFINITIVO' END`,
       tipo: "opcion", opciones: TIPOS_CIERRE },
     { clave: "definitivo_usuario_nombre", titulo: "Cierre definitivo", expr: "ci.definitivo_usuario_nombre", buscar: true },
     { clave: "ventas_cantidad", titulo: "Ventas", expr: "ci.ventas_cantidad", tipo: "int" },
     { clave: "ventas_total", titulo: "Vendido", expr: "ci.ventas_total", tipo: "money" },
     { clave: "saldo_esperado", titulo: "Efectivo esperado", expr: "ci.saldo_esperado", tipo: "money" },
-    { clave: "efectivo_contado", titulo: "Contado", expr: "ci.efectivo_contado", tipo: "money" },
-    { clave: "diferencia", titulo: "Diferencia", expr: "ci.diferencia", tipo: "money", signo: true },
+    { clave: "efectivo_contado", titulo: "Contado", expr: CONTADO_CIERRE, tipo: "money" },
+    { clave: "diferencia", titulo: "Diferencia", expr: DIFERENCIA_CIERRE, tipo: "money", signo: true },
     { clave: "retiro", titulo: "Retiro", expr: "ci.retiro", tipo: "money" },
     { clave: "saldo", titulo: "Saldo", expr: "ci.queda_en_caja", tipo: "money" },
   ],
@@ -932,7 +942,7 @@ L.cierres = {
     { clave: "caja", titulo: "Caja", tipo: "id", expr: "ci.caja_id", fuente: "cajas" },
     {
       clave: "diferencia", titulo: "Diferencias", tipo: "opciones",
-      opciones: [{ valor: "con", texto: "Con diferencia", sql: "ci.diferencia <> 0" }, { valor: "sin", texto: "Sin diferencia", sql: "ci.diferencia = 0" }],
+      opciones: [{ valor: "con", texto: "Con diferencia", sql: `${DIFERENCIA_CIERRE} <> 0` }, { valor: "sin", texto: "Sin diferencia", sql: `${DIFERENCIA_CIERRE} = 0` }],
     },
     {
       clave: "tipo", titulo: "Tipo", tipo: "opciones",
@@ -946,7 +956,7 @@ L.cierres = {
     { clave: "hasta", titulo: "Hasta", tipo: "hasta", expr: "ci.fecha" },
   ],
   orden: { clave: "id", dir: "desc" },
-  totales: [{ clave: "ventas_total", expr: "SUM(ci.ventas_total)" }, { clave: "diferencia", expr: "SUM(ci.diferencia)" }, { clave: "retiro", expr: "SUM(ci.retiro)" }],
+  totales: [{ clave: "ventas_total", expr: "SUM(ci.ventas_total)" }, { clave: "diferencia", expr: `SUM(${DIFERENCIA_CIERRE})` }, { clave: "retiro", expr: "SUM(ci.retiro)" }],
 };
 
 const SQL_CONSUMO = `LEFT JOIN (SELECT afiliado_id,

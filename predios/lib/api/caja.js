@@ -400,8 +400,10 @@ async function exigirSinAnulacionesPendientes(t, ctx, cajaId, anterior, mensaje)
 }
 
 // Asienta un cierre: lo registra, ajusta la diferencia, saca de la caja lo que se lleva,
-// cierra los movimientos y el turno y libera el puesto.
-async function asentarCierre(t, ctx, { caja, turno, r, contado, queda, observaciones, temporal, autorizacion, datos, detalleRetiro }) {
+// cierra los movimientos y el turno y libera el puesto. Con `sinContar` (relevo) el
+// efectivo sale de la caja por lo esperado, pero no se asienta un conteo que nadie hizo:
+// `efectivo_contado` y `diferencia` quedan vacíos hasta que se recibe la bolsa.
+async function asentarCierre(t, ctx, { caja, turno, r, contado, queda, observaciones, temporal, autorizacion, datos, detalleRetiro, sinContar = false }) {
   const cajaId = Number(caja.id);
   const diferencia = U.redondear(contado - r.saldo_esperado, 2);
   const turnoId = turno?.id || null;
@@ -411,7 +413,8 @@ async function asentarCierre(t, ctx, { caja, turno, r, contado, queda, observaci
     caja_id: cajaId, boca_id: caja.boca_id, fecha: ahora, usuario_id: ctx.usuario.id, usuario_nombre: N.nombreActor(ctx),
     saldo_inicial: r.saldo_inicial, ingresos: r.ingresos, egresos: r.egresos, ventas_cantidad: r.ventas_cantidad,
     ventas_total: r.ventas_total, ventas_efectivo: r.ventas_efectivo, ventas_detalle: JSON.stringify(r.ventas_por_forma),
-    saldo_esperado: r.saldo_esperado, efectivo_contado: contado, diferencia, retiro, queda_en_caja: queda, observaciones,
+    saldo_esperado: r.saldo_esperado, efectivo_contado: sinContar ? null : contado, diferencia: sinContar ? null : diferencia,
+    retiro, queda_en_caja: queda, observaciones,
     tipo: temporal ? "TEMPORAL" : "DEFINITIVO", estado: temporal ? "PENDIENTE" : "CERRADO",
     turno_id: turnoId, turno_inicio: turno?.inicio || null, turno_usuario_nombre: turno?.usuario_nombre || null,
     esperado_ventas: r.efectivo.esperado_ventas, esperado_cambio: r.efectivo.esperado_cambio, efectivo_detalle: JSON.stringify(r.efectivo),
@@ -443,7 +446,8 @@ async function asentarCierre(t, ctx, { caja, turno, r, contado, queda, observaci
   if (t.dialecto === "sqlite") await t.run("UPDATE predio_sesion SET boca_id=NULL, caja_id=NULL, turno_id=NULL WHERE caja_id=?", [cajaId]);
   await N.auditar(t, ctx, temporal ? "Cierre temporal de caja" : "Cierre de caja", "caja", cajaId, {
     cierre_id: cierreId, turno_id: turnoId, inicio_turno: turno?.inicio || null, autorizacion, ultima_venta_id: Number(ultimaVenta.id),
-    esperado: r.saldo_esperado, contado, diferencia, retiro, queda,
+    esperado: r.saldo_esperado, contado: sinContar ? null : contado, diferencia: sinContar ? null : diferencia, retiro, queda,
+    ...(sinContar ? { sin_contar: true } : {}),
     ...(temporal ? { esperado_ventas: r.efectivo.esperado_ventas, esperado_cambio: r.efectivo.esperado_cambio } : {}),
   });
   return { cierreId, diferencia, retiro, ahora };
@@ -544,8 +548,10 @@ async function relevar(t, ctx, caja, turno) {
   const contado = Math.max(0, r.saldo_esperado);
   const quien = N.nombreActor(ctx);
   const autorizacion = { metodo: "RELEVO", relevo_id: ctx.usuario.id, relevo: quien, anterior_id: turno.usuario_id, anterior: turno.usuario_nombre };
+  // `efectivo_ventas` guarda lo que debería haber en la bolsa única (lo esperado): contra
+  // eso se compara lo que recibe Administración. Nadie contó, así que no hay «contado».
   const c = await asentarCierre(t, ctx, {
-    caja, turno, r, contado, queda: 0, temporal: true, autorizacion,
+    caja, turno, r, contado, queda: 0, temporal: true, autorizacion, sinContar: true,
     observaciones: `Relevo sin cierre: ${quien} tomó la caja que dejó abierta ${turno.usuario_nombre}. Efectivo sin contar.`.slice(0, 255),
     datos: () => ({ efectivo_ventas: contado, efectivo_cambio: 0 }),
     detalleRetiro: (cierreId) => `Bolsa única sin contar en custodia · relevo sin cierre N° ${cierreId}`,
@@ -582,13 +588,15 @@ async function definitivoDeTemporal(ctx) {
       estado: "CERRADO", definitivo_fecha: ahora, definitivo_usuario_id: ctx.usuario.id || null, definitivo_usuario_nombre: N.nombreActor(ctx),
       recibido_ventas: recVentas, recibido_cambio: recCambio, diferencia_recepcion: diferencia, observaciones_definitivo: observaciones,
     });
+    // En un relevo sin cierre nadie declaró nada: lo recibido se compara con lo esperado.
+    const relevo = c.autorizacion === "RELEVO";
     await N.auditar(t, ctx, "Cierre definitivo de cierre temporal", "caja", c.caja_id, {
-      cierre_id: id, declarado, recibido, recibido_ventas: recVentas, recibido_cambio: recCambio, diferencia, observaciones,
+      cierre_id: id, ...(relevo ? { esperado: declarado, relevo: true } : { declarado }), recibido, recibido_ventas: recVentas, recibido_cambio: recCambio, diferencia, observaciones,
     });
     return {
       id, diferencia_recepcion: diferencia,
-      mensaje: diferencia === 0 ? `Cierre N° ${id} cerrado en forma definitiva: las bolsas coinciden con lo declarado`
-        : `Cierre N° ${id} cerrado en forma definitiva con ${diferencia > 0 ? "sobrante" : "faltante"} de ${U.pesos(Math.abs(diferencia))} respecto de lo declarado`,
+      mensaje: diferencia === 0 ? `Cierre N° ${id} cerrado en forma definitiva: ${relevo ? "la bolsa coincide con lo esperado" : "las bolsas coinciden con lo declarado"}`
+        : `Cierre N° ${id} cerrado en forma definitiva con ${diferencia > 0 ? "sobrante" : "faltante"} de ${U.pesos(Math.abs(diferencia))} respecto de lo ${relevo ? "esperado" : "declarado"}`,
     };
   });
 }
