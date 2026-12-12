@@ -59,16 +59,15 @@
   // Un único diálogo de impresión. En A5 cada ejemplar comienza en su propia hoja.
   // En A4 se corta por la mitad y, si no entra, el duplicado pasa entero a otra hoja.
   var ESTILO_TICKET = ESTILO_DOCUMENTO +
-    "body { overflow-wrap: anywhere; line-height: 1.35; } .cab, tr, .pago, .autorizacion { break-inside: avoid; page-break-inside: avoid; }" +
+    "body { overflow-wrap: anywhere; line-height: 1.35; } .cab, tr, .pago { break-inside: avoid; page-break-inside: avoid; }" +
     ".cab { gap: 12px; padding-bottom: 8px; } .cab h1 { font-size: 17px; } .der, .num { white-space: nowrap; }" +
     ".marca { font-weight: 800; color: #0d5482; } .anulada { font-weight: 800; color: #961f1a; }" +
     ".cliente { margin-top: 8px; font-size: 14px; } td, th { padding: 5px 3px; } td { border-color: #bcd9ec; }" +
     ".total { display: flex; justify-content: space-between; font-size: 17px; font-weight: 800; color: #0d5482; border-top: 1px solid; padding: 5px 3px; }" +
-    ".nota { margin-top: 6px; } .autorizacion { margin-top: 10px; padding: 8px; line-height: 1.35; white-space: pre-line; }" +
-    ".firmas { margin-top: 42px; grid-template-columns: 1fr 1fr; } .pie { margin-top: 10px; }" +
+    ".nota { margin-top: 6px; } .pie { margin-top: 10px; }" +
     ".comanda { page-break-before: always; break-before: page; }";
 
-  P.imprimirTicketRecepcion = function (datos, reimpresion, descuento, comanda) {
+  P.imprimirTicketRecepcion = function (datos, reimpresion, comanda) {
     var v = datos.venta, e = datos.empresa || {}, a = datos.afiliado || {};
     var items = datos.items || [];
     var a4 = datos.papel_recepcion === "A4";
@@ -102,13 +101,8 @@
         h("table", h("thead", h("tr", h("th", "Detalle"), h("th.num", "Cantidad"), h("th.num", "Unitario"), h("th.num", "Importe"))),
           h("tbody", items.map(renglon))),
         h("div.pago", h("div.total", h("span", "Total"), h("span", P.f.pesos(v.total))),
-          h("div", h("strong", "Pago · "), pago),
-          v.recibido != null ? h("div", "Recibido " + P.f.pesos(v.recibido) + " · Vuelto " + P.f.pesos(v.vuelto || 0)) : null,
-          v.codigo_pago ? h("div", "Código de pago " + v.codigo_pago) : null),
+          h("div", h("strong", "Pago · "), pago)),
         v.observaciones ? h("div.nota", h("strong", "Nota · "), v.observaciones) : null,
-        descuento && !anulada && !preparacion ? h("div.autorizacion",
-          h("strong", "Descuento por planilla de " + P.f.pesos(v.importe_haberes || v.total)),
-          h("div", e.texto_autorizacion), h("div.firmas", h("div", "Firma"), h("div", "Aclaración"))) : null,
         h("div.pie", "Uso interno · ", e.leyenda || "Comprobante no válido como factura."));
     }
     return imprimirHtml(h("div", copia("ORIGINAL para Recepción"), a4 ? h("div.corte") : null, copia("DUPLICADO para la persona"),
@@ -133,7 +127,7 @@
         h("div", h("span", "Departamental"), h("strong", a.departamental || "—")),
         estadia ? h("div", h("span", "Reserva"), h("strong", "T-" + estadia.reserva_id)) : h("div", h("span", "Período de consumos"), h("strong", P.f.fecha(l.desde) + " al " + P.f.fecha(l.hasta))),
         estadia ? null : h("div", h("span", "Consumos"), h("strong", String(l.ventas_cantidad || (datos.ventas || []).length)))),
-      h("h2", estadia ? "Detalle del importe de la estadía" : "Detalle de consumos con descuento de haberes"),
+      h("h2", estadia ? "Detalle del importe de la estadía" : esHaberes ? "Detalle de consumos con descuento de haberes" : "Detalle de consumos"),
       estadia ? h("table", h("thead", h("tr", h("th", "Movimiento"), h("th", "Fecha"), h("th.num", "Importe"))),
         h("tbody", estadia.lineas.map(function (m) {
           return h("tr", h("td", m.concepto), h("td", P.f.fechaHora(m.fecha)), h("td.num", P.f.pesos(m.importe)));
@@ -146,7 +140,7 @@
         Number(l.porcentaje_descuento) ? h("div", h("span", "Descuento (" + P.f.pct(l.porcentaje_descuento) + ")"), h("strong", "− " + P.f.pesos(Number(l.total_consumos) - Number(l.total)))) : null,
         h("div.final", h("span", "Total a pagar"), h("span", P.f.pesos(l.total))),
         h("div", h("span", "Forma de pago"), h("strong", FORMAS[l.forma_pago] || l.forma_pago)),
-        h("div", h("span", "Cuotas"), h("strong", l.cuotas + " de " + P.f.pesos(l.valor_cuota))),
+        esHaberes || Number(l.cuotas) > 1 ? h("div", h("span", "Cuotas"), h("strong", l.cuotas + " de " + P.f.pesos(l.valor_cuota))) : null,
         l.recibo ? h("div", h("span", "Recibo"), h("strong", l.recibo)) : null),
       esHaberes ? h("div.autorizacion",
         h("strong", "Autorización de descuento"), h("br"),

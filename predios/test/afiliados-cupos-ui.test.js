@@ -30,10 +30,15 @@ function pantalla(t) {
   }
   const campos = {}, botones = {}, pedidos = [], errores = [], confirmaciones = [];
   const estado = { abierto: false, ruta: null, confirmar: true };
-  const nodo = () => ({ appendChild() {}, focus() {} });
-  const input = o => ({ ...nodo(), value: o.valor ?? "" });
+  const medios = {};
+  const nodo = () => ({ appendChild() {}, focus() {}, addEventListener(tipo, fn) { this[tipo] = fn; } });
+  const input = o => ({ ...nodo(), style: {}, value: o.valor ?? "" });
   Object.assign(P, {
-    h: nodo, input, icono: nodo, cifra: nodo, chip: nodo, mensaje: nodo, segmentado: nodo,
+    h(tag, attrs) {
+      if (tag === "input" && attrs.type === "radio") return medios[attrs.value] = { ...nodo(), ...attrs };
+      return nodo();
+    },
+    input, icono: nodo, cifra: nodo, chip: nodo, mensaje: nodo, segmentado: nodo, FORMAS: {},
     campo(etiqueta, control) { if (control.value !== undefined) campos[etiqueta] = control; return control; },
     dinero(o) { return campos[o.placeholder || "Cupo"] = input(o); },
     select(ops, valor) {
@@ -42,7 +47,9 @@ function pantalla(t) {
       return control;
     },
     btn(texto, opciones) { botones[texto] = opciones.onclick; return nodo(); },
-    combo: () => ({ el: nodo(), valor: () => null }), check: (_, checked) => ({ input: { checked } }),
+    combo: () => ({ el: nodo(), valor: () => null }),
+    check(etiqueta, checked, _ayuda, change) { return campos[etiqueta] = { input: { checked }, change }; },
+    imprimirLiquidacion(datos) { estado.impresa = datos.liquidacion; },
     modal() { estado.abierto = true; return { cerrar() { estado.abierto = false; } }; },
     opciones: async () => [], tabla: () => ({ el: nodo(), recargar() {} }),
     reemplazar() {}, solapasGestion() {}, esAdmin: () => true, continuidad: { registrarVentana() {} },
@@ -64,8 +71,53 @@ function pantalla(t) {
   }
   const crear = (legajo, limite) => llamar("POST", "/afiliados", { nombre: "Ana Pérez", legajo, limite });
   const cupo = async legajo => (await db.get("SELECT limite FROM predio_afiliado WHERE legajo = ?", [legajo]))?.limite;
-  return { db, abrir, pulsar, campos, pedidos, errores, confirmaciones, estado, crear, cupo };
+  function elegir(medio) {
+    for (const [clave, radio] of Object.entries(medios)) radio.checked = clave === medio;
+    medios[medio].onchange();
+  }
+  return { db, ctx, abrir, pulsar, elegir, campos, pedidos, errores, confirmaciones, estado, crear, cupo };
 }
+
+test("la ficha permite cambiar de efectivo a QR sin enviar una caja y muestra el pago en la liquidación", async t => {
+  const s = pantalla(t);
+  const { sembrarPredio } = require("../lib/semilla");
+  const { insertar } = require("../lib/negocio");
+  await s.db.tx(tx => sembrarPredio(tx, s.ctx, s.ctx.codigoPredio));
+  const caja = await s.db.get("SELECT c.id caja_id, c.boca_id FROM predio_caja c JOIN predio_boca b ON b.id=c.boca_id WHERE b.nombre='Comedor' LIMIT 1");
+  const { id } = await s.crear("114", 300000);
+  await insertar(s.db, s.ctx, "predio_venta", { ...caja, turno_id: 1, afiliado_id: id, estado: "CONFIRMADA",
+    fecha: "2026-12-12 12:00:00", forma_pago: "ORDEN_COMPRA", total: 1500, importe_haberes: 1500 });
+  await s.abrir("/afiliados/" + id);
+  const pagada = s.campos["Ya pagó"], cajaSel = s.campos["Cobro en efectivo en la caja"];
+  assert.equal(pagada.hidden, true);
+  for (const forma of ["QR", "TRANSFERENCIA", "TARJETA_CREDITO", "TARJETA_DEBITO", "EFECTIVO"]) {
+    s.elegir(forma);
+    assert.equal(pagada.hidden, false);
+    pagada.input.checked = true;
+    pagada.change();
+    assert.equal(cajaSel.hidden, forma !== "EFECTIVO");
+  }
+  s.elegir("DESCUENTO_HABERES");
+  assert.equal(pagada.input.checked, false);
+  s.elegir("EFECTIVO");
+  pagada.input.checked = true;
+  pagada.change();
+  cajaSel.value = String(caja.caja_id);
+  s.elegir("QR");
+  assert.equal(cajaSel.value, "");
+  s.campos["Descuento (%)"].value = "101";
+  await s.pulsar("Generar e imprimir");
+  assert.deepEqual(s.pedidos, []);
+  assert.match(s.errores.pop(), /descuento entre 0 y 100/);
+  s.campos["Descuento (%)"].value = "10";
+  await s.pulsar("Generar e imprimir");
+  assert.deepEqual(s.errores, []);
+  const l = s.estado.impresa;
+  assert.equal(l.forma_pago, "QR");
+  assert.equal(l.estado, "PAGADA");
+  assert.equal(l.caja_id, null);
+  assert.equal(l.total, 1350);
+});
 
 test("alta sin DNI y edición conservan los miles del cupo aunque sólo cambien las observaciones", async t => {
   const s = pantalla(t);

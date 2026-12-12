@@ -45,8 +45,8 @@
       if (estado.forma === "ORDEN_COMPRA") estado.forma = "EFECTIVO";
       if (estado.segunda === "ORDEN_COMPRA") estado.segunda = null;
     }
-    // Una planilla de Recepción se firma por esa venta. La orden de las otras
-    // bocas se descuenta del cupo que Administración asignó en Gestión.
+    // En Recepción la planilla se completa a mano. Sólo las órdenes de las
+    // demás bocas usan el cupo que Administración asignó en Gestión.
     var formas = FORMAS.filter(function (f) { return f.valor !== "TRANSFERENCIA" || opcionesBoca.transferencia; });
     if (recepcion) formas.push({ valor: "DESCUENTO", texto: "Descuento por planilla", icono: "planilla" });
     if (ordenCompra) formas.push({ valor: "ORDEN_COMPRA", texto: "Orden de compra", icono: "planilla" });
@@ -595,7 +595,7 @@
 
     function avisoPlanilla() {
       return recepcion && usaPlanilla()
-        ? h("div.campo-ayuda", "La planilla de Recepción no consume el cupo de Gestión. Pedí que firme el original.")
+        ? h("div.campo-ayuda", "Completá la planilla a mano. No consume el cupo de Gestión.")
         : null;
     }
 
@@ -650,7 +650,7 @@
         alCambiar: function (v) { a.nombre = v; pintarTotales(); guardarBorrador(); } });
       nombre.addEventListener("keydown", function (ev) { if (ev.key === "Enter") { ev.preventDefault(); cobrar(); } });
       var ayuda = usaPlanilla()
-        ? "Verificá el DNI o legajo. El descuento queda solo en Recepción, fuera del padrón. Pedí que firme el original."
+        ? "Verificá el DNI o legajo y completá la planilla a mano. El descuento queda solo en Recepción, fuera del padrón."
         : "Fuera del padrón. Estos datos quedan en la venta.";
       zonaAfiliado.appendChild(h("div.columna", h("div.fila", h("div.espacio", tipo), cambiar),
         P.campo("Nombre y apellido", nombre, { requerido: true, ayuda: ayuda })));

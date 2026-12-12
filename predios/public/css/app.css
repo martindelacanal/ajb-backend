@@ -600,6 +600,22 @@ table.tabla { width: 100%; border-collapse: separate; border-spacing: 0; font-si
 .resumen-cuentas { display: grid; gap: 8px; padding: 16px; border-radius: var(--radio); background: var(--papel); box-shadow: inset 0 0 0 1px var(--borde); }
 .resumen-cuentas div { display: flex; justify-content: space-between; gap: 12px; }
 .resumen-cuentas .fuerte { font-size: 18px; }
+.liquidacion-cierre { grid-template-columns: minmax(0, 1.3fr) minmax(280px, 1fr); align-items: start; }
+.liquidacion-cierre .resumen-cuentas div { flex-wrap: wrap; row-gap: 2px; }
+.liquidacion-cierre .resumen-cuentas div > :last-child { margin-left: auto; text-align: right; }
+.liquidacion-cierre .btn { white-space: normal; }
+.liquidacion-formas { min-width: 0; margin: 0; padding: 0; border: 0; }
+.liquidacion-formas legend { padding: 0; margin-bottom: 6px; }
+.liquidacion-formas > div { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 6px; }
+.liquidacion-formas label { display: flex; position: relative; cursor: pointer; }
+.liquidacion-formas input { position: absolute; left: 10px; top: 50%; transform: translateY(-50%); width: 17px; height: 17px; margin: 0; accent-color: var(--azul); }
+.liquidacion-formas span { display: flex; align-items: center; width: 100%; min-height: 44px; padding: 6px 8px 6px 34px; border: 1px solid var(--borde-campo); border-radius: var(--radio-chico); color: var(--texto-2); font-size: 14px; font-weight: 700; line-height: 1.2; overflow-wrap: anywhere; }
+.liquidacion-formas label:hover span { border-color: var(--celeste); }
+.liquidacion-formas input:checked + span { background: var(--azul); border-color: var(--azul); color: var(--blanco); }
+.liquidacion-formas input:focus-visible + span { outline: 3px solid var(--celeste); outline-offset: 2px; }
+@media (max-width: 1180px) { .liquidacion-formas > div { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 900px) { .liquidacion-cierre { grid-template-columns: minmax(0, 1fr); } }
+@media (max-width: 360px) { .liquidacion-formas > div { grid-template-columns: minmax(0, 1fr); } }
 /* ---------------------------------------------------------------- cierres de caja */
 /* El resumen separa el cambio (saldo inicial y agregados) de lo cobrado. */
 .cierre-resumen { align-content: start; }

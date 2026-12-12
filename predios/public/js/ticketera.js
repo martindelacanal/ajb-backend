@@ -184,8 +184,8 @@
     opciones = opciones || {};
     var comanda = opciones.comanda === undefined ? datos.imprimir_comanda : opciones.comanda;
     var reimpresion = opciones.reimpresion || datos.reimpresion;
+    if (datos.recepcion) return P.imprimirTicketRecepcion(datos, reimpresion, comanda);
     var descuento = Number(datos.venta.importe_haberes)>0 || ["DESCUENTO", "DESCUENTO_HABERES"].includes(datos.venta.forma_pago);
-    if (datos.recepcion) return P.imprimirTicketRecepcion(datos, reimpresion, descuento, comanda);
     // En un pago combinado se firma sólo la parte de la orden.
     var parteOrden = (datos.pagos || []).find(function (p) { return p.forma === "ORDEN_COMPRA"; });
     var orden = !!parteOrden || datos.venta.forma_pago === "ORDEN_COMPRA" || datos.orden_compra;

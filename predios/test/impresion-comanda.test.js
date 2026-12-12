@@ -59,14 +59,30 @@ test("comanda imprime cliente y preparación completos en un único trabajo", as
 
 test("con comanda apagada imprime una sola copia del ticket", async () => {
   const s = impresora();
-  await s.P.imprimirTicket({ ...ticket, imprimir_comanda: false });
+  await s.P.imprimirTicket({ ...ticket, venta: { ...ticket.venta, codigo_pago: "0001" }, imprimir_comanda: false });
   assert.equal(s.trabajos.length, 1);
   const contenido = texto(s.trabajos[0].body);
   assert.doesNotMatch(contenido, /COMANDA/);
+  assert.match(contenido, /CODIGO DE PAGO: 0001/);
   assert.equal(contenido.split("MILANESA CON GUARNICION").length - 1, 1);
 });
 
 function partes(doc) { return doc.body.hijos[0].hijos.map(texto); }
+
+test("la liquidación por QR identifica el pago y reserva la autorización para haberes", async () => {
+  const s = impresora();
+  s.P.f.pct = n => n + " %";
+  const liquidacion = { id: 14, forma_pago: "QR", estado: "PAGADA", total_consumos: 12000, total: 10800,
+    porcentaje_descuento: 10, cuotas: 1, valor_cuota: 10800 };
+  await s.P.imprimirLiquidacion({ liquidacion });
+  const qr = texto(s.trabajos[0].body);
+  assert.match(qr, /PAGADA.*Detalle de consumos.*Descuento \(10 %\).*10\.800,00.*Forma de pago QR/);
+  assert.doesNotMatch(qr, /haberes|Autorización de descuento|Cuotas/i);
+  await s.P.imprimirLiquidacion({ liquidacion: { ...liquidacion, forma_pago: "DESCUENTO_HABERES",
+    estado: "PENDIENTE", cuotas: 3, valor_cuota: 3600 } });
+  const planilla = texto(s.trabajos[1].body);
+  assert.match(planilla, /PENDIENTE DE PAGO.*Forma de pago Descuento de haberes.*Cuotas 3 de.*Autorización de descuento/);
+});
 
 const recepcion = {
   ...ticket, recepcion: true, ancho: 58,
@@ -98,30 +114,29 @@ test("Recepción imprime en un solo trabajo el original para Recepción y el dup
     assert.match(copia, /Carbón 1,250 kg \$ 2\.?000,00\/kg/);
     assert.match(copia, /Total \$ 6\.?500,00/);
     assert.match(copia, /Efectivo \$ 2\.?000,00 · Descuento por planilla \$ 4\.?500,00/);
-    assert.match(copia, /Recibido \$ 3\.?000,00 · Vuelto \$ 1\.?000,00/);
+    assert.doesNotMatch(copia, /Recibido|Vuelto/);
     assert.match(copia, /Parcela 12/);
-    assert.match(copia, /Descuento por planilla de \$ 4\.?500,00/);
-    assert.doesNotMatch(copia, /Orden de compra|Saldo disponible/);
-    assert.match(copia, /Autorizo el descuento de cuatro mil quinientos pesos\. Firma Aclaración/);
+    assert.equal(copia.match(/Descuento por planilla/g).length, 1);
+    assert.doesNotMatch(copia, /Orden de compra|Saldo disponible|Autorizo|Firma|Aclaración/);
   }
 });
 
-test("las dos copias de una planilla manual identifican a la persona y autorizan sólo la parte por planilla", async () => {
-  const { autorizacionDescuento } = require("../lib/autorizacion-descuento");
-  const empresa = { ...recepcion.empresa, texto_autorizacion: autorizacionDescuento({}, 4500) };
+test("Recepción reimprime el descuento por planilla como un medio de pago, sin formulario ni firma", async () => {
+  const venta = { ...recepcion.venta, forma_pago: "DESCUENTO", importe_haberes: 6500, recibido: null, vuelto: null };
   for (const [dni, legajo, identificacion] of [["32111222", null, "DNI 32.111.222"], [null, "M-313", "Legajo M-313"]]) {
     const s = impresora();
     const afiliado = { id: null, nombre: "Luz Prado", dni, legajo, departamental: null, disponible: null };
-    await s.P.imprimirTicket({ ...recepcion, afiliado, empresa });
+    await s.P.imprimirTicket({ ...recepcion, afiliado, venta, pagos: [{ forma: "DESCUENTO", importe: 6500 }] }, { reimpresion: true });
     const copias = partes(s.trabajos[0]);
     assert.equal(copias.length, 2);
     for (const copia of copias) {
       assert.ok(copia.includes("Luz Prado · " + identificacion));
       assert.doesNotMatch(copia, dni ? /Legajo/ : /DNI/);
       assert.match(copia, /Total \$ 6\.?500,00/);
-      assert.match(copia, /Descuento por planilla de \$ 4\.?500,00/);
-      assert.match(copia, /autorizar expresamente .*CUATRO MIL QUINIENTOS PESOS .*Firma Aclaración/);
-      assert.doesNotMatch(copia, /Saldo disponible|SEIS MIL|undefined|null/);
+      assert.match(copia, /REIMPRESIÓN/);
+      assert.match(copia, /Pago ·\s+Descuento por planilla/);
+      assert.equal(copia.match(/Descuento por planilla/g).length, 1);
+      assert.doesNotMatch(copia, /Autorizo|Firma|Aclaración|Saldo disponible|Efectivo|undefined|null/);
     }
   }
 });
@@ -142,7 +157,8 @@ test("Recepción en A4 separa las copias con un corte y reimprime el DNI manual 
   for (const copia of [original, duplicado]) {
     assert.match(copia, /REIMPRESIÓN/);
     assert.match(copia, /DNI 32\.333\.444/);
-    assert.match(copia, /Código de pago 0001/);
+    assert.match(copia, /Pago ·\s+QR/);
+    assert.doesNotMatch(copia, /Código de pago|0001/);
     assert.doesNotMatch(copia, /Saldo disponible|Firma|Legajo|undefined/);
   }
 });

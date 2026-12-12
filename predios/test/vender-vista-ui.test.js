@@ -393,9 +393,10 @@ test("Recepción distingue el legajo manual del DNI y conserva el borrador", asy
   assert.equal(s.boton("Cobrar").disabled, false);
   await s.abrir();
   assert.equal(s.contenedor().querySelector("#nombre-cliente").value, "Paz Ríos");
-  assert.match(s.textos(), /firme el original/);
-  s.boton("Transferencia").click();
+  assert.match(s.textos(), /planilla a mano/);
   assert.doesNotMatch(s.textos(), /firme el original/);
+  s.boton("Transferencia").click();
+  assert.doesNotMatch(s.textos(), /planilla a mano/);
   await s.tecla("F9");
   assert.deepEqual({ ...s.escrituras[0].cuerpo.cliente }, { legajo: "123456", nombre: "Paz Ríos" });
 });
@@ -409,7 +410,7 @@ test("Recepción cobra por planilla con DNI fuera del padrón al completar el no
   s.boton("Cambiar").click();
   assert.equal(s.contenedor().querySelector(".venta-cliente").querySelector("input").value, "34.567.890");
   await s.identificar("34.567.891");
-  assert.match(s.textos(), /Verificá el DNI o legajo.*solo en Recepción, fuera del padrón.*firme el original/);
+  assert.match(s.textos(), /Verificá el DNI o legajo.*planilla a mano.*solo en Recepción, fuera del padrón/);
   const nombre = s.contenedor().querySelector("#nombre-cliente");
   nombre.value = "María"; nombre.disparar("input");
   await s.tecla("F9");
@@ -434,7 +435,7 @@ test("Recepción permite una parte por planilla con un legajo fuera del padrón"
   dividir.checked = true; dividir.disparar("change");
   const segundo = s.contenedor().querySelector("#segundo-pago");
   segundo.value = "DESCUENTO"; segundo.disparar("change");
-  assert.match(s.textos(), /firme el original/);
+  assert.match(s.textos(), /planilla a mano/);
   assert.equal(s.boton("Cobrar").disabled, true, "falta distribuir los importes");
   const parte = s.contenedor().querySelector("#parte-pago");
   parte.value = "400"; parte.disparar("input");
@@ -453,7 +454,8 @@ test("la planilla de Recepción usa los datos del afiliado sin exigirle cupo ni 
   s.boton("Descuento por planilla").click();
   assert.equal(s.contenedor().querySelector("#nombre-cliente"), null);
   assert.equal(s.boton("Cobrar").disabled, false);
-  assert.match(s.textos(), /Sol Paz.*no consume el cupo de Gestión.*firme el original/);
+  assert.match(s.textos(), /Sol Paz.*planilla a mano.*no consume el cupo de Gestión/i);
+  assert.doesNotMatch(s.textos(), /firme el original/);
   assert.doesNotMatch(s.textos(), /Disponible|habilitada/);
   assert.doesNotMatch(s.almacen.get("predio.venta.7"), /habilitado_descuento|disponible/);
   await s.tecla("F9");
@@ -649,7 +651,7 @@ test("Recepción combina planilla y Saldo con la identidad del huésped, sin con
   segundo.value = "DESCUENTO"; segundo.disparar("change");
   const parte = s.contenedor().querySelector("#parte-pago");
   parte.value = "300"; parte.disparar("input");
-  assert.match(s.textos(), /Ana Pérez.*firme el original/);
+  assert.match(s.textos(), /Ana Pérez.*planilla a mano/);
   assert.ok(!s.pedidos.some((u) => u.startsWith("/afiliados/")));
   await s.tecla("F9");
   const venta = s.escrituras[0].cuerpo;

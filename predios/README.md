@@ -233,10 +233,11 @@ En **Recepción de Miramar** cada venta identifica a la persona.
    sin crear una ficha. Al cobrar con **Saldo** se usan los datos del huésped elegido.
 2. Para **Descuento por planilla**, la ficha sólo completa los datos del ticket.
    Si la persona no figura, elegí **Cargar nombre y apellido**. Verificá el
-   DNI o legajo y pedile que firme el original. La planilla de Recepción se
-   registra por separado, incluso cuando la persona tiene cupo cero o no tiene
-   habilitadas las órdenes de compra. En pagos divididos se autoriza sólo el
-   importe por planilla. Si se combina con **Saldo**, se identifica al huésped
+   DNI o legajo y completá la planilla a mano por el importe que corresponda.
+   El ticket es el comprobante de la venta. Indica el medio de pago y, si
+   son dos, el importe de cada uno. La autorización y la firma van en la
+   planilla aparte. La venta se registra aun si la persona tiene cupo cero
+   o no tiene habilitadas las órdenes de compra. Si se combina con **Saldo**, se identifica al huésped
    elegido y sólo la parte de saldo se debita de su estadía.
 3. Al cobrar o reimprimir salen juntos el **original para Recepción** y el
    **duplicado para la persona**. En **Gestión → Bocas y cajas → caja de Recepción
@@ -258,6 +259,14 @@ entre estas bocas y sólo se descuenta la parte pagada con orden de compra.
 Al anular la venta o liquidar las órdenes en Gestión se libera ese importe.
 No hace falta una estadía. **Saldo** sigue usando la cuenta del huésped y no
 se combina con órdenes de compra.
+
+Para cerrar la cuenta de las órdenes, buscá la ficha en **Gestión → Afiliados**.
+En **Cierre de cuenta corriente**, elegí la forma de pago, el porcentaje de
+descuento si corresponde y la cantidad de cuotas. Si recibiste el pago,
+marcá **Ya pagó**. En efectivo podés elegir la caja donde registrar el ingreso.
+Verificá el medio, el importe y el estado en el resumen antes de tocar
+**Generar e imprimir**. Si no marcaste **Ya pagó**, la liquidación queda
+pendiente. El descuento de haberes siempre queda pendiente de la departamental.
 
 - **Opciones de cobro por boca** (Gestión → Bocas y cajas → la boca): «Cobrar por
   transferencia», «Dividir el cobro en dos medios de pago» y «Alquileres por día». Vienen

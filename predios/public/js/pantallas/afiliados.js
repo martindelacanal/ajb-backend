@@ -227,7 +227,7 @@
       c.appendChild(h("div.grilla.grilla-4",
         P.cifra(usaOrdenes() ? "Cupo para órdenes de compra" : "Límite de descuento", P.f.pesos(disp.limite),
           disp.habilitado ? (usaOrdenes() ? "Habilitado para órdenes" : "Habilitado para descuento") : "No habilitado"),
-        P.cifra("Consumido sin liquidar", P.f.pesos(disp.pendiente), d.pendiente_liquidar.cantidad + " compra(s) con descuento"),
+        P.cifra("Consumido sin liquidar", P.f.pesos(disp.pendiente), d.pendiente_liquidar.cantidad + (usaOrdenes() ? " compra(s) con orden" : " compra(s) con descuento")),
         P.cifra("Disponible", h("span" + (disp.disponible <= 0 ? ".negativo" : ""), P.f.pesos(disp.disponible)), disp.disponible <= 0 ? "Tiene que pagar de otra forma" : "Para seguir consumiendo"),
         P.cifra("Consumos totales", P.f.pesos(d.consumos.reduce(function (s, x) { return s + x.total; }, 0)), d.consumos.map(function (x) { return (P.FORMAS[x.forma_pago] || x.forma_pago) + ": " + x.cantidad; }).join(" · ") || "Sin consumos")));
 
@@ -239,59 +239,85 @@
             Number(e.activo) ? P.chip(ahora ? "En curso" : e.estado || "Vigente", ahora ? "CONFIRMADA" : "DESPACHADA") : P.chip(e.estado || "Sin reserva", "VENCIDO"));
         })) : h("p.texto-3", "No tiene estadías registradas (afiliado cargado a mano o sin reservas en el predio).")));
 
-      // Pago de consumos con descuento
+      // Cierre de la cuenta del afiliado. El medio de pago se elige al liquidar.
       var pendiente = d.pendiente_liquidar;
+      var titulo = usaOrdenes() ? "Cierre de cuenta corriente" : "Pago de los consumos con descuento";
       var zonaPago = h("div.hoja.hoja-cuerpo", { style: { marginTop: "16px" } });
       c.appendChild(zonaPago);
       if (!pendiente.cantidad) {
-        zonaPago.appendChild(h("h2.seccion-titulo", "Pago de los consumos con descuento"));
-        zonaPago.appendChild(h("p.texto-3", { style: { marginBottom: 0 } }, "No tiene consumos con descuento de haberes pendientes de liquidar."));
+        zonaPago.appendChild(h("h2.seccion-titulo", titulo));
+        zonaPago.appendChild(h("p.texto-3", { style: { marginBottom: 0 } }, usaOrdenes()
+          ? "No tiene órdenes de compra pendientes de liquidar." : "No tiene consumos con descuento de haberes pendientes de liquidar."));
       } else {
-        var forma = P.segmentado(FORMAS_LIQ, "DESCUENTO_HABERES", function () { actualizar(); });
+        // Una etiqueta por opción. Una etiqueta común a todos los botones
+        // volvía a activar el primero al tocar el espacio entre ellos.
+        var medios = FORMAS_LIQ.map(function (op) {
+          return h("input", { type: "radio", name: "forma-liquidacion", value: op.valor,
+            checked: op.valor === "DESCUENTO_HABERES", onchange: actualizar });
+        });
+        var selectorForma = h("fieldset.liquidacion-formas", h("legend.campo-etiqueta", "Forma de pago"),
+          h("div", FORMAS_LIQ.map(function (op, i) {
+            return h("label", medios[i], h("span", op.texto));
+          })));
         var pct = P.input({ inputmode: "decimal", valor: "0" });
         pct.style.textAlign = "right";
-        var cuotas = P.select(Array.apply(null, { length: 12 }).map(function (_x, i) { return { valor: i + 1, texto: (i + 1) + (i ? " cuotas" : " cuota") }; }), 1);
-        var pagada = P.check("Ya pagó", false, "Si paga ahora (efectivo, tarjeta, QR o transferencia).", function () { actualizar(); });
+        var cuotas = P.select(Array.apply(null, { length: 12 }).map(function (_x, i) { return { valor: i + 1, texto: i ? (i + 1) + " cuotas" : "Un pago" }; }), 1);
+        var pagada = P.check("Ya pagó", false, "Marcá esta opción solo si recibiste el pago. Si queda sin marcar, la liquidación queda pendiente.", actualizar);
         var recibo = P.input({ max: 40, placeholder: "N° de recibo (opcional)" });
         var cajaSel = P.select([], "", { vacio: "No registrar en caja" });
         P.opciones("cajas").then(function (ops) { ops.forEach(function (o) { cajaSel.appendChild(h("option", { value: o.valor }, o.texto)); }); });
         var obs = P.input({ max: 250, placeholder: "Opcional" });
-        var calculo = h("div.resumen-cuentas");
-        var zonaPagada = h("div.grilla.grilla-2", P.campo("Recibo", recibo), P.campo("Cobro en efectivo en la caja", cajaSel));
-        [pct].forEach(function (i) { i.addEventListener("input", actualizar); });
+        var calculo = h("div.resumen-cuentas", { "aria-live": "polite" });
+        var campoCaja = P.campo("Cobro en efectivo en la caja", cajaSel);
+        var zonaPagada = h("div.grilla.grilla-2", P.campo("Recibo", recibo), campoCaja);
+        pct.addEventListener("input", actualizar);
         cuotas.addEventListener("change", actualizar);
         function valores() {
-          var p = Math.min(100, Math.max(0, P.numeroDe(pct.value) || 0));
+          var forma = FORMAS_LIQ.find(function (_op, i) { return medios[i].checked; });
+          var haberes = forma && forma.valor === "DESCUENTO_HABERES";
+          var cobrado = !!forma && !haberes && pagada.input.checked;
+          var p = pct.value.trim() ? P.importeDe(pct.value) : 0;
+          var error = !forma ? "Elegí una forma de pago." :
+            !Number.isFinite(p) || p > 100 ? "Ingresá un descuento entre 0 y 100 con hasta dos decimales." : null;
           var total = P.redondear(pendiente.total * (1 - p / 100));
           var n = Number(cuotas.value) || 1;
-          return { pct: p, total: total, cuotas: n, cuota: P.redondear(total / n) };
+          return { forma: forma, error: error, haberes: haberes, pagada: cobrado, enCaja: cobrado && forma.valor === "EFECTIVO",
+            pct: p, total: total, cuotas: n, cuota: P.redondear(total / n) };
         }
         function actualizar() {
           var v = valores();
-          var esHaberes = forma.valor() === "DESCUENTO_HABERES";
-          pagada.hidden = esHaberes;
-          if (esHaberes) pagada.input.checked = false;
-          zonaPagada.hidden = esHaberes || !pagada.input.checked;
+          pagada.hidden = !v.forma || v.haberes;
+          if (pagada.hidden) pagada.input.checked = false;
+          zonaPagada.hidden = !v.pagada;
+          campoCaja.hidden = !v.enCaja;
+          if (!v.enCaja) cajaSel.value = "";
+          if (v.error) {
+            P.reemplazar(calculo, h("span.negativo", v.error));
+            return;
+          }
           P.reemplazar(calculo,
-            h("div", h("span", "Consumido (" + pendiente.cantidad + " compras, " + P.f.fecha(pendiente.desde) + " al " + P.f.fecha(pendiente.hasta) + ")"), h("strong.dinero", P.f.pesos(pendiente.total))),
+            h("div", h("span", "Forma de pago"), h("strong", v.forma.texto)),
+            h("div", h("span", "Al generar"), h("strong", v.pagada ? "Pagada" : v.haberes ? "Pendiente de la departamental" : "Pendiente de pago")),
+            h("div", h("span", "Consumido (" + pendiente.cantidad + (pendiente.cantidad === 1 ? " compra" : " compras") + ")"), h("strong.dinero", P.f.pesos(pendiente.total))),
             v.pct ? h("div", h("span", "Descuento " + P.f.pct(v.pct)), h("strong.dinero", "− " + P.f.pesos(pendiente.total - v.total))) : null,
             h("div.fuerte", h("span", "Total a pagar"), h("span.dinero", P.f.pesos(v.total))),
-            h("div.fuerte", h("span", v.cuotas + (v.cuotas === 1 ? " cuota de" : " cuotas de")), h("span.dinero", P.f.pesos(v.cuota))));
+            v.cuotas > 1 ? h("div.fuerte", h("span", v.cuotas + " cuotas de"), h("span.dinero", P.f.pesos(v.cuota))) : null);
         }
-        zonaPago.appendChild(h("div.fila-separada", h("h2.seccion-titulo", "Pago de los consumos con descuento"), P.chip(P.f.pesos(pendiente.total) + " pendientes", "PENDIENTE")));
-        zonaPago.appendChild(h("p.texto-3", "Elegí cómo paga lo que consumió con descuento de haberes. Al generar, se imprime el comprobante para llevar a la sede de su departamental."));
-        zonaPago.appendChild(h("div.grilla", { style: { gridTemplateColumns: "minmax(0,1.3fr) minmax(260px,1fr)", alignItems: "start" } },
+        zonaPago.appendChild(h("div.fila-separada", h("h2.seccion-titulo", titulo), P.chip(P.f.pesos(pendiente.total) + " pendientes", "PENDIENTE")));
+        zonaPago.appendChild(h("p.texto-3", (usaOrdenes() ? "Órdenes de compra" : "Consumos") + " del " + P.f.fecha(pendiente.desde) + " al " + P.f.fecha(pendiente.hasta) + ". Elegí cómo paga el afiliado."));
+        zonaPago.appendChild(h("div.grilla.liquidacion-cierre",
           h("div.columna",
-            P.campo("Forma de pago", forma),
-            h("div.grilla.grilla-2", P.campo("Descuento (%)", pct, { ayuda: "Por ejemplo, por pagar en efectivo." }), P.campo("Cantidad de cuotas", cuotas)),
+            selectorForma,
+            h("div.grilla.grilla-2", P.campo("Descuento (%)", pct), P.campo("Cantidad de cuotas", cuotas)),
             pagada, zonaPagada, P.campo("Observaciones", obs)),
           h("div.columna", calculo,
             P.btn("Generar e imprimir", { tipo: "primario", grande: true, icono: "imprimir", onclick: function (ev) {
               var v = valores();
+              if (v.error) { (v.forma ? pct : medios[0]).focus(); P.aviso(v.error, "error"); return; }
               P.ejecutar(ev.currentTarget, function () {
                 return P.post("/afiliados/" + id + "/liquidaciones", {
-                  forma_pago: forma.valor(), porcentaje_descuento: v.pct, cuotas: v.cuotas, pagada: pagada.input.checked,
-                  recibo: recibo.value, caja_id: cajaSel.value || null, observaciones: obs.value,
+                  forma_pago: v.forma.valor, porcentaje_descuento: v.pct, cuotas: v.cuotas, pagada: v.pagada,
+                  recibo: v.pagada ? recibo.value : "", caja_id: v.enCaja && cajaSel.value ? cajaSel.value : null, observaciones: obs.value,
                 }).then(function (r) {
                   if (r.encolado) return;
                   P.aviso(r.mensaje, "ok");
