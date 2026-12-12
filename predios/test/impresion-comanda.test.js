@@ -105,6 +105,26 @@ test("Recepción imprime en un solo trabajo el original para Recepción y el dup
   }
 });
 
+test("las dos copias de una planilla manual identifican a la persona y autorizan sólo la parte por planilla", async () => {
+  const { autorizacionDescuento } = require("../lib/autorizacion-descuento");
+  const empresa = { ...recepcion.empresa, texto_autorizacion: autorizacionDescuento({}, 4500) };
+  for (const [dni, legajo, identificacion] of [["32111222", null, "DNI 32.111.222"], [null, "M-313", "Legajo M-313"]]) {
+    const s = impresora();
+    const afiliado = { id: null, nombre: "Luz Prado", dni, legajo, departamental: null, disponible: null };
+    await s.P.imprimirTicket({ ...recepcion, afiliado, empresa });
+    const copias = partes(s.trabajos[0]);
+    assert.equal(copias.length, 2);
+    for (const copia of copias) {
+      assert.ok(copia.includes("Luz Prado · " + identificacion));
+      assert.doesNotMatch(copia, dni ? /Legajo/ : /DNI/);
+      assert.match(copia, /Total \$ 6\.?500,00/);
+      assert.match(copia, /Descuento por planilla de \$ 4\.?500,00/);
+      assert.match(copia, /autorizar expresamente .*CUATRO MIL QUINIENTOS PESOS .*Firma Aclaración/);
+      assert.doesNotMatch(copia, /Saldo disponible|SEIS MIL|undefined|null/);
+    }
+  }
+});
+
 test("Recepción en A4 separa las copias con un corte y reimprime el DNI manual sin requerir afiliación", async () => {
   const s = impresora();
   await s.P.imprimirTicket({ ...ticket, recepcion: true, papel_recepcion: "A4",

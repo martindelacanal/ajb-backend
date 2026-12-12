@@ -7,7 +7,7 @@
 const U = require("../util");
 const N = require("../negocio");
 const { FORMAS_LIQUIDACION, construirWhere, LISTADOS, traducir } = require("../listados");
-const { exigirAdmin, disponibleAfiliado } = require("./comun");
+const { exigirAdmin, disponibleAfiliado, identificacionAfiliado } = require("./comun");
 
 const FORMAS_LIQ = FORMAS_LIQUIDACION.map((f) => f.valor);
 
@@ -26,8 +26,9 @@ async function buscar(ctx) {
   const identificacion = U.bool(ctx.query.identificacion);
   if (identificacion) {
     // El cajero ingresó un identificador, nunca buscar un nombre parecido.
-    where = "(a.dni = ? OR UPPER(a.legajo) = ? OR UPPER(a.legajo) = ?)";
-    params.push(/^\d{1,12}$/.test(numero) ? String(Number(numero)) : null, q.toUpperCase(), /^\d+$/.test(numero) ? numero : null);
+    const filtro = identificacionAfiliado(db, q);
+    where = filtro.sql;
+    params.push(...filtro.params);
   } else if (/^\d+$/.test(numero)) {
     where = "(a.dni = ? OR a.legajo = ? OR a.legajo = ?)";
     params.push(String(Number(numero)), numero, q);

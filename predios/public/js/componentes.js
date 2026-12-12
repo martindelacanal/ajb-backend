@@ -489,8 +489,10 @@
   // ------------------------------------------------------------------ tabla de listados
   var metas = {};
   P.metaListado = function (nombre) {
-    if (metas[nombre]) return Promise.resolve(metas[nombre]);
-    return P.get("/listados/" + nombre + "/meta").then(function (m) { metas[nombre] = m; return m; });
+    // Una misma PC puede pasar de Administración a un cajero sin recargar.
+    var clave = (P.estado?.sesion?.usuario?.rol || "") + ":" + nombre;
+    if (metas[clave]) return Promise.resolve(metas[clave]);
+    return P.get("/listados/" + nombre + "/meta").then(function (m) { metas[clave] = m; return m; });
   };
 
   var siguienteTabla = 0;
@@ -843,7 +845,11 @@
     function columnasVisibles() {
       var ocultas = opciones.columnasOcultas || [];
       var forzadas = opciones.columnasVisibles || [];
-      return meta.columnas.filter(function (c) { return forzadas.indexOf(c.clave) >= 0 || (!c.oculta && ocultas.indexOf(c.clave) < 0); });
+      return meta.columnas.filter(function (c) {
+        var filtro = c.visibleConFiltro;
+        var mostrar = !c.oculta || (filtro && estado.filtros[filtro.clave] === filtro.valor);
+        return forzadas.indexOf(c.clave) >= 0 || (mostrar && ocultas.indexOf(c.clave) < 0);
+      });
     }
 
     function pintar(datos) {
@@ -943,7 +949,10 @@
     cargarMeta().then(function (m) {
       meta = Object.assign({ filtros: [], resumen: [], columnas: [] }, m);
       Object.keys(estado.filtros).forEach(function (clave) {
-        if (!meta.filtros.some(function (f) { return f.clave === clave; })) delete estado.filtros[clave];
+        var filtro = meta.filtros.find(function (f) { return f.clave === clave; });
+        if (!filtro || (filtro.tipo === "opciones" && !filtro.opciones.some(function (o) {
+          return String(o.valor) === String(estado.filtros[clave]);
+        }))) delete estado.filtros[clave];
       });
       armarBarra();
       cargar();

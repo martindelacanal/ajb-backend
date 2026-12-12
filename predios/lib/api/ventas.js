@@ -13,7 +13,7 @@ const OpcionesBoca = require("../opciones-boca");
 const { emitirAviso } = require("../avisos");
 const { autorizacionDescuento } = require("../autorizacion-descuento");
 const { FORMAS_PAGO } = require("../listados");
-const { ROLES_GESTION_CAJA, esAdmin, esSupervisor, puedeGestionarCajas, bocasDe, exigirPuesto, exigirBoca, autorizar, disponibleAfiliado, turnoDeCaja } = require("./comun");
+const { ROLES_GESTION_CAJA, esAdmin, esSupervisor, puedeGestionarCajas, bocasDe, exigirPuesto, exigirBoca, autorizar, identificacionAfiliado, disponibleAfiliado, turnoDeCaja } = require("./comun");
 
 const FORMAS = FORMAS_PAGO.map((f) => f.valor);
 const MAX_DIAS = 365;
@@ -173,7 +173,17 @@ async function identificarCliente(t, ctx, pagos, recepcion) {
   } else if (recepcion) {
     if (id && cliente) throw U.error("Elegí una sola persona para la venta.");
     id = cliente?.afiliado_id || id;
-    if (!id) persona = clienteManual(cliente);
+    if (!id) {
+      persona = clienteManual(cliente);
+      if (planilla) {
+        // La planilla manual sólo pertenece a esta venta. Revalidar dentro de la
+        // transacción evita eludir un bloqueo o cupo si cambió el padrón.
+        const filtro = identificacionAfiliado(t, persona.dni || persona.legajo);
+        const existe = await t.get(`SELECT a.id FROM predio_afiliado a WHERE a.predio_id = ? AND ${filtro.sql} LIMIT 1${t.forUpdate}`,
+          [ctx.pid, ...filtro.params]);
+        if (existe) throw U.error("El DNI o legajo figura en el padrón. Tocá Cambiar y volvé a buscarlo para usar su ficha.", 409);
+      }
+    }
   }
   let departamental = null;
   let disponible = null;
@@ -188,7 +198,7 @@ async function identificarCliente(t, ctx, pagos, recepcion) {
         { codigo: "SIN_DISPONIBLE", disponible: disp.disponible });
       disponible = U.redondear(disp.disponible - planilla.importe);
     } else if (!recepcion) disponible = (await disponibleAfiliado(t, ctx, persona.id)).disponible;
-  } else if (planilla) {
+  } else if (planilla && (!recepcion || pagoSaldo)) {
     throw U.error("Para descontar por planilla elegí un afiliado habilitado en Gestión > Afiliados.");
   }
   if (recepcion && ![persona.dni, persona.legajo].some(n => /\d/.test(n || ""))) throw U.error("El cliente necesita DNI o legajo.");

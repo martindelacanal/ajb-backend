@@ -377,12 +377,73 @@ test("Recepción distingue el legajo manual del DNI y conserva el borrador", asy
   const nombre = s.contenedor().querySelector("#nombre-cliente");
   nombre.value = "Paz Ríos"; nombre.disparar("input");
   s.boton("Descuento por planilla").click();
-  assert.equal(s.boton("Cobrar").disabled, true, "un cliente fuera del padrón no puede descontar de haberes");
+  assert.equal(s.boton("Cobrar").disabled, false);
   await s.abrir();
   assert.equal(s.contenedor().querySelector("#nombre-cliente").value, "Paz Ríos");
+  assert.match(s.textos(), /firme el original/);
   s.boton("Transferencia").click();
+  assert.doesNotMatch(s.textos(), /firme el original/);
   await s.tecla("F9");
   assert.deepEqual({ ...s.escrituras[0].cuerpo.cliente }, { legajo: "123456", nombre: "Paz Ríos" });
+});
+
+test("Recepción cobra por planilla con DNI fuera del padrón al completar el nombre y apellido", async () => {
+  const s = await abrirRecepcion();
+  s.boton("Descuento por planilla").click();
+  await s.tecla("F9");
+  assert.deepEqual(s.escrituras, []);
+  await s.identificar("34.567.890");
+  s.boton("Cambiar").click();
+  assert.equal(s.contenedor().querySelector(".venta-cliente").querySelector("input").value, "34.567.890");
+  await s.identificar("34.567.891");
+  assert.match(s.textos(), /Verificá el DNI o legajo.*solo en Recepción, fuera del padrón.*firme el original/);
+  const nombre = s.contenedor().querySelector("#nombre-cliente");
+  nombre.value = "María"; nombre.disparar("input");
+  await s.tecla("F9");
+  assert.deepEqual(s.escrituras, []);
+  nombre.value = "María Lago"; nombre.disparar("input");
+  assert.equal(s.boton("Cobrar").disabled, false);
+  assert.doesNotMatch(s.textos(), /Disponible por planilla/);
+  await s.tecla("F9");
+  assert.deepEqual(s.escrituras.map((e) => e.url), ["/ventas", "/ventas/9/impresion"]);
+  const { cliente, pagos, forma_pago } = s.escrituras[0].cuerpo;
+  assert.deepEqual({ ...cliente }, { dni: "34567891", nombre: "María Lago" });
+  assert.equal(forma_pago, "DESCUENTO");
+  assert.deepEqual(Array.from(pagos, (p) => [p.forma, p.importe]), [["DESCUENTO", 1500]]);
+});
+
+test("Recepción permite una parte por planilla con un legajo fuera del padrón", async () => {
+  const s = await abrirRecepcion();
+  await s.identificar("L-84/1");
+  const nombre = s.contenedor().querySelector("#nombre-cliente");
+  nombre.value = "Paz Ríos"; nombre.disparar("input");
+  const dividir = s.contenedor().querySelector("#dividir-pago");
+  dividir.checked = true; dividir.disparar("change");
+  const segundo = s.contenedor().querySelector("#segundo-pago");
+  segundo.value = "DESCUENTO"; segundo.disparar("change");
+  assert.match(s.textos(), /firme el original/);
+  assert.equal(s.boton("Cobrar").disabled, true, "falta distribuir los importes");
+  const parte = s.contenedor().querySelector("#parte-pago");
+  parte.value = "400"; parte.disparar("input");
+  await s.tecla("F9");
+  const { cliente, pagos, forma_pago } = s.escrituras[0].cuerpo;
+  assert.deepEqual({ ...cliente }, { legajo: "L-84/1", nombre: "Paz Ríos" });
+  assert.equal(forma_pago, "MIXTO");
+  assert.deepEqual(Array.from(pagos, (p) => [p.forma, p.importe]), [["EFECTIVO", 400], ["DESCUENTO", 1100]]);
+});
+
+test("un afiliado con descuento deshabilitado no pasa como cliente manual", async () => {
+  const s = await abrirRecepcion();
+  s.P.get = async () => ({ resultados: [{ id: 18, dni: "33456789", nombre: "Sol Paz", habilitado_descuento: false, disponible: 2500 }] });
+  await s.identificar("33456789");
+  s.boton("Descuento por planilla").click();
+  assert.equal(s.contenedor().querySelector("#nombre-cliente"), null);
+  assert.equal(s.boton("Cobrar").disabled, true);
+  assert.match(s.textos(), /no tiene habilitado el descuento/);
+  await s.tecla("F9");
+  assert.deepEqual(s.escrituras, []);
+  s.boton("Efectivo").click();
+  assert.equal(s.boton("Cobrar").disabled, false);
 });
 
 test("Recepción cobra por planilla al afiliado, incluso en un pago dividido, sin superar su disponible", async () => {

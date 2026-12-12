@@ -565,8 +565,10 @@
       }
       var cambiar = P.btn("Cambiar", { tipo: "texto", chico: true, onclick: function () {
         estado.cliente = null;
+        estado.identificador = a.numero || "";
         pintarTodo();
         buscarCliente.foco();
+        if (a.numero) buscarCliente.input.select();
       } });
       if (a.afiliado_id) {
         zonaAfiliado.appendChild(h("div.fila-separada",
@@ -584,8 +586,11 @@
       var nombre = P.input({ id: "nombre-cliente", valor: a.nombre, max: 160, requerido: true,
         alCambiar: function (v) { a.nombre = v; pintarTotales(); guardarBorrador(); } });
       nombre.addEventListener("keydown", function (ev) { if (ev.key === "Enter") { ev.preventDefault(); cobrar(); } });
+      var ayuda = usaPlanilla()
+        ? "Verificá el DNI o legajo. El descuento queda solo en Recepción, fuera del padrón. Pedí que firme el original."
+        : "Fuera del padrón. Estos datos quedan en la venta.";
       zonaAfiliado.appendChild(h("div.columna", h("div.fila", h("div.espacio", tipo), cambiar),
-        P.campo("Nombre y apellido", nombre, { requerido: true, ayuda: "Fuera del padrón. Estos datos quedan en la venta." })));
+        P.campo("Nombre y apellido", nombre, { requerido: true, ayuda: ayuda })));
     }
 
     var recibido = P.dinero({ placeholder: "Monto recibido" });
@@ -735,9 +740,10 @@
         var cliente = estado.cliente;
         var planilla = pagos.find(function (p) { return p.forma === "DESCUENTO"; });
         if (!cliente) problema = "Ingresá el DNI o legajo del cliente para cobrar.";
-        else if (planilla && !cliente.habilitado_descuento) problema = "Para descontar por planilla, elegí un afiliado habilitado o cambiá la forma de pago.";
+        else if (!cliente.afiliado_id) {
+          if (!nombreCompleto(cliente.nombre)) problema = "Completá el nombre y apellido del cliente.";
+        } else if (planilla && !cliente.habilitado_descuento) problema = "Este afiliado no tiene habilitado el descuento por planilla. Elegí otra forma de pago.";
         else if (planilla && planilla.importe > Number(cliente.disponible)) problema = "El importe por planilla supera el disponible de " + P.f.pesos(cliente.disponible) + ".";
-        else if (!cliente.afiliado_id && !nombreCompleto(cliente.nombre)) problema = "Completá el nombre y apellido del cliente.";
       }
       if(problema&&estado.items.length){zonaTotal.appendChild(h("p.texto-3",{"aria-live":"polite"},problema));habilitado=false;}
       botonCobrar.disabled = vista || !habilitado;

@@ -70,6 +70,19 @@ async function autorizar(t, ctx, tipo, { permisoId, referenciaId } = {}) {
   throw error("Necesitás la autorización del administrador", 403, { codigo: "SIN_AUTORIZACION", tipo });
 }
 
+// La búsqueda del cajero y la validación al cobrar deben reconocer el mismo
+// DNI o legajo, aun si se escribe con otros separadores o ceros a la izquierda.
+function identificacionAfiliado(db, texto) {
+  const clave = texto.replace(/[.\s/-]/g, "");
+  const legajo = "REPLACE(REPLACE(REPLACE(REPLACE(a.legajo, ' ', ''), '.', ''), '-', ''), '/', '')";
+  if (/^\d+$/.test(clave)) {
+    const numero = clave.replace(/^0+/, "");
+    const sinCeros = db.dialecto === "mysql" ? `TRIM(LEADING '0' FROM ${legajo})` : `LTRIM(${legajo}, '0')`;
+    return { sql: `(a.dni = ? OR ${sinCeros} = ?)`, params: [numero || null, numero] };
+  }
+  return { sql: `${db.buscar(legajo)} = ?`, params: [db.normParam(clave)] };
+}
+
 async function disponibleAfiliado(t, ctx, afiliadoId) {
   const fila = await t.get(
     `SELECT a.limite, a.habilitado_descuento,
@@ -101,5 +114,6 @@ module.exports = {
   exigirPuesto,
   turnoDeCaja,
   autorizar,
+  identificacionAfiliado,
   disponibleAfiliado,
 };

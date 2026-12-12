@@ -66,7 +66,7 @@ test("Recepción identifica cada venta y conserva al particular sólo en el comp
     { dni: "12345678", nombre: "  " }, { legajo: "x", nombre: "Ana Pérez" }, { legajo: "1", ...cliente }]) {
     await assert.rejects(post(caja, "/ventas", { ...venta, cliente: datos }), { status: 400 });
   }
-  await assert.rejects(post(caja, "/ventas", { ...venta, cliente, forma_pago: "DESCUENTO" }), /afiliado habilitado/);
+  await assert.rejects(post(caja, "/ventas", { ...venta, cliente: { ...cliente, nombre: "Ana" }, forma_pago: "DESCUENTO" }), /nombre y apellido/);
   assert.equal(await e.stock(e.recepcion, p.id), 4);
   const una = await post(caja, "/ventas", { ...venta, cliente: { ...cliente, dni: "30.111.222" } });
   assert.equal(una.ticket.recepcion, true);
@@ -83,6 +83,55 @@ test("Recepción identifica cada venta y conserva al particular sólo en el comp
   const otra = await post({ ...caja, codigoPredio: "PARADOR" }, "/ventas", venta);
   assert.ok(!otra.ticket.recepcion);
   assert.equal(otra.ticket.afiliado, null);
+});
+
+test("la planilla manual queda en la venta de Recepción, sin alta en el padrón ni cargos en otras bocas", async (t) => {
+  const e = await escenario(t);
+  const { db, admin, post, get, put } = e;
+  const caja = await e.turnoDe(e.cajaRecepcion, "Martina");
+  const otra = await e.turnoDe(e.cajaProveeduria, "Laura");
+  const p = await e.producto({ nombre: "Acampe", destino: "ALQUILER", precio_venta_manual: 1000 });
+  const venta = { items: [{ producto_id: p.id, cantidad: 1 }], forma_pago: "DESCUENTO", cliente, operacion: U.uuid() };
+  const una = await post(caja, "/ventas", venta);
+  assert.equal((await post(caja, "/ventas", venta)).id, una.id);
+  assert.deepEqual(una.ticket.afiliado, { ...cliente, legajo: null, id: null, disponible: null, departamental: null });
+  assert.equal(una.ticket.venta.importe_haberes, 1000);
+  const mixta = { ...venta, operacion: U.uuid(), cliente: { legajo: "114", nombre: "Luz Prado" }, forma_pago: "MIXTO",
+    pagos: [{ forma: "DESCUENTO", importe: 700 }, { forma: "EFECTIVO", importe: 300 }] };
+  const dos = await post(caja, "/ventas", mixta);
+  const copia = await post(caja, "/ventas/" + dos.id + "/impresion");
+  assert.deepEqual(copia.afiliado, { ...mixta.cliente, dni: null, id: null, disponible: null, departamental: null });
+  assert.equal(copia.venta.importe_haberes, 700);
+  assert.match(copia.empresa.texto_autorizacion, /SETECIENTOS PESOS/);
+  const resumen = (await get(caja, "/caja/estado")).resumen;
+  assert.equal(resumen.ventas_efectivo, 300);
+  assert.equal(resumen.ventas_por_forma.find(f => f.forma_pago === "DESCUENTO").total, 1700);
+  for (const tabla of ["predio_afiliado", "predio_liquidacion", "predio_estadia_mov", "predio_huesped"]) {
+    assert.equal((await db.get("SELECT COUNT(*) AS n FROM " + tabla)).n, 0, tabla);
+  }
+  await put(admin, "/bocas/" + e.proveeduria.id, { opciones: { alquileres: true, dividir: true } });
+  for (const ajena of [otra, { ...caja, codigoPredio: "PARADOR" }]) {
+    for (const pedido of [venta, mixta]) {
+      await assert.rejects(post(ajena, "/ventas", { ...pedido, operacion: U.uuid() }), /se liquida al salir/);
+    }
+  }
+  assert.deepEqual((await get(otra, "/afiliados/buscar", { q: "114", identificacion: 1 })).resultados, []);
+  await assert.rejects(get(otra, "/ventas/" + dos.id), { status: 403 });
+  assert.equal((await get(otra, "/listados/ventas")).filas.length, 0);
+  assert.equal((await post(admin, "/ventas/" + dos.id + "/anular", { motivo: "Cancelada" })).devolver_efectivo, 300);
+  const final = (await get(caja, "/caja/estado")).resumen;
+  assert.equal(final.ventas_efectivo, 0);
+  assert.equal(final.ventas_por_forma.find(f => f.forma_pago === "DESCUENTO").total, 1000);
+  // Si después llega la ficha del padrón, la planilla anterior sigue separada.
+  const af = await post(admin, "/afiliados", { ...cliente, legajo: "M-0045", limite: 500 });
+  assert.equal((await get(admin, "/afiliados/" + af.id)).disponible.disponible, 500);
+  assert.equal((await post(caja, "/ventas", venta)).id, una.id);
+  for (const q of ["30.111.222", "M-0045", "m0045", "030111222"]) {
+    assert.equal((await get(caja, "/afiliados/buscar", { q, identificacion: 1 })).resultados[0].id, af.id);
+    await assert.rejects(post(caja, "/ventas", { ...venta, operacion: U.uuid(), cliente: { legajo: q, nombre: "Ana Pérez" } }), /figura en el padrón/);
+  }
+  await put(admin, "/afiliados/" + af.id, { habilitado_descuento: false });
+  await assert.rejects(post(caja, "/ventas", { ...venta, operacion: U.uuid() }), /figura en el padrón/);
 });
 
 test("la planilla en Recepción usa el cupo vigente y liquida sólo su parte, incluso al reintentar", async (t) => {

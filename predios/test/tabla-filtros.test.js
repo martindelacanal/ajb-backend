@@ -185,6 +185,43 @@ test("los filtros recordados no cambian la caja fija ni introducen un cajero ocu
   }
 });
 
+test("al filtrar planillas manuales se ven los identificadores y el importe a descontar separado del total", async () => {
+  const s = pantalla();
+  s.P.get = async ruta => {
+    if (ruta.endsWith("/meta")) return listados.meta({ usuario: { rol: "ADMIN" }, codigoPredio: "MIRAMAR" }, "ventas");
+    return { filas: [{ id: 7, afiliado_legajo: "114", total: 1000, importe_haberes: 700 }],
+      total: 1, totales: { total: 1000, importe_haberes: 700 }, pagina: 1, paginas: 1, tam: 10 };
+  };
+  s.P.formatoCelda = (_, valor) => String(valor ?? "");
+  s.P.textoTabla = valor => valor;
+  const tabla = s.P.tabla({ listado: "ventas" });
+  const titulos = () => tabla.el.querySelectorAll("th").map(c => c.hijos[0]);
+  await resolver();
+  const originales = titulos();
+  assert.ok(originales.includes("Importe"));
+  tabla.fijarFiltro("afiliado", "planilla_manual"); await resolver();
+  assert.deepEqual(titulos().filter(t => !originales.includes(t)), ["Legajo", "DNI", "Planilla manual de Recepción"]);
+  const totales = tabla.el.querySelector("tfoot").querySelectorAll("td").map(c => c.hijos[0]);
+  assert.equal(totales[titulos().indexOf("Planilla manual de Recepción")], "700");
+  tabla.fijarFiltro("afiliado", ""); await resolver();
+  assert.deepEqual(titulos(), originales);
+});
+
+test("si cambia el rol en la misma PC, el cajero no hereda el filtro de planilla del administrador", async () => {
+  const s = pantalla();
+  const usuario = { rol: "ADMIN" };
+  s.P.estado = { sesion: { usuario } };
+  const get = s.P.get;
+  s.P.get = async ruta => ruta.endsWith("/meta") ? listados.meta({ usuario, codigoPredio: "MIRAMAR" }, "ventas") : get(ruta);
+  const admin = s.P.tabla({ listado: "ventas" }); await resolver();
+  admin.fijarFiltro("afiliado", "planilla_manual"); await resolver();
+  assert.equal(admin.parametros().f_afiliado, "planilla_manual");
+  usuario.rol = "CAJERO";
+  const cajero = s.P.tabla({ listado: "ventas" }); await resolver();
+  assert.equal(cajero.parametros().f_afiliado, undefined);
+  assert.ok(!cajero.el.querySelectorAll("option").some(op => op.value === "planilla_manual"));
+});
+
 test("los filtros programáticos se aplican plegados y Enter busca el texto actual sin perderlo al exportar", async () => {
   const s = pantalla();
   const t = s.P.tabla({ listado: "productos" }); await resolver();

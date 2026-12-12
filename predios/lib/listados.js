@@ -641,6 +641,14 @@ const ESTADOS_VENTA_LISTADO = [
   { valor: "ANULADA", texto: "Anulada" },
 ];
 
+async function bocasRecepcion(ctx) {
+  if (ctx.codigoPredio !== "MIRAMAR") return [];
+  const bocas = await ctx.db.all(`SELECT b.id, b.nombre, o.valor FROM predio_boca b
+    LEFT JOIN predio_config o ON o.predio_id = b.predio_id AND o.clave = CONCAT(?, b.id)
+    WHERE b.predio_id = ?`, [OpcionesBoca.PREFIJO, ctx.pid]);
+  return bocas.filter(b => OpcionesBoca.resolver(ctx, b.nombre, b.valor).recepcion).map(b => Number(b.id));
+}
+
 L.ventas = {
   titulo: "Ventas",
   from: `predio_venta v
@@ -703,6 +711,28 @@ L.ventas = {
       { titulo: "Ticket promedio", expr: "AVG(v.total)", tipo: "money" },
     ],
   },
+};
+
+// Sólo al pedir las planillas manuales: tanto el CSV completo como los resúmenes
+// separan del total del ticket lo que corresponde descontar. Una anulación se
+// puede consultar, pero no suma. Se conserva el alcance por bocas, caja o turno.
+const puedeVerPlanillasManuales = ctx => esAdmin(ctx) && ctx.codigoPredio === "MIRAMAR";
+const PLANILLA_MANUAL = {
+  valor: "planilla_manual", texto: "Planilla manual de Recepción",
+  sql: "v.afiliado_id IS NULL AND v.importe_haberes > 0",
+};
+const IMPORTE_PLANILLA = {
+  clave: "importe_haberes", titulo: PLANILLA_MANUAL.texto, tipo: "money", oculta: true,
+  expr: "CASE WHEN v.estado = 'CONFIRMADA' THEN v.importe_haberes ELSE 0 END",
+};
+const SUMA_PLANILLA = { ...IMPORTE_PLANILLA, expr: `SUM(${IMPORTE_PLANILLA.expr})` };
+const VENTAS_PLANILLA_MANUAL = {
+  ...L.ventas,
+  filtros: L.ventas.filtros.map(f => f.clave === "afiliado" ? { ...f, opciones: [...f.opciones, PLANILLA_MANUAL] } : f),
+  columnas: [...L.ventas.columnas, IMPORTE_PLANILLA].map(c => ["afiliado_dni", "afiliado_legajo", "importe_haberes"].includes(c.clave)
+    ? { ...c, visibleConFiltro: { clave: "afiliado", valor: PLANILLA_MANUAL.valor } } : c),
+  totales: [...L.ventas.totales, SUMA_PLANILLA],
+  resumen: { ...L.ventas.resumen, medidas: [...L.ventas.resumen.medidas, SUMA_PLANILLA] },
 };
 
 // Recibos y notas de crédito de la recepción (lib/comprobantes.js). El importe de una nota de crédito
@@ -1176,11 +1206,7 @@ L.cajas = {
   roles: ROLES_GESTION,
   // Mostrar, ordenar y exportar el papel efectivo también para las cajas anteriores a A5.
   async prepararColumnas(ctx, columnas) {
-    if (ctx.codigoPredio !== "MIRAMAR") return columnas;
-    const bocas = await ctx.db.all(`SELECT b.id, b.nombre, o.valor FROM predio_boca b
-      LEFT JOIN predio_config o ON o.predio_id = b.predio_id AND o.clave = CONCAT(?, b.id)
-      WHERE b.predio_id = ?`, [OpcionesBoca.PREFIJO, ctx.pid]);
-    const ids = bocas.filter(b => OpcionesBoca.resolver(ctx, b.nombre, b.valor).recepcion).map(b => Number(b.id));
+    const ids = await bocasRecepcion(ctx);
     if (!ids.length) return columnas;
     const expr = `CASE WHEN c.boca_id IN (${ids.join(",")}) AND COALESCE(c.ancho_ticket, 0) <> 210 THEN 148 ELSE c.ancho_ticket END`;
     return columnas.map(c => c.clave === "ancho_ticket" ? { ...c, expr } : c);
@@ -1391,7 +1417,12 @@ function convertirValor(col, v) {
 }
 
 async function ejecutar(ctx, nombre, query = {}) {
-  const def = L[nombre];
+  let def = L[nombre];
+  if (nombre === "ventas" && String(query.f_afiliado) === PLANILLA_MANUAL.valor) {
+    if (!puedeVerPlanillasManuales(ctx)) throw error("Sólo Administración de Miramar puede consultar las planillas manuales de Recepción.", 403);
+    const ids = await bocasRecepcion(ctx);
+    def = { ...VENTAS_PLANILLA_MANUAL, where: def.where + (ids.length ? ` AND v.boca_id IN (${ids.join(",")})` : " AND 1 = 0") };
+  }
   if (!def) throw error("El listado no existe", 404);
   if (def.roles && !def.roles.includes(ctx.usuario?.rol)) throw error("No tenés permiso para ver este listado", 403);
   const db = ctx.db;
@@ -1532,7 +1563,7 @@ function aCsv(titulos, filas) {
 }
 
 function meta(ctx, nombre) {
-  const def = L[nombre];
+  const def = nombre === "ventas" && puedeVerPlanillasManuales(ctx) ? VENTAS_PLANILLA_MANUAL : L[nombre];
   if (!def) throw error("El listado no existe", 404);
   if (def.roles && !def.roles.includes(ctx.usuario?.rol)) throw error("No tenés permiso para ver este listado", 403);
   const admin = esAdmin(ctx);
@@ -1541,6 +1572,7 @@ function meta(ctx, nombre) {
     titulo: def.titulo,
     columnas: def.columnas.filter((c) => !c.interna && (admin || !c.soloAdmin)).map((c) => ({
       clave: c.clave, titulo: c.titulo, tipo: c.tipo || "texto", oculta: !!c.oculta, signo: !!c.signo,
+      ...(c.visibleConFiltro ? { visibleConFiltro: c.visibleConFiltro } : {}),
       opciones: c.opciones ? c.opciones.map((o) => ({ valor: o.valor, texto: o.texto })) : undefined,
     })),
     filtros: (def.filtros || []).filter((f) => !f.oculto).map((f) => ({
