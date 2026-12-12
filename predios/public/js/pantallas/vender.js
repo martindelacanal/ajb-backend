@@ -17,7 +17,6 @@
     { valor: "TARJETA_CREDITO", texto: "Crédito", icono: "tarjeta" },
     { valor: "TRANSFERENCIA", texto: "Transferencia", icono: "transferencia" },
     { valor: "SALDO", texto: "Saldo", icono: "saldo" },
-    { valor: "DESCUENTO", texto: "Descuento por planilla", icono: "planilla" },
   ];
 
   function vacia() { return { items: [], huesped: null, forma: "EFECTIVO", recibido: "", codigo: "", nota: "" }; }
@@ -36,14 +35,27 @@
     }
     var opcionesBoca = puesto.opciones || { transferencia: true, dividir: true, alquileres: false };
     var recepcion = !!opcionesBoca.recepcion;
-    if (!recepcion && (estado.forma === "DESCUENTO" || estado.segunda === "DESCUENTO")) {
+    var ordenCompra = !recepcion && !!opcionesBoca.orden_compra;
+    if (!recepcion && usaPlanilla()) {
       if (estado.forma === "DESCUENTO") estado.forma = "SALDO";
       if (estado.segunda === "DESCUENTO") estado.segunda = "SALDO";
       estado.huesped = null;
     }
-    var formas = FORMAS.filter(function (f) {
-      return (f.valor !== "TRANSFERENCIA" || opcionesBoca.transferencia) && (f.valor !== "DESCUENTO" || recepcion);
-    });
+    if (!ordenCompra) {
+      if (estado.forma === "ORDEN_COMPRA") estado.forma = "EFECTIVO";
+      if (estado.segunda === "ORDEN_COMPRA") estado.segunda = null;
+    }
+    // Una planilla de Recepción se firma por esa venta. La orden de las otras
+    // bocas se descuenta del cupo que Administración asignó en Gestión.
+    var formas = FORMAS.filter(function (f) { return f.valor !== "TRANSFERENCIA" || opcionesBoca.transferencia; });
+    if (recepcion) formas.push({ valor: "DESCUENTO", texto: "Descuento por planilla", icono: "planilla" });
+    if (ordenCompra) formas.push({ valor: "ORDEN_COMPRA", texto: "Orden de compra", icono: "planilla" });
+    if (vista || (ordenCompra && estado.cliente && !estado.cliente.afiliado_id)) estado.cliente = null;
+    if (recepcion && estado.cliente) {
+      // Borradores anteriores a la separación de planillas y órdenes.
+      delete estado.cliente.habilitado_descuento;
+      delete estado.cliente.disponible;
+    }
     if (!opcionesBoca.transferencia) {
       if (estado.forma === "TRANSFERENCIA") estado.forma = "EFECTIVO";
       if (estado.segunda === "TRANSFERENCIA") estado.segunda = null;
@@ -51,7 +63,7 @@
     if (!opcionesBoca.dividir) estado.segunda = null;
     estado.items = (estado.items || []).filter(function (it) { return it && it.producto && (opcionesBoca.alquileres || !it.dias); });
     estado.items.forEach(function (it) { if (it.dias) { it.cantidad = Math.max(1, Math.round(it.cantidad) || 1); it.dias = Math.max(1, Math.round(it.dias) || 1); } });
-    if (estado.segunda === estado.forma) estado.segunda = null;
+    if (!segundaPermitida(estado.segunda)) estado.segunda = null;
     var ultimaVenta = datosPrevios ? datosPrevios.ultimaVenta : null;
     if (!ultimaVenta) {
       try { ultimaVenta = Number(sessionStorage.getItem("predio.ultima-venta." + puesto.caja_id)) || null; } catch (e) { /* nada */ }
@@ -489,8 +501,8 @@
     buscarHuesped.input.maxLength = 30;
     P.alSalir(buscarHuesped.limpiar);
 
-    // En Recepción una venta con saldo ya se identifica por el huésped. Para los
-    // demás cobros se busca por documento o legajo exacto, sin exigir una estadía.
+    // Recepción permite identificar a mano. Una orden necesita una ficha de
+    // Gestión. El saldo de estadía siempre se busca por huésped.
     function dniDe(texto) {
       var numero = texto.replace(/[.\s-]/g, "");
       return /^[1-9]\d{5,7}$/.test(numero) ? numero : null;
@@ -508,21 +520,25 @@
       abrirAlEnfocar: false, textoLibre: true,
       alCambiarTexto: function (texto) { estado.identificador = texto; guardarBorrador(); },
       buscar: function (texto) {
-        if (vista || !recepcion || usaSaldo() || !identificadorValido(texto)) return Promise.resolve([]);
-        return P.get("/afiliados/buscar" + P.qs({ q: texto, identificacion: 1 })).then(function (r) {
-          if (!r.resultados.length) return [{
+        if (vista || !pideCliente() || !identificadorValido(texto)) return Promise.resolve([]);
+        return P.get("/afiliados/buscar" + P.qs({ q: texto, identificacion: 1, recepcion: recepcion ? 1 : null })).then(function (r) {
+          if (recepcion && !r.resultados.length) return [{
             valor: "manual", texto: "Cargar nombre y apellido", detalle: texto + " no figura en el padrón.",
             dato: { numero: texto, tipo: dniDe(texto) ? "dni" : "legajo", nombre: "" }
           }];
           return r.resultados.map(function (a) {
-            return { valor: a.id, texto: a.nombre, detalle: identificacion(a),
-              dato: { afiliado_id: a.id, nombre: a.nombre, dni: a.dni, legajo: a.legajo,
-                habilitado_descuento: a.habilitado_descuento, disponible: a.disponible } };
+            var dato = { afiliado_id: a.id, nombre: a.nombre, dni: a.dni, legajo: a.legajo };
+            if (ordenCompra) {
+              dato.habilitado_descuento = a.habilitado_descuento;
+              dato.disponible = a.disponible;
+            }
+            return { valor: a.id, texto: a.nombre, detalle: identificacion(a), dato: dato };
           });
         });
       },
-      alEnterSinCoincidencia: function () {
-        P.aviso("Ingresá el DNI o legajo. Usá al menos un número y sólo letras, números, puntos, barras, espacios o guiones.", "error");
+      alEnterSinCoincidencia: function (texto) {
+        if (ordenCompra && identificadorValido(texto)) P.aviso("No encontramos ese DNI o legajo en Gestión > Afiliados. Revisalo o elegí otra forma de pago.", "error");
+        else P.aviso("Ingresá el DNI o legajo. Usá al menos un número y sólo letras, números, puntos, barras, espacios o guiones.", "error");
       },
       alElegir: function (opcion) {
         estado.cliente = opcion.dato;
@@ -539,17 +555,26 @@
 
     function datosCliente() {
       var a = estado.cliente;
-      if (!recepcion || usaSaldo() || !a) return;
+      if (!pideCliente() || !a) return;
       if (a.afiliado_id) return { afiliado_id: a.afiliado_id };
+      if (!recepcion) return;
       var datos = { nombre: a.nombre.trim() };
       if (a.tipo === "dni") datos.dni = dniDe(a.numero);
       else datos.legajo = a.numero;
       return datos;
     }
 
+    function avisoPlanilla() {
+      return recepcion && usaPlanilla()
+        ? h("div.campo-ayuda", "La planilla de Recepción no consume el cupo de Gestión. Pedí que firme el original.")
+        : null;
+    }
+
     function pintarCliente() {
       if (vista) {
-        zonaAfiliado.appendChild(h("div.texto-3.chico", "Al cobrar en Recepción se pide el DNI o legajo del cliente."));
+        zonaAfiliado.appendChild(h("div.texto-3.chico", recepcion
+          ? "Al cobrar en Recepción se pide el DNI o legajo del cliente."
+          : "Quien cobra busca al afiliado por DNI o legajo y verifica el disponible de su orden de compra."));
         return;
       }
       var a = estado.cliente;
@@ -558,8 +583,9 @@
           buscarCliente.limpiar();
           buscarCliente.input.value = estado.identificador || "";
         }
-        zonaAfiliado.appendChild(P.campo("DNI o legajo del cliente", buscarCliente.el, {
-          requerido: true, ayuda: "Presioná Enter para buscar. Si no figura, podés cargarlo a mano."
+        zonaAfiliado.appendChild(P.campo(recepcion ? "DNI o legajo del cliente" : "DNI o legajo del afiliado", buscarCliente.el, {
+          requerido: true, ayuda: recepcion ? "Presioná Enter para buscar. Si no figura, podés cargarlo a mano."
+            : "Presioná Enter para consultar el cupo de Gestión."
         }));
         return;
       }
@@ -572,8 +598,8 @@
       } });
       if (a.afiliado_id) {
         zonaAfiliado.appendChild(h("div.fila-separada",
-          h("div.espacio", h("strong", a.nombre), h("div.texto-3.chico", identificacion(a)),
-            usaPlanilla() && a.habilitado_descuento ? h("div.disponible", "Disponible por planilla " + P.f.pesos(a.disponible)) : null),
+          h("div.espacio", h("strong", a.nombre), h("div.texto-3.chico", identificacion(a)), avisoPlanilla(),
+            ordenCompra ? h("div.disponible", a.habilitado_descuento ? "Disponible para la orden " + P.f.pesos(a.disponible) : "Orden de compra no habilitada") : null),
           cambiar));
         return;
       }
@@ -640,7 +666,16 @@
     }
     function usaSaldo(){return estado.forma === "SALDO" || estado.segunda === "SALDO";}
     function usaPlanilla() { return estado.forma === "DESCUENTO" || estado.segunda === "DESCUENTO"; }
-    function pideCodigo() { return !estado.segunda && estado.forma !== "EFECTIVO" && !usaSaldo() && !usaPlanilla(); }
+    function usaOrden() { return estado.forma === "ORDEN_COMPRA" || estado.segunda === "ORDEN_COMPRA"; }
+    function pideCliente() { return !usaSaldo() && (recepcion || (ordenCompra && usaOrden())); }
+    function pideCodigo() { return !estado.segunda && estado.forma !== "EFECTIVO" && !usaSaldo() && !usaPlanilla() && !usaOrden(); }
+    function segundaPermitida(valor) {
+      if (valor === estado.forma) return false;
+      // El saldo se carga a un huésped y la orden a un afiliado. Sólo la planilla
+      // independiente de Recepción puede combinarse con saldo del mismo huésped.
+      return !((estado.forma === "SALDO" && valor === "ORDEN_COMPRA") ||
+        (estado.forma === "ORDEN_COMPRA" && valor === "SALDO"));
+    }
     function enfocarPersona() {
       var campo = zonaAfiliado.querySelector("input");
       if (campo) campo.focus();
@@ -648,16 +683,18 @@
     }
     function pintarAfiliado() {
       P.vaciar(zonaAfiliado);
-      zonaAfiliado.hidden = !recepcion && !usaSaldo();
+      zonaAfiliado.hidden = !pideCliente() && !usaSaldo();
+      if (!pideCliente()) {
+        estado.cliente = null;
+        estado.identificador = "";
+        buscarCliente.limpiar();
+      }
       if (!usaSaldo()) {
         estado.huesped = null;
         buscarHuesped.limpiar();
-        if (recepcion) pintarCliente();
+        if (pideCliente()) pintarCliente();
         return;
       }
-      estado.cliente = null;
-      estado.identificador = "";
-      buscarCliente.limpiar();
       // A distancia nadie está cobrando: el saldo de un huésped lo ve quien ya gestiona reservas y estadías.
       if (vista && !P.puedeGestionarReservas()) {
         estado.huesped = null;
@@ -666,7 +703,7 @@
       }
       if (!estado.huesped) zonaAfiliado.appendChild(P.campo("DNI o legajo del huésped", buscarHuesped.el));
       else zonaAfiliado.appendChild(h("div.columna", h("strong", estado.huesped.nombre + " · T-" + estado.huesped.reserva_id),
-        h("span", "Saldo: " + P.f.pesos(estado.huesped.saldo)), P.btn("Cambiar persona", { tipo: "texto", onclick: function () {
+        h("span", "Saldo: " + P.f.pesos(estado.huesped.saldo)), avisoPlanilla(), P.btn("Cambiar persona", { tipo: "texto", onclick: function () {
           estado.huesped = null; buscarHuesped.limpiar(); pintarTodo(); buscarHuesped.foco();
         }})));
     }
@@ -674,8 +711,9 @@
       P.vaciar(zonaFormas);
       zonaFormas.appendChild(h("h2", "Forma de pago"));
       zonaFormas.appendChild(h("div.formas", { style: { marginTop: "10px" } }, formas.map(function (f) {
-        return h("button.forma" + (f.valor === "DESCUENTO" ? ".forma-planilla" : ""), { type: "button", "aria-pressed": String(estado.forma === f.valor), onclick: function () {
-          estado.forma = f.valor; if(estado.segunda===f.valor)estado.segunda=null;
+        return h("button.forma" + (f.icono === "planilla" ? ".forma-planilla" : ""), { type: "button", "aria-pressed": String(estado.forma === f.valor), onclick: function () {
+          estado.forma = f.valor;
+          if (!segundaPermitida(estado.segunda)) estado.segunda = null;
           pintarTodo();
           if (enfocarPersona()) return;
           if (f.valor === "EFECTIVO") recibido.focus();
@@ -688,8 +726,9 @@
       P.vaciar(zonaPago);
       dividir.input.checked = !!estado.segunda;
       if(estado.segunda){
-        var segundo = P.select(formas.filter(function (f) { return f.valor !== estado.forma; }), estado.segunda, {
+        var segundo = P.select(formas.filter(function (f) { return segundaPermitida(f.valor); }), estado.segunda, {
           alCambiar: function (v) {
+            if (!segundaPermitida(v)) return;
             estado.segunda = v;
             pintarTodo();
             if (!enfocarPersona()) document.getElementById("segundo-pago").focus();
@@ -698,7 +737,7 @@
         segundo.id = "segundo-pago";
         var parte=P.dinero({valor:estado.parte,placeholder:"0,00",id:"parte-pago"});
         parte.addEventListener("input",function(){estado.parte=parte.value;pintarTotales();guardarBorrador();});
-        zonaPago.appendChild(h("div.cuenta-bloque.columna", P.campo("Importe con " + FORMAS.find(function(f){return f.valor===estado.forma;}).texto, parte),
+        zonaPago.appendChild(h("div.cuenta-bloque.columna", P.campo("Importe con " + formas.find(function(f){return f.valor===estado.forma;}).texto, parte),
           P.campo("Segunda forma de pago", segundo), h("p#resto-pago", {"aria-live":"polite"})));
       }
       if(estado.forma==="EFECTIVO"||estado.segunda==="EFECTIVO"){
@@ -714,7 +753,7 @@
       var pagos=partes();var cash=pagos.find(function(p){return p.forma==="EFECTIVO";});
       var resto = document.getElementById("resto-pago");
       if (resto) {
-        var segundoMedio = FORMAS.find(function (f) { return f.valor === estado.segunda; }).texto;
+        var segundoMedio = formas.find(function (f) { return f.valor === estado.segunda; }).texto;
         resto.textContent = !Number.isFinite(pagos[0].importe) ? "Ingresá el primer importe para calcular el resto." :
           pagos[1].importe < 0 ? "El primer importe supera el total." : "Resto con " + segundoMedio + ": " + P.f.pesos(pagos[1].importe);
       }
@@ -736,14 +775,15 @@
           else { v.className = "vuelto falta"; v.appendChild(h("span", "Falta")); v.appendChild(h("strong", P.f.pesos(cash.importe - r))); habilitado = false; }
         }
       }
-      if (recepcion && !vista && !usaSaldo()) {
+      if (pideCliente() && !vista) {
         var cliente = estado.cliente;
-        var planilla = pagos.find(function (p) { return p.forma === "DESCUENTO"; });
-        if (!cliente) problema = "Ingresá el DNI o legajo del cliente para cobrar.";
-        else if (!cliente.afiliado_id) {
-          if (!nombreCompleto(cliente.nombre)) problema = "Completá el nombre y apellido del cliente.";
-        } else if (planilla && !cliente.habilitado_descuento) problema = "Este afiliado no tiene habilitado el descuento por planilla. Elegí otra forma de pago.";
-        else if (planilla && planilla.importe > Number(cliente.disponible)) problema = "El importe por planilla supera el disponible de " + P.f.pesos(cliente.disponible) + ".";
+        if (ordenCompra) {
+          var orden = pagos.find(function (p) { return p.forma === "ORDEN_COMPRA"; });
+          if (!cliente || !cliente.afiliado_id) problema = "Elegí un afiliado para cobrar con orden de compra.";
+          else if (!cliente.habilitado_descuento) problema = "Pedí a Administración que habilite la orden o elegí otra forma de pago.";
+          else if (orden.importe > Number(cliente.disponible)) problema = "La orden supera el disponible de " + P.f.pesos(cliente.disponible) + ".";
+        } else if (!cliente) problema = "Ingresá el DNI o legajo del cliente para cobrar.";
+        else if (!cliente.afiliado_id && !nombreCompleto(cliente.nombre)) problema = "Completá el nombre y apellido del cliente.";
       }
       if(problema&&estado.items.length){zonaTotal.appendChild(h("p.texto-3",{"aria-live":"polite"},problema));habilitado=false;}
       botonCobrar.disabled = vista || !habilitado;
@@ -836,7 +876,7 @@
             estado.items.forEach(function (linea) { if (Number(linea.producto.id) === Number(p.producto_id)) linea.producto.precio_venta = p.precio_venta; });
           });
           pintarTodo();
-        } else if (e.codigo === "SIN_DISPONIBLE" && cuerpo.cliente && estado.cliente &&
+        } else if (ordenCompra && e.codigo === "SIN_DISPONIBLE" && cuerpo.cliente && estado.cliente &&
           estado.cliente.afiliado_id === cuerpo.cliente.afiliado_id) {
           // Otra caja pudo haber consumido parte del disponible después de la búsqueda.
           estado.cliente.disponible = Number(e.datos.disponible);

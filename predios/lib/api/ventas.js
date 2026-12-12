@@ -96,17 +96,20 @@ async function datosTicket(db, ctx, ventaId) {
   }
   const config = await N.leerConfig(db, ctx);
   // Las ventas anteriores a la captura de la autorización conservan el total original.
-  const esDescuento = Number(v.importe_haberes)>0 || ["DESCUENTO", "DESCUENTO_HABERES"].includes(v.forma_pago);
+  const pagos = await db.all("SELECT forma,importe FROM predio_venta_pago WHERE predio_id=? AND venta_id=? ORDER BY id", [ctx.pid,ventaId]);
+  const orden = v.forma_pago === "ORDEN_COMPRA" || pagos.some(p => p.forma === "ORDEN_COMPRA");
+  const esDescuento = orden || Number(v.importe_haberes)>0 || ["DESCUENTO", "DESCUENTO_HABERES"].includes(v.forma_pago);
   const autorizacion = esDescuento ? (v.autorizacion_descuento ?? autorizacionDescuento(config, v.importe_haberes || v.total)) : config.texto_autorizacion;
   const { recepcion } = await OpcionesBoca.leer(db, ctx, v.boca_id, v.boca);
   return {
     venta: v,
     ...(recepcion ? { recepcion: true, papel_recepcion: Number(v.ancho_ticket) === 210 ? "A4" : "A5" } : {}),
-    pagos: await db.all("SELECT forma,importe FROM predio_venta_pago WHERE predio_id=? AND venta_id=? ORDER BY id", [ctx.pid,ventaId]),
+    ...(orden ? { orden_compra: true } : {}),
+    pagos,
     items,
     afiliado: v.afiliado_id || v.afiliado_nombre ? {
       id: v.afiliado_id, nombre: v.afiliado_nombre, dni: v.afiliado_dni, legajo: v.afiliado_legajo,
-      departamental: v.afiliado_departamental, disponible: v.saldo_disponible == null ? null : Number(v.saldo_disponible),
+      departamental: v.afiliado_departamental, disponible: recepcion || v.saldo_disponible == null ? null : Number(v.saldo_disponible),
     } : null,
     imprimir_comanda: !!Number(v.imprimir_comanda),
     ancho: Number(v.ancho_ticket) === 58 ? 58 : 80,
@@ -158,6 +161,8 @@ function clienteManual(cliente) {
 async function identificarCliente(t, ctx, pagos, recepcion) {
   const pagoSaldo = pagos.find(p => p.forma === "SALDO");
   const planilla = pagos.find(p => p.forma === "DESCUENTO");
+  const orden = pagos.find(p => p.forma === "ORDEN_COMPRA");
+  const descuento = orden || planilla;
   const { cliente } = ctx.body;
   let id = ctx.body.afiliado_id;
   let persona = null;
@@ -166,18 +171,14 @@ async function identificarCliente(t, ctx, pagos, recepcion) {
     if (cliente || id) throw U.error("Para cobrar con saldo usá sólo los datos del huésped.");
     const h = await N.exigir(t, ctx, "predio_huesped", U.id(pagoSaldo.huesped_id), "No encontramos al huésped", { bloquear: true });
     persona = { dni: h.dni, nombre: h.nombre, legajo: h.legajo };
-    if (planilla) {
-      const filas = await t.all("SELECT id FROM predio_afiliado WHERE predio_id = ? AND dni = ? LIMIT 2", [ctx.pid, h.dni]);
-      if (filas.length === 1) id = filas[0].id;
-    }
-  } else if (recepcion) {
+  } else if (recepcion || orden) {
     if (id && cliente) throw U.error("Elegí una sola persona para la venta.");
     id = cliente?.afiliado_id || id;
+    if (orden && !id) throw U.error("Para usar una orden de compra elegí una ficha de Gestión > Afiliados.");
     if (!id) {
       persona = clienteManual(cliente);
       if (planilla) {
-        // La planilla manual sólo pertenece a esta venta. Revalidar dentro de la
-        // transacción evita eludir un bloqueo o cupo si cambió el padrón.
+        // Si la ficha apareció después de la búsqueda, usar la identidad vigente.
         const filtro = identificacionAfiliado(t, persona.dni || persona.legajo);
         const existe = await t.get(`SELECT a.id FROM predio_afiliado a WHERE a.predio_id = ? AND ${filtro.sql} LIMIT 1${t.forUpdate}`,
           [ctx.pid, ...filtro.params]);
@@ -191,22 +192,22 @@ async function identificarCliente(t, ctx, pagos, recepcion) {
     // Bloquear antes de consultar el disponible para que dos cajas no gasten el mismo cupo.
     persona = await N.exigir(t, ctx, "predio_afiliado", U.id(id, "El afiliado"), "No encontramos al afiliado", { bloquear: true });
     if (persona.departamental_id) departamental = await N.obtener(t, ctx, "predio_departamental", persona.departamental_id);
-    if (planilla) {
+    if (orden) {
       const disp = await disponibleAfiliado(t, ctx, persona.id);
-      if (!disp.habilitado) throw U.error("El afiliado no está habilitado para descuento por planilla.", 409);
-      if (disp.disponible < planilla.importe) throw U.error(`El disponible por planilla es ${U.pesos(disp.disponible)}. Revisá el importe.`, 409,
+      if (!disp.habilitado) throw U.error("El afiliado no está habilitado para órdenes de compra en Gestión.", 409);
+      if (disp.disponible < orden.importe) throw U.error(`El disponible para órdenes de compra es ${U.pesos(disp.disponible)}. Revisá el importe.`, 409,
         { codigo: "SIN_DISPONIBLE", disponible: disp.disponible });
-      disponible = U.redondear(disp.disponible - planilla.importe);
+      disponible = U.redondear(disp.disponible - orden.importe);
     } else if (!recepcion) disponible = (await disponibleAfiliado(t, ctx, persona.id)).disponible;
-  } else if (planilla && (!recepcion || pagoSaldo)) {
-    throw U.error("Para descontar por planilla elegí un afiliado habilitado en Gestión > Afiliados.");
   }
-  if (recepcion && ![persona.dni, persona.legajo].some(n => /\d/.test(n || ""))) throw U.error("El cliente necesita DNI o legajo.");
+  if ((recepcion || orden) && ![persona.dni, persona.legajo].some(n => /\d/.test(n || ""))) throw U.error("El cliente necesita DNI o legajo.");
   return {
-    afiliado_id: persona?.id || null, afiliado_dni: persona?.dni || null, afiliado_legajo: persona?.legajo || null,
+    // En Recepción el padrón sólo completa el ticket. No vincular la planilla
+    // al crédito ni a la liquidación de consumos de Gestión.
+    afiliado_id: planilla ? null : persona?.id || null, afiliado_dni: persona?.dni || null, afiliado_legajo: persona?.legajo || null,
     afiliado_nombre: persona?.nombre || null, afiliado_departamental: departamental?.nombre || null, saldo_disponible: disponible,
-    importe_haberes: planilla?.importe ?? null,
-    autorizacion_descuento: planilla ? autorizacionDescuento(await N.leerConfig(t, ctx), planilla.importe) : null,
+    importe_haberes: descuento?.importe ?? null,
+    autorizacion_descuento: descuento ? autorizacionDescuento(await N.leerConfig(t, ctx), descuento.importe) : null,
   };
 }
 
@@ -267,10 +268,14 @@ async function crearVenta(ctx) {
     await verificarOperador(t, ctx, caja.id);
     if (Number(caja.boca_id) !== Number(puesto.boca_id)) throw U.error("Elegí nuevamente la boca y la caja", 409, { codigo: "SIN_PUESTO" });
     // La transferencia, el cobro dividido y los alquileres por día se habilitan por boca.
-    const opcionesBoca = await OpcionesBoca.leer(t, ctx, caja.boca_id);
+    const opcionesBoca = await OpcionesBoca.paraVenta(t, ctx, caja.boca_id);
     const formasPedidas = [forma, ...(Array.isArray(b.pagos) ? b.pagos.map(p => p?.forma) : [])];
     if (U.bool(b.devolucion) || (!opcionesBoca.recepcion && formasPedidas.includes("DESCUENTO"))) {
       throw U.error("Elegí Saldo y seleccioná al huésped. El descuento de haberes se liquida al salir.");
+    }
+    if (formasPedidas.includes("ORDEN_COMPRA")) {
+      if (!opcionesBoca.orden_compra) throw U.error("En esta boca no se cobra con orden de compra.", 409, { codigo: "FORMA_NO_HABILITADA" });
+      if (formasPedidas.includes("SALDO")) throw U.error("No se puede combinar una orden de compra con el saldo de una estadía.");
     }
     if (!opcionesBoca.transferencia && formasPedidas.includes("TRANSFERENCIA")) {
       throw U.error("En esta boca no se cobra por transferencia. Elegí otro medio de pago.", 409, { codigo: "FORMA_NO_HABILITADA", forma: "TRANSFERENCIA" });

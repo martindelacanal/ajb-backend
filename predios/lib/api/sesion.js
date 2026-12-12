@@ -251,7 +251,7 @@ async function armarSesion(ctx, usuario, sesion) {
     usuario: { ...identidad, bocas },
     puestos,
     puesto,
-    predio: { nombre: config.nombre_predio, razon_social: config.razon_social },
+    predio: { codigo: ctx.codigoPredio, nombre: config.nombre_predio, razon_social: config.razon_social },
   };
 }
 

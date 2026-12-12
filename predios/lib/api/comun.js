@@ -2,6 +2,7 @@
 
 const { error, fechaHora, redondear } = require("../util");
 const { actualizar } = require("../negocio");
+const OpcionesBoca = require("../opciones-boca");
 
 const ROLES_GESTION_CAJA = ["ADMIN", "SUPERVISOR"];
 
@@ -83,12 +84,14 @@ function identificacionAfiliado(db, texto) {
   return { sql: `${db.buscar(legajo)} = ?`, params: [db.normParam(clave)] };
 }
 
-async function disponibleAfiliado(t, ctx, afiliadoId) {
+async function disponibleAfiliado(t, ctx, afiliadoId, recepcion) {
+  const ids = recepcion ?? await OpcionesBoca.bocasRecepcion(t, ctx);
   const fila = await t.get(
     `SELECT a.limite, a.habilitado_descuento,
        (SELECT COALESCE(SUM(COALESCE(v.importe_haberes,v.total)), 0) FROM predio_venta v
         WHERE v.predio_id = a.predio_id AND v.afiliado_id = a.id AND (v.forma_pago = 'DESCUENTO' OR v.importe_haberes>0)
-          AND v.estado = 'CONFIRMADA' AND v.liquidacion_id IS NULL) AS pendiente
+          AND v.estado = 'CONFIRMADA' AND v.liquidacion_id IS NULL
+          AND NOT (${OpcionesBoca.planillaRecepcionSql(ids, "v.")})) AS pendiente
      FROM predio_afiliado a WHERE a.predio_id = ? AND a.id = ?`,
     [ctx.pid, afiliadoId]
   );

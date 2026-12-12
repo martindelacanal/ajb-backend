@@ -84,6 +84,10 @@
     if (a.departamental) p.texto("DEPARTAMENTAL: " + a.departamental);
   }
 
+  function saldoDisponible(p, v, a) {
+    if (v.estado !== "ANULADA" && a.disponible != null) p.par("SALDO DISPONIBLE", P.f.pesos(a.disponible));
+  }
+
   function columnasProducto(p, cantidad, unitario, total) {
     var finUnitario = Math.round(p.columnas * 0.62);
     // Ante importes grandes, acortar primero los espacios y conservar cada cifra.
@@ -101,11 +105,14 @@
 
   function importeDetalle(importe) { return imprimible(P.f.pesos(importe)).replace(/^\$\s*/, ""); }
 
-  function comprobante(datos, reimpresion, marca, descuento) {
+  function comprobante(datos, reimpresion, marca, talon) {
     var p = new Papel(datos.ancho);
     var v = datos.venta, e = datos.empresa || {};
+    var preparacion = marca === "COMANDA - PREPARACION";
     encabezado(p, e, v, marca);
-    p.texto("PAGO: " + (descuento && v.forma_pago!=="MIXTO" ? "DESCUENTO" : P.FORMAS[v.forma_pago] || v.forma_pago));
+    var forma = P.FORMAS[v.forma_pago] || v.forma_pago;
+    if (talon && v.forma_pago !== "MIXTO") forma = talon.orden ? P.FORMAS.ORDEN_COMPRA : "DESCUENTO";
+    p.texto("PAGO: " + forma);
     referenciaVenta(p, v, reimpresion);
     if (v.usuario_nombre) p.texto("ATENDIO: " + v.usuario_nombre);
     p.separar();
@@ -132,7 +139,11 @@
     }
     if (v.codigo_pago) p.texto("CODIGO DE PAGO: " + v.codigo_pago);
     if (v.observaciones) { p.separar(); p.texto("NOTA: " + v.observaciones); }
-    if (datos.afiliado && !descuento) { p.separar(); datosAfiliado(p, datos.afiliado); }
+    if (datos.afiliado && !preparacion && (!talon || talon.orden)) {
+      p.separar();
+      datosAfiliado(p, datos.afiliado);
+      if (talon) saldoDisponible(p, v, datos.afiliado);
+    }
     if (e.razon_social || e.cuit || e.direccion || e.leyenda) {
       p.separar();
       p.texto(e.razon_social);
@@ -140,18 +151,18 @@
       p.texto(e.direccion);
       p.texto(e.leyenda);
     }
-    return p.terminar(marca === "COMANDA - PREPARACION" ? "comanda" : "cliente");
+    return p.terminar(preparacion ? "comanda" : "cliente");
   }
 
-  function talonDescuento(datos, reimpresion) {
+  function talonDescuento(datos, reimpresion, talon) {
     var p = new Papel(datos.ancho);
     var v = datos.venta, e = datos.empresa || {}, a = datos.afiliado || {};
-    encabezado(p, e, v, "TALON DE DESCUENTO");
+    encabezado(p, e, v, talon.orden ? "ORDEN DE COMPRA" : "TALON DE DESCUENTO");
     referenciaVenta(p, v, reimpresion);
-    p.par("IMPORTE", P.f.pesos(v.importe_haberes || v.total));
-    if (a.disponible != null) p.par("SALDO DISPONIBLE", P.f.pesos(a.disponible));
+    p.par("IMPORTE", P.f.pesos(talon.importe));
+    saldoDisponible(p, v, a);
     p.separar();
-    if (v.estado === "ANULADA") p.texto("DESCUENTO ANULADO", "centro");
+    if (v.estado === "ANULADA") p.texto(talon.orden ? "ORDEN DE COMPRA ANULADA" : "DESCUENTO ANULADO", "centro");
     else String(e.texto_autorizacion || "").split(/\r?\n/).forEach(function (linea) { p.texto(linea); });
     p.separar();
     datosAfiliado(p, a);
@@ -175,9 +186,13 @@
     var reimpresion = opciones.reimpresion || datos.reimpresion;
     var descuento = Number(datos.venta.importe_haberes)>0 || ["DESCUENTO", "DESCUENTO_HABERES"].includes(datos.venta.forma_pago);
     if (datos.recepcion) return P.imprimirTicketRecepcion(datos, reimpresion, descuento, comanda);
-    var partes = [comprobante(datos, reimpresion, comanda ? "CLIENTE" : "", descuento)];
-    if (descuento) partes.push(talonDescuento(datos, reimpresion));
-    if (comanda) partes.push(comprobante(datos, reimpresion, "COMANDA - PREPARACION", descuento));
+    // En un pago combinado se firma sólo la parte de la orden.
+    var parteOrden = (datos.pagos || []).find(function (p) { return p.forma === "ORDEN_COMPRA"; });
+    var orden = !!parteOrden || datos.venta.forma_pago === "ORDEN_COMPRA" || datos.orden_compra;
+    var talon = orden || descuento ? { orden: orden, importe: parteOrden ? parteOrden.importe : datos.venta.importe_haberes || datos.venta.total } : null;
+    var partes = [comprobante(datos, reimpresion, comanda ? "CLIENTE" : "", talon)];
+    if (talon) partes.push(talonDescuento(datos, reimpresion, talon));
+    if (comanda) partes.push(comprobante(datos, reimpresion, "COMANDA - PREPARACION", talon));
     return imprimir(partes, datos.ancho, "Ticket " + datos.venta.id);
   };
 

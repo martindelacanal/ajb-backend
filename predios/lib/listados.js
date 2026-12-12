@@ -25,6 +25,7 @@ const FORMAS_PAGO = [
   { valor: "TARJETA_CREDITO", texto: "Tarjeta de crédito" },
   { valor: "TRANSFERENCIA", texto: "Transferencia" },
   { valor: "DESCUENTO", texto: "Descuento por planilla" },
+  { valor: "ORDEN_COMPRA", texto: "Orden de compra" },
 ];
 const MOTIVOS_BAJA = [
   { valor: "ROTURA", texto: "Rotura" },
@@ -641,14 +642,6 @@ const ESTADOS_VENTA_LISTADO = [
   { valor: "ANULADA", texto: "Anulada" },
 ];
 
-async function bocasRecepcion(ctx) {
-  if (ctx.codigoPredio !== "MIRAMAR") return [];
-  const bocas = await ctx.db.all(`SELECT b.id, b.nombre, o.valor FROM predio_boca b
-    LEFT JOIN predio_config o ON o.predio_id = b.predio_id AND o.clave = CONCAT(?, b.id)
-    WHERE b.predio_id = ?`, [OpcionesBoca.PREFIJO, ctx.pid]);
-  return bocas.filter(b => OpcionesBoca.resolver(ctx, b.nombre, b.valor).recepcion).map(b => Number(b.id));
-}
-
 L.ventas = {
   titulo: "Ventas",
   from: `predio_venta v
@@ -713,24 +706,24 @@ L.ventas = {
   },
 };
 
-// Sólo al pedir las planillas manuales: tanto el CSV completo como los resúmenes
+// Sólo al pedir las planillas de Recepción: tanto el CSV completo como los resúmenes
 // separan del total del ticket lo que corresponde descontar. Una anulación se
 // puede consultar, pero no suma. Se conserva el alcance por bocas, caja o turno.
-const puedeVerPlanillasManuales = ctx => esAdmin(ctx) && ctx.codigoPredio === "MIRAMAR";
-const PLANILLA_MANUAL = {
-  valor: "planilla_manual", texto: "Planilla manual de Recepción",
-  sql: "v.afiliado_id IS NULL AND v.importe_haberes > 0",
+const puedeVerPlanillasRecepcion = ctx => esAdmin(ctx) && ctx.codigoPredio === "MIRAMAR";
+const PLANILLA_RECEPCION = {
+  valor: "planilla_recepcion", texto: "Planilla de Recepción",
+  sql: ctx => OpcionesBoca.planillaRecepcionSql(ctx.bocasRecepcion, "v."),
 };
 const IMPORTE_PLANILLA = {
-  clave: "importe_haberes", titulo: PLANILLA_MANUAL.texto, tipo: "money", oculta: true,
+  clave: "importe_haberes", titulo: PLANILLA_RECEPCION.texto, tipo: "money", oculta: true,
   expr: "CASE WHEN v.estado = 'CONFIRMADA' THEN v.importe_haberes ELSE 0 END",
 };
 const SUMA_PLANILLA = { ...IMPORTE_PLANILLA, expr: `SUM(${IMPORTE_PLANILLA.expr})` };
-const VENTAS_PLANILLA_MANUAL = {
+const VENTAS_PLANILLA_RECEPCION = {
   ...L.ventas,
-  filtros: L.ventas.filtros.map(f => f.clave === "afiliado" ? { ...f, opciones: [...f.opciones, PLANILLA_MANUAL] } : f),
+  filtros: L.ventas.filtros.map(f => f.clave === "afiliado" ? { ...f, opciones: [...f.opciones, PLANILLA_RECEPCION] } : f),
   columnas: [...L.ventas.columnas, IMPORTE_PLANILLA].map(c => ["afiliado_dni", "afiliado_legajo", "importe_haberes"].includes(c.clave)
-    ? { ...c, visibleConFiltro: { clave: "afiliado", valor: PLANILLA_MANUAL.valor } } : c),
+    ? { ...c, visibleConFiltro: { clave: "afiliado", valor: PLANILLA_RECEPCION.valor } } : c),
   totales: [...L.ventas.totales, SUMA_PLANILLA],
   resumen: { ...L.ventas.resumen, medidas: [...L.ventas.resumen.medidas, SUMA_PLANILLA] },
 };
@@ -990,10 +983,11 @@ L.cierres = {
   totales: [{ clave: "ventas_total", expr: "SUM(ci.ventas_total)" }, { clave: "diferencia", expr: `SUM(${DIFERENCIA_CIERRE})` }, { clave: "retiro", expr: "SUM(ci.retiro)" }],
 };
 
-const SQL_CONSUMO = `LEFT JOIN (SELECT afiliado_id,
+const sqlConsumo = recepcion => `LEFT JOIN (SELECT afiliado_id,
       SUM(COALESCE(importe_haberes,total)) AS consumido,
       SUM(CASE WHEN liquidacion_id IS NULL THEN COALESCE(importe_haberes,total) ELSE 0 END) AS pendiente
-    FROM predio_venta WHERE predio_id = :pid AND (forma_pago='DESCUENTO' OR importe_haberes>0) AND estado = 'CONFIRMADA' GROUP BY afiliado_id) v ON v.afiliado_id = a.id
+    FROM predio_venta WHERE predio_id = :pid AND (forma_pago='DESCUENTO' OR importe_haberes>0) AND estado = 'CONFIRMADA'
+    AND NOT (${OpcionesBoca.planillaRecepcionSql(recepcion)}) GROUP BY afiliado_id) v ON v.afiliado_id = a.id
   LEFT JOIN (SELECT afiliado_id, MIN(fecha_inicio) AS desde, MAX(fecha_fin) AS hasta,
       MAX(CASE WHEN fecha_inicio <= :hoy AND fecha_fin >= :hoy THEN 1 ELSE 0 END) AS en_predio
     FROM predio_estadia WHERE predio_id = :pid AND activo = 1 AND fecha_fin >= :hace60 GROUP BY afiliado_id) e ON e.afiliado_id = a.id
@@ -1035,7 +1029,7 @@ const FILTROS_AFILIADO = [
 L.afiliados = {
   titulo: "Afiliados",
   roles: ROLES_GESTION,
-  from: `predio_afiliado a ${SQL_CONSUMO}`,
+  from: async (_query, ctx) => `predio_afiliado a ${sqlConsumo(await OpcionesBoca.bocasRecepcion(ctx.db, ctx))}`,
   where: "a.predio_id = :pid",
   columnas: [
     { clave: "id", titulo: "ID", expr: "a.id", tipo: "int", oculta: true },
@@ -1071,7 +1065,8 @@ L.afiliados = {
 L.afiliado_consumos = {
   titulo: "Consumos del afiliado",
   roles: ["ADMIN"],
-  from: `predio_venta v JOIN predio_boca b ON b.predio_id = v.predio_id AND b.id = v.boca_id`,
+  from: async (_query, ctx) => `predio_venta v JOIN predio_boca b ON b.predio_id = v.predio_id AND b.id = v.boca_id
+    AND NOT (${OpcionesBoca.planillaRecepcionSql(await OpcionesBoca.bocasRecepcion(ctx.db, ctx), "v.")})`,
   where: "v.predio_id = :pid",
   requiere: "afiliado",
   columnas: [
@@ -1206,7 +1201,7 @@ L.cajas = {
   roles: ROLES_GESTION,
   // Mostrar, ordenar y exportar el papel efectivo también para las cajas anteriores a A5.
   async prepararColumnas(ctx, columnas) {
-    const ids = await bocasRecepcion(ctx);
+    const ids = await OpcionesBoca.bocasRecepcion(ctx.db, ctx);
     if (!ids.length) return columnas;
     const expr = `CASE WHEN c.boca_id IN (${ids.join(",")}) AND COALESCE(c.ancho_ticket, 0) <> 210 THEN 148 ELSE c.ancho_ticket END`;
     return columnas.map(c => c.clave === "ancho_ticket" ? { ...c, expr } : c);
@@ -1418,17 +1413,18 @@ function convertirValor(col, v) {
 
 async function ejecutar(ctx, nombre, query = {}) {
   let def = L[nombre];
-  if (nombre === "ventas" && String(query.f_afiliado) === PLANILLA_MANUAL.valor) {
-    if (!puedeVerPlanillasManuales(ctx)) throw error("Sólo Administración de Miramar puede consultar las planillas manuales de Recepción.", 403);
-    const ids = await bocasRecepcion(ctx);
-    def = { ...VENTAS_PLANILLA_MANUAL, where: def.where + (ids.length ? ` AND v.boca_id IN (${ids.join(",")})` : " AND 1 = 0") };
+  if (nombre === "ventas" && [PLANILLA_RECEPCION.valor, "planilla_manual"].includes(String(query.f_afiliado))) {
+    if (!puedeVerPlanillasRecepcion(ctx)) throw error("Sólo Administración de Miramar puede consultar las planillas de Recepción.", 403);
+    query = { ...query, f_afiliado: PLANILLA_RECEPCION.valor };
+    ctx = { ...ctx, bocasRecepcion: await OpcionesBoca.bocasRecepcion(ctx.db, ctx) };
+    def = VENTAS_PLANILLA_RECEPCION;
   }
   if (!def) throw error("El listado no existe", 404);
   if (def.roles && !def.roles.includes(ctx.usuario?.rol)) throw error("No tenés permiso para ver este listado", 403);
   const db = ctx.db;
   const { sql: where, valores, nombres } = construirWhere(def, ctx, query, db);
   const valoresFrom = [];
-  const fromSql = traducir(typeof def.from === "function" ? def.from(query, ctx) : def.from, valoresFrom, nombres);
+  const fromSql = traducir(typeof def.from === "function" ? await def.from(query, ctx) : def.from, valoresFrom, nombres);
 
   const admin = esAdmin(ctx);
   const visibles = def.columnas.filter((c) => admin || !c.soloAdmin);
@@ -1563,21 +1559,23 @@ function aCsv(titulos, filas) {
 }
 
 function meta(ctx, nombre) {
-  const def = nombre === "ventas" && puedeVerPlanillasManuales(ctx) ? VENTAS_PLANILLA_MANUAL : L[nombre];
+  const def = nombre === "ventas" && puedeVerPlanillasRecepcion(ctx) ? VENTAS_PLANILLA_RECEPCION : L[nombre];
   if (!def) throw error("El listado no existe", 404);
   if (def.roles && !def.roles.includes(ctx.usuario?.rol)) throw error("No tenés permiso para ver este listado", 403);
   const admin = esAdmin(ctx);
+  const opciones = lista => lista?.filter(o => o.valor !== "ORDEN_COMPRA" || ctx.codigoPredio === "MIRAMAR")
+    .map(({ valor, texto }) => ({ valor, texto }));
   return {
     nombre,
     titulo: def.titulo,
     columnas: def.columnas.filter((c) => !c.interna && (admin || !c.soloAdmin)).map((c) => ({
       clave: c.clave, titulo: c.titulo, tipo: c.tipo || "texto", oculta: !!c.oculta, signo: !!c.signo,
       ...(c.visibleConFiltro ? { visibleConFiltro: c.visibleConFiltro } : {}),
-      opciones: c.opciones ? c.opciones.map((o) => ({ valor: o.valor, texto: o.texto })) : undefined,
+      opciones: opciones(c.opciones),
     })),
     filtros: (def.filtros || []).filter((f) => !f.oculto).map((f) => ({
       clave: f.clave, titulo: f.titulo, tipo: f.tipo, fuente: f.fuente,
-      opciones: f.opciones ? f.opciones.map((o) => ({ valor: o.valor, texto: o.texto })) : undefined,
+      opciones: opciones(f.opciones),
     })),
     orden: def.orden,
     buscador: def.columnas.some((c) => c.buscar),
@@ -1602,7 +1600,7 @@ module.exports = {
   ESTADOS_LIQUIDACION,
   TIPOS_PERMISO,
   FILTROS_AFILIADO,
-  SQL_CONSUMO,
+  SQL_CONSUMO: sqlConsumo([]),
   construirWhere,
   parametrosBase,
   traducir,

@@ -59,6 +59,9 @@ async function leer(db, ctx, bocaId, nombre) {
 
 async function paraVenta(db, ctx, bocaId, nombre) {
   const { personalizadas, ...opciones } = await leer(db, ctx, bocaId, nombre);
+  // El cupo de Gestión es para las demás bocas de Miramar. La planilla
+  // de Recepción se firma por separado y nunca consume ese cupo.
+  if (ctx.codigoPredio === "MIRAMAR" && !opciones.recepcion) opciones.orden_compra = true;
   return opciones;
 }
 
@@ -81,4 +84,22 @@ async function guardar(t, ctx, bocaId, opciones, nombre) {
   await N.guardarConfig(t, ctx, clave(bocaId), JSON.stringify(valor));
 }
 
-module.exports = { PREFIJO, CAMPOS, porDefecto, resolver, leer, paraVenta, validar, guardar };
+// Incluye las bocas deshabilitadas: el papel y la liquidación de una venta anterior
+// siguen correspondiendo a la boca de origen.
+async function bocasRecepcion(db, ctx) {
+  if (ctx.codigoPredio !== "MIRAMAR") return [];
+  const bocas = await db.all(`SELECT b.id, b.nombre, o.valor FROM predio_boca b
+    LEFT JOIN predio_config o ON o.predio_id = b.predio_id AND o.clave = CONCAT(?, b.id)
+    WHERE b.predio_id = ?`, [PREFIJO, ctx.pid]);
+  return bocas.filter(b => resolver(ctx, b.nombre, b.valor).recepcion).map(b => Number(b.id));
+}
+
+// La primera versión vinculaba algunas planillas de Recepción al afiliado.
+// Separarlas también, salvo que ya las haya liquidado Gestión.
+function planillaRecepcionSql(ids, prefijo = "") {
+  if (!ids.length) return "1 = 0";
+  return `${prefijo}boca_id IN (${ids.join(",")}) AND COALESCE(${prefijo}importe_haberes, 0) > 0
+    AND ${prefijo}liquidacion_id IS NULL`;
+}
+
+module.exports = { PREFIJO, CAMPOS, porDefecto, resolver, leer, paraVenta, validar, guardar, bocasRecepcion, planillaRecepcionSql };

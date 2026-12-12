@@ -6,6 +6,7 @@
 
 const U = require("../util");
 const N = require("../negocio");
+const OpcionesBoca = require("../opciones-boca");
 const { FORMAS_LIQUIDACION, construirWhere, LISTADOS, traducir } = require("../listados");
 const { exigirAdmin, disponibleAfiliado, identificacionAfiliado } = require("./comun");
 
@@ -41,10 +42,14 @@ async function buscar(ctx) {
     `SELECT a.id, a.nombre, a.dni, a.legajo, a.limite, a.habilitado_descuento, a.origen, d.nombre AS departamental
      FROM predio_afiliado a LEFT JOIN predio_departamental d ON d.predio_id = a.predio_id AND d.id = a.departamental_id
      WHERE a.predio_id = ? AND ${where} ORDER BY a.nombre LIMIT 10`, params);
+  if (identificacion && U.bool(ctx.query.recepcion)) {
+    return { resultados: filas.map(({ id, nombre, dni, legajo }) => ({ id, nombre, dni, legajo })) };
+  }
+  const recepciones = filas.length ? await OpcionesBoca.bocasRecepcion(db, ctx) : [];
   const hoy = U.hoy();
   const resultados = [];
   for (const f of filas) {
-    const disp = await disponibleAfiliado(db, ctx, f.id);
+    const disp = await disponibleAfiliado(db, ctx, f.id, recepciones);
     if (identificacion) {
       resultados.push({ id: f.id, nombre: f.nombre, dni: f.dni, legajo: f.legajo,
         habilitado_descuento: disp.habilitado, disponible: disp.disponible });
@@ -73,13 +78,16 @@ async function detalle(ctx) {
      WHERE a.predio_id = ? AND a.id = ?`, [ctx.pid, id]);
   if (!a) throw U.error("No encontramos al afiliado", 404);
   const estadias = await db.all("SELECT * FROM predio_estadia WHERE predio_id = ? AND afiliado_id = ? ORDER BY fecha_inicio DESC", [ctx.pid, id]);
-  const disp = await disponibleAfiliado(db, ctx, id);
+  const recepcion = await OpcionesBoca.bocasRecepcion(db, ctx);
+  const planilla = OpcionesBoca.planillaRecepcionSql(recepcion);
+  const disp = await disponibleAfiliado(db, ctx, id, recepcion);
   const consumos = await db.all(
     `SELECT forma_pago, COUNT(*) AS cantidad, COALESCE(SUM(total), 0) AS total FROM predio_venta
-     WHERE predio_id = ? AND afiliado_id = ? AND estado = 'CONFIRMADA' GROUP BY forma_pago`, [ctx.pid, id]);
+     WHERE predio_id = ? AND afiliado_id = ? AND estado = 'CONFIRMADA' AND NOT (${planilla}) GROUP BY forma_pago`, [ctx.pid, id]);
   const pendientes = await db.get(
     `SELECT COUNT(*) AS cantidad, MIN(fecha) AS desde, MAX(fecha) AS hasta, COALESCE(SUM(COALESCE(importe_haberes,total)), 0) AS total FROM predio_venta
-     WHERE predio_id = ? AND afiliado_id = ? AND estado = 'CONFIRMADA' AND (forma_pago = 'DESCUENTO' OR importe_haberes>0) AND liquidacion_id IS NULL`, [ctx.pid, id]);
+     WHERE predio_id = ? AND afiliado_id = ? AND estado = 'CONFIRMADA' AND (forma_pago = 'DESCUENTO' OR importe_haberes>0)
+     AND liquidacion_id IS NULL AND NOT (${planilla})`, [ctx.pid, id]);
   return {
     afiliado: a,
     estadias,
@@ -166,7 +174,7 @@ async function previaMasivo(ctx) {
   exigirAdmin(ctx);
   const { sql, valores, nombres } = whereMasivo(ctx, ctx.body.filtros);
   const valoresFrom = [];
-  const from = traducir(LISTADOS.afiliados.from, valoresFrom, nombres);
+  const from = traducir(await LISTADOS.afiliados.from(null, ctx), valoresFrom, nombres);
   const conteo = await ctx.db.get(`SELECT COUNT(*) AS n, COALESCE(SUM(COALESCE(a.limite, 0)), 0) AS suma FROM ${from} WHERE ${sql}`, [...valoresFrom, ...valores]);
   const muestra = await ctx.db.all(
     `SELECT a.id, a.nombre, a.dni, a.legajo, COALESCE(a.limite, 0) AS limite, d.nombre AS departamental FROM ${from} WHERE ${sql} ORDER BY a.nombre LIMIT 8`,
@@ -180,7 +188,7 @@ async function aplicarMasivo(ctx) {
   const { sql, valores, nombres } = whereMasivo(ctx, ctx.body.filtros);
   return ctx.db.tx(async (t) => {
     const valoresFrom = [];
-    const from = traducir(LISTADOS.afiliados.from, valoresFrom, nombres);
+    const from = traducir(await LISTADOS.afiliados.from(null, { ...ctx, db: t }), valoresFrom, nombres);
     const filas = await t.all(`SELECT a.id, COALESCE(a.limite, 0) AS limite FROM ${from} WHERE ${sql}`, [...valoresFrom, ...valores]);
     if (!filas.length) throw U.error("Ningún afiliado coincide con esos filtros", 404);
     if (filas.length > 20000) throw U.error("Son demasiados afiliados para una sola modificación: ajustá los filtros");
@@ -218,13 +226,17 @@ async function crearLiquidacion(ctx) {
     const caja = pagada && forma === "EFECTIVO" && cajaId
       ? await N.exigir(t, ctx, "predio_caja", cajaId, "No encontramos la caja", { bloquear: true }) : null;
     const a = await N.exigir(t, ctx, "predio_afiliado", afiliadoId, "No encontramos al afiliado", { bloquear: true });
+    const recepcion = await OpcionesBoca.bocasRecepcion(t, ctx);
+    const planilla = OpcionesBoca.planillaRecepcionSql(recepcion);
     const ventas = await t.all(
       `SELECT id, fecha, COALESCE(importe_haberes,total) AS total FROM predio_venta WHERE predio_id = ? AND afiliado_id = ? AND estado = 'CONFIRMADA'
-       AND (forma_pago='DESCUENTO' OR importe_haberes>0) AND liquidacion_id IS NULL ORDER BY fecha, id${t.forUpdate}`, [ctx.pid, afiliadoId]);
+       AND (forma_pago='DESCUENTO' OR importe_haberes>0) AND liquidacion_id IS NULL AND NOT (${planilla})
+       ORDER BY fecha, id${t.forUpdate}`, [ctx.pid, afiliadoId]);
     if (!ventas.length) throw U.error("El afiliado no tiene consumos por descuento pendientes de liquidar", 409);
     const pendiente = await t.get(`SELECT v.id FROM predio_venta v JOIN predio_permiso p ON p.predio_id=v.predio_id AND p.referencia_id=v.id
       WHERE v.predio_id=? AND v.afiliado_id=? AND v.estado='CONFIRMADA' AND (v.forma_pago='DESCUENTO' OR v.importe_haberes>0)
-      AND v.liquidacion_id IS NULL AND p.tipo='ANULAR_VENTA' AND p.estado='PENDIENTE' LIMIT 1${t.forUpdate}`, [ctx.pid, afiliadoId]);
+      AND v.liquidacion_id IS NULL AND NOT (${OpcionesBoca.planillaRecepcionSql(recepcion, "v.")})
+      AND p.tipo='ANULAR_VENTA' AND p.estado='PENDIENTE' LIMIT 1${t.forUpdate}`, [ctx.pid, afiliadoId]);
     if (pendiente) throw U.error(`Resolvé la anulación pendiente del ticket N° ${pendiente.id} antes de liquidar los consumos.`, 409);
     const consumos = U.redondear(ventas.reduce((s, v) => s + Number(v.total), 0), 2);
     const total = U.redondear(consumos * (1 - porcentaje / 100), 2);
@@ -238,7 +250,7 @@ async function crearLiquidacion(ctx) {
     });
     await t.run(
       `UPDATE predio_venta SET liquidacion_id = ? WHERE predio_id = ? AND afiliado_id = ? AND estado = 'CONFIRMADA'
-       AND (forma_pago='DESCUENTO' OR importe_haberes>0) AND liquidacion_id IS NULL`, [id, ctx.pid, afiliadoId]);
+       AND (forma_pago='DESCUENTO' OR importe_haberes>0) AND liquidacion_id IS NULL AND NOT (${planilla})`, [id, ctx.pid, afiliadoId]);
     if (caja) {
       await N.insertar(t, ctx, "predio_caja_movimiento", {
         caja_id: cajaId, boca_id: caja.boca_id, fecha: ahora, concepto: "COBRO_LIQUIDACION", tipo: "INGRESO", importe: total,

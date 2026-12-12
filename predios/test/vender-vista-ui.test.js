@@ -14,7 +14,7 @@ const PUBLICO = path.join(__dirname, "../public/js");
 const resolver = async (vueltas = 6) => { for (let i = 0; i < vueltas; i++) await new Promise((r) => setImmediate(r)); };
 
 const BOCAS = [
-  { boca_id: 5, boca: "Proveeduría", es_almacen: false, opciones: { transferencia: false, dividir: false, alquileres: false },
+  { boca_id: 5, boca: "Proveeduría", es_almacen: false, opciones: { transferencia: false, dividir: false, alquileres: false, orden_compra: true },
     cajas: [{ caja_id: 3, caja: "Caja 1", imprimir_comanda: false, ocupante: null, ocupada_desde: null }] },
   { boca_id: 6, boca: "Recepción", es_almacen: false, opciones: { transferencia: true, dividir: true, alquileres: true, recepcion: true },
     cajas: [{ caja_id: 7, caja: "Caja 1", imprimir_comanda: true, ocupante: "Adrián", ocupada_desde: "2026-12-10 08:15:00" }] },
@@ -223,6 +223,10 @@ test("un producto que la boca no vende se explica con un aviso, sin el pedido a 
   assert.match(s.textos(), /Ahora no tiene un turno abierto/);
   assert.ok(!s.botones().includes("Ver otra caja"));
   assert.ok(!s.botones().some((b) => b.startsWith("Transferencia")), "Proveeduría no cobra por transferencia");
+  s.boton("Orden de compra").click();
+  await s.tecla("F4");
+  assert.equal(s.contenedor().querySelector(".venta-cliente").querySelector("input"), null);
+  assert.ok(!s.pedidos.some((u) => u.startsWith("/afiliados/")), "la vista remota no consulta el cupo");
   assert.ok(!s.pedidos.some((u) => u.startsWith("/ventas/alquileres")), "ni alquila por día");
   await s.escanear("999999");
   assert.deepEqual(s.ventanas, [], "no abre «Producto que no aparece»");
@@ -281,6 +285,7 @@ test("en el camping la venta sigue igual: se trabaja en la caja y se cobra", asy
   for (const presente of ["Cierre temporal", "Reimprimir último", "Stock", "Caja", "¿No aparece el producto?", "Cobrar"]) assert.ok(s.botones().some((b) => b.startsWith(presente)), presente);
   assert.ok(!s.botones().includes("Ver otra caja"));
   assert.ok(!s.boton("Descuento por planilla"), "alquilar por día no convierte a Proveeduría en Recepción");
+  assert.ok(!s.boton("Orden de compra"), "no ofrece órdenes si la boca no las habilitó");
   assert.match(s.textos(), /Alquileres por día.*Escaneá el primer producto/);
   const comanda = s.contenedor().todos().find((n) => n.tag === "label" && /Imprimir comanda/.test(n.textContent)).input;
   assert.equal(comanda.disabled, false);
@@ -314,8 +319,14 @@ test("en el camping la venta sigue igual: se trabaja en la caja y se cobra", asy
   assert.match(s.textos(), /Ana Pérez · T-315/);
 });
 
-async function abrirRecepcion() {
-  const puesto = { ...BOCAS[1], ...BOCAS[1].cajas[0], turno_id: 41, impresion_automatica: 0 };
+const abrirRecepcion = () => abrirCaja(BOCAS[1]);
+const abrirComedor = (dividir = true) => abrirCaja({
+  boca_id: 2, boca: "Comedor", opciones: { transferencia: false, dividir, alquileres: false, orden_compra: true },
+  cajas: [{ caja_id: 2, caja: "Caja 1", imprimir_comanda: false }],
+});
+
+async function abrirCaja(boca) {
+  const puesto = { ...boca, ...boca.cajas[0], turno_id: 41, impresion_automatica: 0 };
   const s = pantalla({ modo: "local", rol: "CAJERO", puesto });
   await s.abrir();
   await s.escanear(GASEOSA.codigo);
@@ -350,7 +361,7 @@ test("Recepción exige identificación y admite un cliente fuera del padrón. Im
     assert.equal(cobrar.disabled, true);
   }
   await s.identificar("34.567.891");
-  assert.ok(s.pedidos.includes("/afiliados/buscar?q=34.567.891&identificacion=1"));
+  assert.ok(s.pedidos.includes("/afiliados/buscar?q=34.567.891&identificacion=1&recepcion=1"));
   const nombre = s.contenedor().querySelector("#nombre-cliente");
   assert.equal(cobrar.disabled, true);
   for (const incompleto of ["   ", "Paz", "777 1234", "Paz 123"]) {
@@ -432,25 +443,61 @@ test("Recepción permite una parte por planilla con un legajo fuera del padrón"
   assert.deepEqual(Array.from(pagos, (p) => [p.forma, p.importe]), [["EFECTIVO", 400], ["DESCUENTO", 1100]]);
 });
 
-test("un afiliado con descuento deshabilitado no pasa como cliente manual", async () => {
+test("la planilla de Recepción usa los datos del afiliado sin exigirle cupo ni habilitación de Gestión", async () => {
   const s = await abrirRecepcion();
+  assert.ok(!s.boton("Orden de compra"));
   s.P.get = async () => ({ resultados: [{ id: 18, dni: "33456789", nombre: "Sol Paz", habilitado_descuento: false, disponible: 2500 }] });
   await s.identificar("33456789");
   s.boton("Descuento por planilla").click();
   assert.equal(s.contenedor().querySelector("#nombre-cliente"), null);
+  assert.equal(s.boton("Cobrar").disabled, false);
+  assert.match(s.textos(), /Sol Paz.*no consume el cupo de Gestión.*firme el original/);
+  assert.doesNotMatch(s.textos(), /Disponible|habilitada/);
+  assert.doesNotMatch(s.almacen.get("predio.venta.7"), /habilitado_descuento|disponible/);
+  await s.tecla("F9");
+  assert.deepEqual({ ...s.escrituras[0].cuerpo.cliente }, { afiliado_id: 18 });
+  assert.equal(s.escrituras[0].cuerpo.forma_pago, "DESCUENTO");
+});
+
+test("Comedor exige una ficha y una orden de compra habilitada, sin carga manual", async () => {
+  const s = await abrirComedor(false);
+  assert.ok(!s.boton("Descuento por planilla"));
+  assert.equal(s.contenedor().querySelector("#dividir-pago"), null);
+  s.boton("Orden de compra").click();
+  await s.identificar("99999999");
+  assert.ok(s.pedidos.includes("/afiliados/buscar?q=99999999&identificacion=1"));
+  assert.equal(s.contenedor().querySelector("#nombre-cliente"), null);
+  assert.match(s.avisos.at(-1), /Gestión > Afiliados/);
   assert.equal(s.boton("Cobrar").disabled, true);
-  assert.match(s.textos(), /no tiene habilitado el descuento/);
+  s.P.get = async () => ({ resultados: [{ id: 18, dni: "33456789", nombre: "Sol Paz", habilitado_descuento: false, disponible: 2500 }] });
+  await s.identificar("33456789");
+  assert.equal(s.boton("Cobrar").disabled, true);
+  assert.match(s.textos(), /Orden de compra no habilitada/);
   await s.tecla("F9");
   assert.deepEqual(s.escrituras, []);
   s.boton("Efectivo").click();
   assert.equal(s.boton("Cobrar").disabled, false);
+  await s.tecla("F9");
+  assert.equal(s.escrituras[0].cuerpo.cliente, undefined);
 });
 
-test("Recepción cobra por planilla al afiliado, incluso en un pago dividido, sin superar su disponible", async () => {
-  const s = await abrirRecepcion();
-  s.boton("Descuento por planilla").click();
+test("Comedor permite pagar el total con una orden de compra y sin estadía", async () => {
+  const s = await abrirComedor(false);
+  s.boton("Orden de compra").click();
   await s.identificar("L-77");
-  assert.match(s.textos(), /Ana Pérez.*Disponible por planilla/);
+  await s.tecla("F9");
+  const { cliente, pagos, forma_pago } = s.escrituras[0].cuerpo;
+  assert.deepEqual({ ...cliente }, { afiliado_id: 17 });
+  assert.equal(forma_pago, "ORDEN_COMPRA");
+  assert.deepEqual(Array.from(pagos, (p) => [p.forma, p.importe]), [["ORDEN_COMPRA", 1500]]);
+  assert.ok(!s.pedidos.some((u) => u.startsWith("/saldos/")));
+});
+
+test("la orden permite dividir el pago hasta el disponible y no se combina con saldo", async () => {
+  const s = await abrirComedor();
+  s.boton("Orden de compra").click();
+  await s.identificar("L-77");
+  assert.match(s.textos(), /Ana Pérez.*Disponible para la orden/);
   assert.equal(s.boton("Cobrar").disabled, false);
   await s.abrir();
   await s.escanear(GASEOSA.codigo);
@@ -458,27 +505,30 @@ test("Recepción cobra por planilla al afiliado, incluso en un pago dividido, si
   assert.match(s.textos(), /supera el disponible/);
   const dividir = s.contenedor().querySelector("#dividir-pago");
   dividir.checked = true; dividir.disparar("change");
+  assert.doesNotMatch(s.contenedor().querySelector("#segundo-pago").textContent, /Saldo|Transferencia/);
+  assert.match(s.textos(), /Importe con Orden de compra/);
   const parte = s.contenedor().querySelector("#parte-pago");
   parte.value = "2000"; parte.disparar("input");
   await s.tecla("F9");
   const { cliente, pagos, forma_pago } = s.escrituras[0].cuerpo;
   assert.deepEqual({ ...cliente }, { afiliado_id: 17 });
   assert.equal(forma_pago, "MIXTO");
-  assert.deepEqual(Array.from(pagos, (p) => [p.forma, p.importe]), [["DESCUENTO", 2000], ["EFECTIVO", 1000]]);
+  assert.deepEqual(Array.from(pagos, (p) => [p.forma, p.importe]), [["ORDEN_COMPRA", 2000], ["EFECTIVO", 1000]]);
 });
 
-test("si cambia el disponible, Recepción permite ajustar lo que va por planilla como segundo medio", async () => {
-  const s = await abrirRecepcion();
-  await s.identificar("L-77");
+test("si cambia el disponible, Comedor permite ajustar lo que va por orden como segundo medio", async () => {
+  const s = await abrirComedor();
   const dividir = s.contenedor().querySelector("#dividir-pago");
   dividir.checked = true; dividir.disparar("change");
   const segundo = s.contenedor().querySelector("#segundo-pago");
-  segundo.value = "DESCUENTO"; segundo.disparar("change");
+  segundo.value = "ORDEN_COMPRA"; segundo.disparar("change");
+  await s.identificar("L-77");
   const ingresarEfectivo = (importe) => {
     const parte = s.contenedor().querySelector("#parte-pago");
     parte.value = importe; parte.disparar("input");
   };
   ingresarEfectivo("300");
+  assert.match(s.textos(), /Resto con Orden de compra/);
   const post = s.P.post;
   s.P.post = async () => { throw Object.assign(new Error("Disponible insuficiente"), { codigo: "SIN_DISPONIBLE", datos: { disponible: 800 } }); };
   await s.tecla("F9");
@@ -487,7 +537,7 @@ test("si cambia el disponible, Recepción permite ajustar lo que va por planilla
   s.P.post = post;
   ingresarEfectivo("700");
   await s.tecla("F9");
-  assert.deepEqual(Array.from(s.escrituras[0].cuerpo.pagos, (p) => [p.forma, p.importe]), [["EFECTIVO", 700], ["DESCUENTO", 800]]);
+  assert.deepEqual(Array.from(s.escrituras[0].cuerpo.pagos, (p) => [p.forma, p.importe]), [["EFECTIVO", 700], ["ORDEN_COMPRA", 800]]);
 });
 
 test("al cambiar a Saldo, Recepción usa el huésped elegido en vez de otro cliente", async () => {
@@ -499,6 +549,41 @@ test("al cambiar a Saldo, Recepción usa el huésped elegido en vez de otro clie
   const venta = s.escrituras[0].cuerpo;
   assert.equal(venta.cliente, undefined);
   assert.equal(venta.pagos[0].huesped_id, 31);
+});
+
+test("Recepción combina planilla y Saldo con la identidad del huésped, sin consultar el cupo", async () => {
+  const s = await abrirRecepcion();
+  s.boton("Saldo").click();
+  await s.identificar("30111222");
+  const dividir = s.contenedor().querySelector("#dividir-pago");
+  dividir.checked = true; dividir.disparar("change");
+  const segundo = s.contenedor().querySelector("#segundo-pago");
+  assert.match(segundo.textContent, /Descuento por planilla/);
+  segundo.value = "DESCUENTO"; segundo.disparar("change");
+  const parte = s.contenedor().querySelector("#parte-pago");
+  parte.value = "300"; parte.disparar("input");
+  assert.match(s.textos(), /Ana Pérez.*firme el original/);
+  assert.ok(!s.pedidos.some((u) => u.startsWith("/afiliados/")));
+  await s.tecla("F9");
+  const venta = s.escrituras[0].cuerpo;
+  assert.equal(venta.cliente, undefined);
+  assert.deepEqual(Array.from(venta.pagos, (p) => [p.forma, p.importe, p.huesped_id]), [["SALDO", 300, 31], ["DESCUENTO", 1200, undefined]]);
+});
+
+test("cambiar a Saldo en Comedor descarta la orden y evita cobrar a dos personas", async () => {
+  const s = await abrirComedor();
+  const dividir = s.contenedor().querySelector("#dividir-pago");
+  dividir.checked = true; dividir.disparar("change");
+  const segundo = s.contenedor().querySelector("#segundo-pago");
+  segundo.value = "ORDEN_COMPRA"; segundo.disparar("change");
+  await s.identificar("L-77");
+  s.boton("Saldo").click();
+  assert.equal(dividir.checked, false);
+  assert.equal(s.boton("Cobrar").disabled, true);
+  assert.doesNotMatch(s.textos(), /Ana Pérez/);
+  dividir.checked = true; dividir.disparar("change");
+  assert.doesNotMatch(s.contenedor().querySelector("#segundo-pago").textContent, /Orden de compra/);
+  assert.doesNotMatch(s.almacen.get("predio.venta.2"), /afiliado_id|L-77/);
 });
 
 test("en el camping, sin caja elegida, «Vender» pide elegirla y no ofrece la vista", async () => {

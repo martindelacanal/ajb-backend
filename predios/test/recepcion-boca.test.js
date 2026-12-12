@@ -134,21 +134,29 @@ test("la planilla manual queda en la venta de Recepción, sin alta en el padrón
   await assert.rejects(post(caja, "/ventas", { ...venta, operacion: U.uuid() }), /figura en el padrón/);
 });
 
-test("la planilla en Recepción usa el cupo vigente y liquida sólo su parte, incluso al reintentar", async (t) => {
+test("las órdenes de compra comparten el cupo de Gestión y liquidan sólo su parte, incluso al reintentar", async (t) => {
   const e = await escenario(t);
   const { db, admin, post, get, put } = e;
-  const caja = await e.turnoDe(e.cajaRecepcion, "Claudia");
-  const producto = await e.producto({ nombre: "Parcela", destino: "ALQUILER", precio_venta_manual: 1000 });
+  const caja = await e.turnoDe(e.cajaProveeduria, "Claudia");
+  await put(admin, "/bocas/" + e.proveeduria.id, { opciones: { dividir: true } });
+  const producto = await e.producto({ nombre: "Pan", destino: "VENTA_DIRECTA", precio_venta_manual: 1000, cantidad_almacen: 8, boca_stock_id: e.proveeduria.id });
   const af = await post(admin, "/afiliados", { ...cliente, legajo: "A-4455", limite: 1250 });
   const buscar = async q => (await get(caja, "/afiliados/buscar", { q, identificacion: 1 })).resultados;
   assert.deepEqual((await buscar("a-4455")).map(f => f.id), [af.id]);
   assert.deepEqual((await buscar("30.111.222")).map(f => f.id), [af.id]);
   assert.deepEqual(await buscar("Ana"), []);
-  const venta = { items: [{ producto_id: producto.id, cantidad: 1 }], cliente: { afiliado_id: af.id }, forma_pago: "DESCUENTO" };
+  const venta = { items: [{ producto_id: producto.id, cantidad: 1 }], cliente: { afiliado_id: af.id }, forma_pago: "ORDEN_COMPRA" };
   const dividida = { ...venta, operacion: U.uuid(), forma_pago: "MIXTO",
-    pagos: [{ forma: "EFECTIVO", importe: 300 }, { forma: "DESCUENTO", importe: 700 }] };
+    pagos: [{ forma: "EFECTIVO", importe: 300 }, { forma: "ORDEN_COMPRA", importe: 700 }] };
+  const combinadaConSaldo = { ...dividida, pagos: [{ forma: "SALDO", importe: 300, huesped_id: 1 }, dividida.pagos[1]] };
+  await assert.rejects(post(caja, "/ventas", combinadaConSaldo), /combinar una orden/);
+  await assert.rejects(post(caja, "/ventas", { ...dividida, cliente }), /elegí una ficha/);
+  await assert.rejects(post(caja, "/ventas", { ...dividida, recibido: 50 }), /no alcanza/);
+  assert.equal((await buscar(cliente.dni))[0].disponible, 1250);
   const mixta = await post(caja, "/ventas", dividida);
   assert.equal((await post(caja, "/ventas", dividida)).id, mixta.id);
+  assert.equal(mixta.ticket.orden_compra, true);
+  assert.equal((await post(caja, "/ventas/" + mixta.id + "/impresion")).orden_compra, true);
   assert.equal(mixta.ticket.venta.importe_haberes, 700);
   assert.match(mixta.ticket.empresa.texto_autorizacion, /SETECIENTOS PESOS/);
   assert.equal(mixta.ticket.afiliado.nombre, cliente.nombre);
@@ -156,20 +164,81 @@ test("la planilla en Recepción usa el cupo vigente y liquida sólo su parte, in
   await assert.rejects(post(caja, "/ventas", venta), { codigo: "SIN_DISPONIBLE", disponible: 550 });
   const resumen = (await get(caja, "/caja/estado")).resumen;
   assert.equal(resumen.ventas_efectivo, 300);
-  assert.equal(resumen.ventas_por_forma.find(f => f.forma_pago === "DESCUENTO").total, 700);
+  assert.equal(resumen.ventas_por_forma.find(f => f.forma_pago === "ORDEN_COMPRA").total, 700);
   assert.equal((await post(admin, "/ventas/" + mixta.id + "/anular", { motivo: "Se cancela" })).devolver_efectivo, 300);
   assert.equal((await buscar(cliente.dni))[0].disponible, 1250);
   await put(admin, "/afiliados/" + af.id, { habilitado_descuento: false });
   await assert.rejects(post(caja, "/ventas", venta), /habilitado/);
   await put(admin, "/afiliados/" + af.id, { habilitado_descuento: true });
-  const soloPlanilla = await post(caja, "/ventas", venta);
-  assert.equal(soloPlanilla.ticket.afiliado.disponible, 250);
-  assert.equal((await db.get("SELECT COUNT(*) n FROM predio_caja_movimiento WHERE venta_id=?", [soloPlanilla.id])).n, 0);
+  const soloOrden = await post(caja, "/ventas", venta);
+  assert.equal(soloOrden.ticket.afiliado.disponible, 250);
+  assert.equal((await db.get("SELECT COUNT(*) n FROM predio_caja_movimiento WHERE venta_id=?", [soloOrden.id])).n, 0);
   const liquidar = () => post(admin, "/afiliados/" + af.id + "/liquidaciones", { forma_pago: "DESCUENTO_HABERES" });
   assert.equal((await liquidar()).total, 1000);
-  await assert.rejects(post(admin, "/ventas/" + soloPlanilla.id + "/anular", { motivo: "Prueba" }), /liquidación/);
+  await assert.rejects(post(admin, "/ventas/" + soloOrden.id + "/anular", { motivo: "Prueba" }), /liquidación/);
   await post(caja, "/ventas", { ...dividida, operacion: U.uuid() });
   assert.equal((await liquidar()).total, 700);
+});
+
+test("un mismo legajo puede pagar alojamiento por planilla y conservar todo su cupo para el Comedor", async t => {
+  const e = await escenario(t);
+  const { db, admin, get, post, put } = e;
+  const recepcion = await e.turnoDe(e.cajaRecepcion, "Julia");
+  const cajaComedor = await db.get("SELECT c.* FROM predio_caja c JOIN predio_boca b ON c.boca_id=b.id AND b.predio_id=c.predio_id WHERE b.nombre='Comedor' LIMIT 1");
+  const comedor = await e.turnoDe(cajaComedor, "Pedro");
+  const otra = await e.turnoDe(e.cajaProveeduria, "Lucía");
+  const af = await post(admin, "/afiliados", { ...cliente, legajo: "114", limite: 100000 });
+  const cabana = await e.producto({ nombre: "Cabaña", destino: "ALQUILER", precio_venta_manual: 80000 });
+  const plato = await e.producto({ nombre: "Menú", destino: "VENTA_DIRECTA", precio_venta_manual: 60000, cantidad_almacen: 4, boca_stock_id: cajaComedor.boca_id });
+  const bebida = await e.producto({ nombre: "Bebida", destino: "VENTA_DIRECTA", precio_venta_manual: 40000, cantidad_almacen: 5, boca_stock_id: e.proveeduria.id });
+  const ficha = { afiliado_id: af.id };
+  const consulta = { q: "114", identificacion: 1 };
+  const limite = async () => (await get(comedor, "/afiliados/buscar", consulta)).resultados[0].disponible;
+  const venta = (p, forma) => ({ items: [{ producto_id: p.id, cantidad: 1 }], forma_pago: forma, cliente: ficha });
+  const hospedaje = venta(cabana, "DESCUENTO");
+  const orden = venta(plato, "ORDEN_COMPRA");
+  assert.equal((await get(comedor, "/saldos/presentes", { q: "114" })).length, 0);
+  assert.deepEqual((await get(recepcion, "/afiliados/buscar", { ...consulta, recepcion: 1 })).resultados,
+    [{ id: af.id, legajo: "114", ...cliente }]);
+  const primera = await post(recepcion, "/ventas", hospedaje);
+  assert.equal(primera.ticket.venta.importe_haberes, 80000);
+  assert.deepEqual(primera.ticket.afiliado, { ...cliente, legajo: "114", id: null, departamental: null, disponible: null });
+  assert.equal(await limite(), 100000);
+  assert.equal((await get(admin, "/afiliados/" + af.id)).pendiente_liquidar.cantidad, 0);
+  await assert.rejects(post(recepcion, "/ventas", venta(cabana, "ORDEN_COMPRA")), { codigo: "FORMA_NO_HABILITADA" });
+  await assert.rejects(post({ ...comedor, codigoPredio: "PARADOR" }, "/ventas", orden), { codigo: "FORMA_NO_HABILITADA" });
+  await assert.rejects(post(comedor, "/ventas", { ...orden, cliente }), /elegí una ficha/);
+  assert.equal((await db.get("SELECT COUNT(*) n FROM predio_huesped")).n, 0);
+  const pedido = await post(comedor, "/ventas", orden);
+  assert.equal(pedido.ticket.orden_compra, true);
+  assert.equal(pedido.ticket.afiliado.id, af.id);
+  assert.equal(pedido.ticket.afiliado.disponible, 40000);
+  assert.equal(await limite(), 40000);
+  await assert.rejects(post(comedor, "/ventas", orden), { codigo: "SIN_DISPONIBLE", disponible: 40000 });
+  const otraOrden = venta(bebida, "ORDEN_COMPRA");
+  const simultaneas = await Promise.allSettled([post(otra, "/ventas", otraOrden), post(otra, "/ventas", otraOrden)]);
+  assert.equal(simultaneas.filter(r => r.status === "fulfilled").length, 1);
+  assert.equal(simultaneas.find(r => r.status === "rejected").reason.codigo, "SIN_DISPONIBLE");
+  assert.equal(await limite(), 0);
+  await put(admin, "/afiliados/" + af.id, { habilitado_descuento: false });
+  await assert.rejects(post(comedor, "/ventas", orden), /no está habilitado/);
+  const dividida = await post(recepcion, "/ventas", { ...hospedaje, forma_pago: "MIXTO",
+    pagos: [{ forma: "EFECTIVO", importe: 10000 }, { forma: "DESCUENTO", importe: 70000 }] });
+  assert.equal(dividida.ticket.venta.importe_haberes, 70000);
+  assert.equal(await limite(), 0);
+  const liquidacion = await post(admin, "/afiliados/" + af.id + "/liquidaciones", { forma_pago: "DESCUENTO_HABERES" });
+  assert.equal(liquidacion.total, 100000);
+  const planillas = await get(admin, "/listados/ventas", { f_afiliado: "planilla_recepcion" });
+  assert.equal(planillas.totales.importe_haberes, 150000);
+  assert.equal(planillas.total, 2);
+  assert.equal(await limite(), 100000);
+  await assert.rejects(post(comedor, "/ventas", orden), /no está habilitado/);
+  await put(admin, "/afiliados/" + af.id, { habilitado_descuento: true, limite: 0 });
+  await assert.rejects(post(comedor, "/ventas", orden), { codigo: "SIN_DISPONIBLE", disponible: 0 });
+  const planillaSinCupo = await post(recepcion, "/ventas", hospedaje);
+  assert.equal(planillaSinCupo.ticket.venta.importe_haberes, 80000);
+  assert.equal(await limite(), 0);
+  assert.equal((await db.get("SELECT COUNT(*) n FROM predio_estadia_mov")).n, 0);
 });
 
 test("con saldo se identifica al huésped y la planilla sólo puede corresponderle a él", async (t) => {
@@ -182,11 +251,11 @@ test("con saldo se identifica al huésped y la planilla sólo puede corresponder
   assert.equal((await post(caja, "/ventas", venta)).ticket.afiliado.dni, cliente.dni);
   const dividida = { ...venta, forma_pago: "MIXTO", pagos: [{ forma: "SALDO", importe: 300, huesped_id: id }, { forma: "DESCUENTO", importe: 700 }] };
   await assert.rejects(post(caja, "/ventas", { ...dividida, cliente: { afiliado_id: 23 } }), /huésped/);
-  await assert.rejects(post(caja, "/ventas", dividida), /afiliado habilitado/);
-  const af = await post(admin, "/afiliados", { ...cliente, limite: 1000 });
   const ticket = (await post(caja, "/ventas", dividida)).ticket;
-  assert.equal(ticket.afiliado.id, af.id);
-  assert.equal(ticket.afiliado.disponible, 300);
+  assert.equal(ticket.afiliado.id, null);
+  assert.equal(ticket.afiliado.dni, cliente.dni);
+  assert.equal(ticket.afiliado.disponible, null);
+  assert.equal(ticket.venta.importe_haberes, 700);
   assert.equal((await N.obtener(db, admin, "predio_huesped", id)).saldo, 0);
 });
 

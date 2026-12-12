@@ -12,6 +12,10 @@
     { valor: "QR", texto: "QR" }, { valor: "TRANSFERENCIA", texto: "Transferencia" },
   ];
 
+  function usaOrdenes() {
+    return (P.predioCodigo || P.estado.sesion?.predio?.codigo) === "MIRAMAR";
+  }
+
   function formAfiliado(base, alGuardar) {
     base = base || {};
     var editar = !!base.id;
@@ -21,7 +25,7 @@
     var nombre = P.input({ valor: base.nombre, max: 160, placeholder: "Apellido, Nombre", soloLectura: sistema });
     var limite = P.dinero({ valor: base.limite !== undefined ? P.f.numero(base.limite) : "" });
     var departamental = P.combo({ fuente: "departamentales", placeholder: "Elegí la departamental", valor: base.departamental_id, texto: base.departamental || "" });
-    var habilitado = P.check("Puede comprar con descuento de haberes", base.habilitado_descuento === undefined ? true : Number(base.habilitado_descuento) === 1);
+    var habilitado = P.check(usaOrdenes() ? "Puede comprar con orden de compra" : "Puede comprar con descuento de haberes", base.habilitado_descuento === undefined ? true : Number(base.habilitado_descuento) === 1);
     var obs = P.input({ valor: base.observaciones, max: 250, placeholder: "Opcional" });
     var m = P.modal({
       titulo: editar ? base.nombre : "Nuevo afiliado",
@@ -30,7 +34,8 @@
       ancho: "ancha",
       contenido: h("div.columna",
         h("div.grilla.grilla-3", P.campo("DNI", dni), P.campo("Legajo", legajo), P.campo("Nombre", nombre, { requerido: true })),
-        h("div.grilla.grilla-2", P.campo("Límite de descuento", h("div.campo-con-prefijo", h("span", "$"), limite), { ayuda: "Lo que puede consumir con descuento de haberes." }),
+        h("div.grilla.grilla-2", P.campo(usaOrdenes() ? "Cupo para órdenes de compra" : "Límite de descuento", h("div.campo-con-prefijo", h("span", "$"), limite),
+          { ayuda: usaOrdenes() ? "Se comparte entre las bocas de venta. La planilla de Recepción no consume este cupo." : "Lo que puede consumir con descuento de haberes." }),
           sistema ? P.campo("Departamental", P.input({ valor: base.departamental, soloLectura: true })) : P.campo("Departamental", departamental.el)),
         habilitado, P.campo("Observaciones", obs)),
       acciones: [P.btn("Cancelar", { onclick: function () { m.cerrar(); } }), P.btn("Guardar", { tipo: "primario", icono: "check", onclick: function (ev) {
@@ -190,7 +195,8 @@
             enPredio ? P.chip("En el predio", "CONFIRMADA") : null, " ", a.origen === "MANUAL" ? P.chip("Cargado a mano", "PENDIENTE") : null)),
         h("div.pagina-acciones", P.btn("Editar / límite", { tipo: "secundario", icono: "editar", onclick: abrirAfiliado }))));
       c.appendChild(h("div.grilla.grilla-4",
-        P.cifra("Límite de descuento", P.f.pesos(disp.limite), disp.habilitado ? "Habilitado para descuento" : "No habilitado"),
+        P.cifra(usaOrdenes() ? "Cupo para órdenes de compra" : "Límite de descuento", P.f.pesos(disp.limite),
+          disp.habilitado ? (usaOrdenes() ? "Habilitado para órdenes" : "Habilitado para descuento") : "No habilitado"),
         P.cifra("Consumido sin liquidar", P.f.pesos(disp.pendiente), d.pendiente_liquidar.cantidad + " compra(s) con descuento"),
         P.cifra("Disponible", h("span" + (disp.disponible <= 0 ? ".negativo" : ""), P.f.pesos(disp.disponible)), disp.disponible <= 0 ? "Tiene que pagar de otra forma" : "Para seguir consumiendo"),
         P.cifra("Consumos totales", P.f.pesos(d.consumos.reduce(function (s, x) { return s + x.total; }, 0)), d.consumos.map(function (x) { return (P.FORMAS[x.forma_pago] || x.forma_pago) + ": " + x.cantidad; }).join(" · ") || "Sin consumos")));

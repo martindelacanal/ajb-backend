@@ -185,7 +185,7 @@ test("los filtros recordados no cambian la caja fija ni introducen un cajero ocu
   }
 });
 
-test("al filtrar planillas manuales se ven los identificadores y el importe a descontar separado del total", async () => {
+test("al filtrar planillas de Recepción se ven los identificadores y el importe a descontar separado del total", async () => {
   const s = pantalla();
   s.P.get = async ruta => {
     if (ruta.endsWith("/meta")) return listados.meta({ usuario: { rol: "ADMIN" }, codigoPredio: "MIRAMAR" }, "ventas");
@@ -199,10 +199,10 @@ test("al filtrar planillas manuales se ven los identificadores y el importe a de
   await resolver();
   const originales = titulos();
   assert.ok(originales.includes("Importe"));
-  tabla.fijarFiltro("afiliado", "planilla_manual"); await resolver();
-  assert.deepEqual(titulos().filter(t => !originales.includes(t)), ["Legajo", "DNI", "Planilla manual de Recepción"]);
+  tabla.fijarFiltro("afiliado", "planilla_recepcion"); await resolver();
+  assert.deepEqual(titulos().filter(t => !originales.includes(t)), ["Legajo", "DNI", "Planilla de Recepción"]);
   const totales = tabla.el.querySelector("tfoot").querySelectorAll("td").map(c => c.hijos[0]);
-  assert.equal(totales[titulos().indexOf("Planilla manual de Recepción")], "700");
+  assert.equal(totales[titulos().indexOf("Planilla de Recepción")], "700");
   tabla.fijarFiltro("afiliado", ""); await resolver();
   assert.deepEqual(titulos(), originales);
 });
@@ -214,12 +214,12 @@ test("si cambia el rol en la misma PC, el cajero no hereda el filtro de planilla
   const get = s.P.get;
   s.P.get = async ruta => ruta.endsWith("/meta") ? listados.meta({ usuario, codigoPredio: "MIRAMAR" }, "ventas") : get(ruta);
   const admin = s.P.tabla({ listado: "ventas" }); await resolver();
-  admin.fijarFiltro("afiliado", "planilla_manual"); await resolver();
-  assert.equal(admin.parametros().f_afiliado, "planilla_manual");
+  admin.fijarFiltro("afiliado", "planilla_recepcion"); await resolver();
+  assert.equal(admin.parametros().f_afiliado, "planilla_recepcion");
   usuario.rol = "CAJERO";
   const cajero = s.P.tabla({ listado: "ventas" }); await resolver();
   assert.equal(cajero.parametros().f_afiliado, undefined);
-  assert.ok(!cajero.el.querySelectorAll("option").some(op => op.value === "planilla_manual"));
+  assert.ok(!cajero.el.querySelectorAll("option").some(op => op.value === "planilla_recepcion"));
 });
 
 test("los filtros programáticos se aplican plegados y Enter busca el texto actual sin perderlo al exportar", async () => {

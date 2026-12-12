@@ -72,7 +72,7 @@ const recepcion = {
   ...ticket, recepcion: true, ancho: 58,
   venta: { ...ticket.venta, boca: "Recepción", observaciones: "Parcela 12", total: 6500, forma_pago: "MIXTO", importe_haberes: 4500, recibido: 3000, vuelto: 1000 },
   pagos: [{ forma: "EFECTIVO", importe: 2000 }, { forma: "DESCUENTO", importe: 4500 }],
-  afiliado: { nombre: "Pérez, Ana", dni: "32111222", legajo: "10", departamental: "Mar del Plata", disponible: 0 },
+  afiliado: { id: 17, nombre: "Pérez, Ana", dni: "32111222", legajo: "10", departamental: "Mar del Plata", disponible: null },
   empresa: { nombre_predio: "Camping Miramar", texto_autorizacion: "Autorizo el descuento de cuatro mil quinientos pesos." },
   items: [
     { descripcion: "Silla", cantidad: 4, unidades: 2, dias: 2, unidad: "DIA", precio_unitario: 1000, subtotal: 4000 },
@@ -100,7 +100,8 @@ test("Recepción imprime en un solo trabajo el original para Recepción y el dup
     assert.match(copia, /Efectivo \$ 2\.?000,00 · Descuento por planilla \$ 4\.?500,00/);
     assert.match(copia, /Recibido \$ 3\.?000,00 · Vuelto \$ 1\.?000,00/);
     assert.match(copia, /Parcela 12/);
-    assert.match(copia, /Descuento por planilla de \$ 4\.?500,00 .*Saldo disponible \$ 0,00/);
+    assert.match(copia, /Descuento por planilla de \$ 4\.?500,00/);
+    assert.doesNotMatch(copia, /Orden de compra|Saldo disponible/);
     assert.match(copia, /Autorizo el descuento de cuatro mil quinientos pesos\. Firma Aclaración/);
   }
 });
@@ -187,6 +188,62 @@ for (const ancho of [58, 80]) {
   });
 }
 
+test("la orden de compra de Comedor imprime comprobante y talón con el disponible, y mantiene la comanda sin datos personales", async () => {
+  const s = impresora();
+  await s.P.imprimirTicket({ ...ticket, ancho: 58, imprimir_comanda: true, orden_compra: true,
+    venta: { ...ticket.venta, forma_pago: "ORDEN_COMPRA" },
+    empresa: { ...ticket.empresa, texto_autorizacion: "Autorizo la retención de dos mil pesos." },
+    afiliado: { ...recepcion.afiliado, disponible: 0 } });
+  assert.equal(s.trabajos.length, 1);
+  const copias = partes(s.trabajos[0]);
+  assert.equal(copias.length, 3);
+  verificarPapel(copias, 32);
+  const [cliente, talon, comanda] = copias;
+  for (const copia of copias) {
+    assert.match(copia, /ORDEN DE COMPRA/);
+    assert.match(copia, /TICKET NRO: 000042/);
+    assert.doesNotMatch(copia, /PLANILLA|DESCUENTO/);
+  }
+  for (const copia of [cliente, talon]) {
+    assert.match(copia, /AFILIADO: PEREZ, ANA\nLEGAJO: 10\nDNI: 32.111.222/);
+    assert.match(copia, /SALDO DISPONIBLE +\$ 0,00/);
+  }
+  assert.match(cliente, /PAGO: ORDEN DE COMPRA/);
+  assert.match(talon, /IMPORTE +\$ 2\.?000,00/);
+  assert.match(talon, /AUTORIZO LA RETENCION/);
+  assert.match(talon, /FIRMA: _/);
+  assert.doesNotMatch(cliente, /AUTORIZO|FIRMA/);
+  assert.doesNotMatch(comanda, /PEREZ|LEGAJO|DNI|SALDO DISPONIBLE|AUTORIZO|FIRMA/);
+});
+
+test("al reimprimir un pago mixto sólo se firma el importe de la orden y una anulación no vuelve a autorizarlo", async () => {
+  const s = impresora();
+  const datos = { ...ticket, orden_compra: true, venta: { ...ticket.venta, forma_pago: "MIXTO" },
+    pagos: [{ forma: "EFECTIVO", importe: 500 }, { forma: "ORDEN_COMPRA", importe: 1500 }],
+    empresa: { ...ticket.empresa, texto_autorizacion: "Autorizo mil quinientos pesos." },
+    afiliado: { ...recepcion.afiliado, disponible: 7500 } };
+  await s.P.imprimirTicket(datos, { reimpresion: true });
+  const [cliente, talon] = partes(s.trabajos[0]);
+  verificarPapel([cliente, talon], 40);
+  assert.match(cliente, /IMPORTE TOTAL +\$ 2\.?000,00/);
+  assert.match(cliente, /EFECTIVO +\$ 500,00\nORDEN DE COMPRA +\$ 1\.?500,00/);
+  for (const copia of [cliente, talon]) {
+    assert.match(copia, /REIMPRESION/);
+    assert.match(copia, /SALDO DISPONIBLE +\$ 7\.?500,00/);
+  }
+  assert.match(talon, /IMPORTE +\$ 1\.?500,00/);
+  assert.match(talon, /AUTORIZO MIL QUINIENTOS PESOS/);
+  assert.match(talon, /FIRMA: _/);
+  assert.doesNotMatch(talon, /2\.?000,00|PLANILLA/);
+  await s.P.imprimirTicket({ ...datos, venta: { ...datos.venta, estado: "ANULADA" }, reimpresion: true });
+  const [anulada, orden] = partes(s.trabajos[1]);
+  assert.match(orden, /ORDEN DE COMPRA ANULADA/);
+  for (const copia of [anulada, orden]) {
+    assert.match(copia, /VENTA ANULADA/);
+    assert.doesNotMatch(copia, /AUTORIZO|FIRMA|SALDO DISPONIBLE/);
+  }
+});
+
 test("descuento y comanda comparten trabajo con un único talón firmable y el saldo cero", async () => {
   const s = impresora();
   await s.P.imprimirTicket({ ...ticket, imprimir_comanda: true, reimpresion: true, venta: { ...ticket.venta, forma_pago: "DESCUENTO", total: 3021.25 },
@@ -237,11 +294,13 @@ test("el cierre respeta el ancho de la caja y conserva importes, observaciones y
   await s.P.imprimirCierre({ ancho: 58, empresa: ticket.empresa,
     cierre: { id: 1, boca: "Confitería", caja: "Caja 1", fecha: ticket.venta.fecha, usuario_nombre: "José García", saldo_inicial: 0,
       ingresos: 4, egresos: 0, saldo_esperado: 4, efectivo_contado: 4, diferencia: 0, retiro: 4, queda_en_caja: 0,
-      ventas_cantidad: 1, ventas_total: 4, observaciones: "Reposición mañana" }, ventas_por_forma: [{ forma_pago: "EFECTIVO", cantidad: 1, total: 4 }] });
+      ventas_cantidad: 2, ventas_total: 804, observaciones: "Reposición mañana" },
+    ventas_por_forma: [{ forma_pago: "EFECTIVO", cantidad: 1, total: 4 }, { forma_pago: "ORDEN_COMPRA", cantidad: 1, total: 800 }] });
   const [cierre] = partes(s.trabajos[0]);
   verificarPapel([cierre], 32);
   assert.match(cierre, /EFECTIVO ESPERADO +\$ 4,00/);
   assert.match(cierre, /EFECTIVO \(1\) +\$ 4,00/);
+  assert.match(cierre, /ORDEN DE COMPRA \(1\) +\$ 800,00/);
   assert.match(cierre, /OBSERVACIONES: REPOSICION MANANA/);
   assert.match(cierre, /FIRMA DEL CAJERO: _/);
   assert.match(cierre, /FIRMA DE QUIEN RECIBE: _/);

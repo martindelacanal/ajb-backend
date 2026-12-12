@@ -4,7 +4,7 @@
   if (window.__SIN_SOPORTE) return;
   var P = window.P;
   var h = P.h;
-  var FORMAS = { SALDO: "Saldo de estadía", MIXTO: "Pago combinado", EFECTIVO: "Efectivo", QR: "QR", TARJETA_DEBITO: "Tarjeta de débito", TARJETA_CREDITO: "Tarjeta de crédito", TRANSFERENCIA: "Transferencia", DESCUENTO: "Descuento por planilla", DESCUENTO_HABERES: "Descuento de haberes" };
+  var FORMAS = { SALDO: "Saldo de estadía", MIXTO: "Pago combinado", EFECTIVO: "Efectivo", QR: "QR", TARJETA_DEBITO: "Tarjeta de débito", TARJETA_CREDITO: "Tarjeta de crédito", TRANSFERENCIA: "Transferencia", DESCUENTO: "Descuento por planilla", ORDEN_COMPRA: "Orden de compra", DESCUENTO_HABERES: "Descuento de haberes" };
   P.FORMAS = FORMAS;
 
   function imprimirHtml(cuerpo, estilo, titulo) {
@@ -108,7 +108,6 @@
         v.observaciones ? h("div.nota", h("strong", "Nota · "), v.observaciones) : null,
         descuento && !anulada && !preparacion ? h("div.autorizacion",
           h("strong", "Descuento por planilla de " + P.f.pesos(v.importe_haberes || v.total)),
-          a.disponible != null ? " · Saldo disponible " + P.f.pesos(a.disponible) : null,
           h("div", e.texto_autorizacion), h("div.firmas", h("div", "Firma"), h("div", "Aclaración"))) : null,
         h("div.pie", "Uso interno · ", e.leyenda || "Comprobante no válido como factura."));
     }

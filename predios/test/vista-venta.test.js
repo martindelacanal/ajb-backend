@@ -53,7 +53,8 @@ test("la lista de cajas para mirar trae las bocas con caja, lo que cobra cada un
   assert.deepEqual(bocas.map((b) => b.boca), ["Comedor", "Confitería", "Eventos", "Proveeduría", "Recepción"], "sólo las bocas que tienen cajas");
   const porNombre = Object.fromEntries(bocas.map((b) => [b.boca, b]));
   assert.deepEqual(porNombre["Recepción"].opciones, { transferencia: true, dividir: true, alquileres: true, recepcion: true });
-  assert.deepEqual(porNombre["Proveeduría"].opciones, { transferencia: false, dividir: false, alquileres: false });
+  assert.deepEqual(porNombre["Proveeduría"].opciones, { transferencia: false, dividir: false, alquileres: false, orden_compra: true });
+  assert.equal(porNombre["Comedor"].opciones.orden_compra, true);
   assert.deepEqual(porNombre["Proveeduría"].cajas.map((c) => c.caja), ["Caja 1", "Caja 2"]);
   const recepcion = porNombre["Recepción"].cajas[0];
   assert.equal(recepcion.caja_id, e.cajaRecepcion.id);

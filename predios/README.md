@@ -231,24 +231,33 @@ En **Recepción de Miramar** cada venta identifica a la persona.
    coincidencias, elegí la correcta. Si no figura en el padrón, revisá el tipo de
    identificación y completá nombre y apellido. Queda en la venta y en sus copias,
    sin crear una ficha. Al cobrar con **Saldo** se usan los datos del huésped elegido.
-2. Para **Descuento por planilla**, si la persona figura en el padrón, se verifica
-   que la ficha esté habilitada y tenga disponible suficiente. Si no figura, elegí
-   **Cargar nombre y apellido**, verificá el DNI o legajo y pedile que firme el
-   original de Recepción. La carga manual queda en esa venta, sin dar de alta
-   a un afiliado ni afectar el saldo de una estadía o los cupos de otras bocas.
-   En pagos divididos se autoriza sólo el importe por planilla. Si se combina
-   con **Saldo**, se mantiene el requisito de una ficha del padrón con el DNI del huésped.
+2. Para **Descuento por planilla**, la ficha sólo completa los datos del ticket.
+   Si la persona no figura, elegí **Cargar nombre y apellido**. Verificá el
+   DNI o legajo y pedile que firme el original. La planilla de Recepción se
+   registra por separado, incluso cuando la persona tiene cupo cero o no tiene
+   habilitadas las órdenes de compra. En pagos divididos se autoriza sólo el
+   importe por planilla. Si se combina con **Saldo**, se identifica al huésped
+   elegido y sólo la parte de saldo se debita de su estadía.
 3. Al cobrar o reimprimir salen juntos el **original para Recepción** y el
    **duplicado para la persona**. En **Gestión → Bocas y cajas → caja de Recepción
    → Papel del ticket** elegí A5 (predeterminado, un ejemplar por hoja) o A4
    (ambos en una hoja si entran). Usá el mismo papel en la impresora e impresión
    a una cara. La comanda de preparación, si se activa, es adicional.
 
-Para preparar la liquidación de los descuentos manuales, Administración puede
+Para preparar la liquidación de estas planillas, Administración puede
 elegir el período en **Estadísticas → Ventas** y filtrar por **Comprador →
-Planilla manual de Recepción**. El CSV incluye DNI o legajo y el importe por
+Planilla de Recepción**. El CSV incluye DNI o legajo y el importe por
 planilla, incluso en ventas mixtas. Las anuladas aportan cero a esa columna.
-Estas ventas quedan separadas de la liquidación de **Gestión → Afiliados**.
+También se incluyen las planillas de Recepción emitidas con ficha antes de
+este cambio que aún no se habían liquidado en **Gestión → Afiliados**.
+
+En **Comedor y las demás bocas de venta de Miramar**, elegí **Orden de compra**
+y buscá al afiliado por su DNI o legajo. Administración habilita la orden y
+asigna el cupo en **Gestión → Afiliados → Editar / límite**. El cupo se comparte
+entre estas bocas y sólo se descuenta la parte pagada con orden de compra.
+Al anular la venta o liquidar las órdenes en Gestión se libera ese importe.
+No hace falta una estadía. **Saldo** sigue usando la cuenta del huésped y no
+se combina con órdenes de compra.
 
 - **Opciones de cobro por boca** (Gestión → Bocas y cajas → la boca): «Cobrar por
   transferencia», «Dividir el cobro en dos medios de pago» y «Alquileres por día». Vienen
