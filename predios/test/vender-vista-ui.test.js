@@ -162,6 +162,7 @@ test("desde el sistema general «Vender» deja elegir una caja y la muestra sin 
   assert.match(s.textos(), /Ahora la atiende Adrián/);
   assert.ok(s.pedidos.includes("/ventas/alquileres?vista_caja=7"), "pide los alquileres de la caja que se mira");
   assert.match(s.textos(), /Cabaña para 4/);
+  assert.match(s.textos(), /Escaneá el primer producto.*Alquileres por día/);
   for (const ausente of ["Cerrar caja", "Cierre temporal", "Reimprimir último", "¿No aparece el producto?"]) assert.ok(!s.botones().includes(ausente), ausente);
   for (const presente of ["Ver otra caja", "Stock", "Caja", "Transferencia", "Saldo", "Descuento por planilla", "Cobrar"]) assert.ok(s.botones().some((b) => b.startsWith(presente)), presente);
   assert.equal(s.contenedor().querySelector(".venta-cliente").querySelector("input"), null, "desde la vista no se consulta el padrón del cajero");
@@ -280,6 +281,7 @@ test("en el camping la venta sigue igual: se trabaja en la caja y se cobra", asy
   for (const presente of ["Cierre temporal", "Reimprimir último", "Stock", "Caja", "¿No aparece el producto?", "Cobrar"]) assert.ok(s.botones().some((b) => b.startsWith(presente)), presente);
   assert.ok(!s.botones().includes("Ver otra caja"));
   assert.ok(!s.boton("Descuento por planilla"), "alquilar por día no convierte a Proveeduría en Recepción");
+  assert.match(s.textos(), /Alquileres por día.*Escaneá el primer producto/);
   const comanda = s.contenedor().todos().find((n) => n.tag === "label" && /Imprimir comanda/.test(n.textContent)).input;
   assert.equal(comanda.disabled, false);
 
@@ -326,6 +328,15 @@ async function abrirRecepcion() {
   };
   return s;
 }
+
+test("en Recepción los alquileres quedan debajo del detalle de la venta", async () => {
+  const s = await abrirRecepcion();
+  assert.match(s.textos(), /Gaseosa cola.*Alquileres por día/);
+  s.contenedor().querySelector(".alquiler").click();
+  await resolver();
+  assert.match(s.contenedor().querySelector(".vender-items").textContent, /Cabaña para 4/);
+  assert.match(s.textos(), /Cabaña para 4.*Alquileres por día/);
+});
 
 test("Recepción exige identificación y admite un cliente fuera del padrón. Imprime las dos copias al cobrar", async () => {
   const s = await abrirRecepcion();

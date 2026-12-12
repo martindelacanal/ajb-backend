@@ -95,6 +95,7 @@
       },
     });
     var tablaItems = h("div.vender-items");
+    var detalleVenta = h("div.hoja", tablaItems);
     var camposCantidad = [];
     var camposDias = [];
     // Alquileres por día de la boca: cuántos hay y cuántos quedan libres hoy.
@@ -104,8 +105,7 @@
       h("div.hoja.vender-buscador", combo.el,
         vista ? null : h("div.vender-ayuda",
           P.btn("¿No aparece el producto?", { tipo: "texto", chico: true, icono: "buscar", onclick: function () { buscarProductoAusente(combo.input.value.trim()); } }))),
-      zonaAlquileres,
-      h("div.hoja", tablaItems));
+      recepcion ? [detalleVenta, zonaAlquileres] : [zonaAlquileres, detalleVenta]);
 
     function pintarAlquileres(productos) {
       zonaAlquileres.hidden = false;
