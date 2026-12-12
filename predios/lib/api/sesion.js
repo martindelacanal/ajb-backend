@@ -245,8 +245,7 @@ async function armarSesion(ctx, usuario, sesion) {
   }
   // Qué se puede cobrar en esta boca: transferencia, pago dividido y alquileres por día.
   if (puesto) {
-    const { transferencia, dividir, alquileres } = await OpcionesBoca.leer(ctx.db, ctx, puesto.boca_id, puesto.boca);
-    puesto.opciones = { transferencia, dividir, alquileres };
+    puesto.opciones = await OpcionesBoca.paraVenta(ctx.db, ctx, puesto.boca_id, puesto.boca);
   }
   return {
     usuario: { ...identidad, bocas },

@@ -15,7 +15,7 @@ const { autorizacionDescuento } = require("../autorizacion-descuento");
 const { FORMAS_PAGO } = require("../listados");
 const { ROLES_GESTION_CAJA, esAdmin, esSupervisor, puedeGestionarCajas, bocasDe, exigirPuesto, exigirBoca, autorizar, disponibleAfiliado, turnoDeCaja } = require("./comun");
 
-const FORMAS = FORMAS_PAGO.map((f) => f.valor).filter(f => f !== "DESCUENTO");
+const FORMAS = FORMAS_PAGO.map((f) => f.valor);
 const MAX_DIAS = 365;
 
 // Días de un renglón que se cobra por día. Vacío = el renglón se cobra por cantidad.
@@ -97,12 +97,14 @@ async function datosTicket(db, ctx, ventaId) {
   const config = await N.leerConfig(db, ctx);
   // Las ventas anteriores a la captura de la autorización conservan el total original.
   const esDescuento = Number(v.importe_haberes)>0 || ["DESCUENTO", "DESCUENTO_HABERES"].includes(v.forma_pago);
-  const autorizacion = esDescuento ? (v.autorizacion_descuento ?? autorizacionDescuento(config, v.total)) : config.texto_autorizacion;
+  const autorizacion = esDescuento ? (v.autorizacion_descuento ?? autorizacionDescuento(config, v.importe_haberes || v.total)) : config.texto_autorizacion;
+  const { recepcion } = await OpcionesBoca.leer(db, ctx, v.boca_id, v.boca);
   return {
     venta: v,
+    ...(recepcion ? { recepcion: true, papel_recepcion: Number(v.ancho_ticket) === 210 ? "A4" : "A5" } : {}),
     pagos: await db.all("SELECT forma,importe FROM predio_venta_pago WHERE predio_id=? AND venta_id=? ORDER BY id", [ctx.pid,ventaId]),
     items,
-    afiliado: v.afiliado_id ? {
+    afiliado: v.afiliado_id || v.afiliado_nombre ? {
       id: v.afiliado_id, nombre: v.afiliado_nombre, dni: v.afiliado_dni, legajo: v.afiliado_legajo,
       departamental: v.afiliado_departamental, disponible: v.saldo_disponible == null ? null : Number(v.saldo_disponible),
     } : null,
@@ -132,6 +134,69 @@ function reciboVenta(ctx, puesto, body) {
   return {
     clave: "venta:" + U.sha256(body.operacion).slice(0, 58),
     huella: U.sha256(JSON.stringify([ctx.usuario.id, puesto.caja_id, pedido])),
+  };
+}
+
+// Una persona que no está en el padrón queda identificada únicamente en esta venta.
+function clienteManual(cliente) {
+  if (!cliente || typeof cliente !== "object" || Array.isArray(cliente)) throw U.error("Ingresá el DNI o legajo del cliente.");
+  if ([cliente.dni, cliente.legajo].some(n => n != null && !["string", "number"].includes(typeof n))) {
+    throw U.error("Revisá el DNI o legajo del cliente.");
+  }
+  const dni = U.texto(cliente.dni, { max: 12, campo: "El DNI" })?.replace(/[.\s-]/g, "") || null;
+  const legajo = U.texto(cliente.legajo, { max: 30, campo: "El legajo" });
+  if (!!dni === !!legajo) throw U.error("Ingresá el DNI o legajo del cliente.");
+  if (dni && !/^[1-9]\d{5,7}$/.test(dni)) throw U.error("El DNI tiene que tener entre 6 y 8 números.");
+  if (legajo && (!/\d/.test(legajo) || !/^[\p{L}\d./ -]+$/u.test(legajo))) throw U.error("Revisá el número de legajo.");
+  const nombre = U.texto(cliente.nombre, { max: 160, campo: "El nombre y apellido", requerido: true });
+  if (typeof cliente.nombre !== "string" || nombre.split(" ").filter(p => /\p{L}/u.test(p)).length < 2) {
+    throw U.error("Ingresá nombre y apellido del cliente.");
+  }
+  return { dni, legajo, nombre };
+}
+
+async function identificarCliente(t, ctx, pagos, recepcion) {
+  const pagoSaldo = pagos.find(p => p.forma === "SALDO");
+  const planilla = pagos.find(p => p.forma === "DESCUENTO");
+  const { cliente } = ctx.body;
+  let id = ctx.body.afiliado_id;
+  let persona = null;
+  if (recepcion && pagoSaldo) {
+    // La cuenta y la identificación del ticket deben pertenecer a la misma persona.
+    if (cliente || id) throw U.error("Para cobrar con saldo usá sólo los datos del huésped.");
+    const h = await N.exigir(t, ctx, "predio_huesped", U.id(pagoSaldo.huesped_id), "No encontramos al huésped", { bloquear: true });
+    persona = { dni: h.dni, nombre: h.nombre, legajo: h.legajo };
+    if (planilla) {
+      const filas = await t.all("SELECT id FROM predio_afiliado WHERE predio_id = ? AND dni = ? LIMIT 2", [ctx.pid, h.dni]);
+      if (filas.length === 1) id = filas[0].id;
+    }
+  } else if (recepcion) {
+    if (id && cliente) throw U.error("Elegí una sola persona para la venta.");
+    id = cliente?.afiliado_id || id;
+    if (!id) persona = clienteManual(cliente);
+  }
+  let departamental = null;
+  let disponible = null;
+  if (id) {
+    // Bloquear antes de consultar el disponible para que dos cajas no gasten el mismo cupo.
+    persona = await N.exigir(t, ctx, "predio_afiliado", U.id(id, "El afiliado"), "No encontramos al afiliado", { bloquear: true });
+    if (persona.departamental_id) departamental = await N.obtener(t, ctx, "predio_departamental", persona.departamental_id);
+    if (planilla) {
+      const disp = await disponibleAfiliado(t, ctx, persona.id);
+      if (!disp.habilitado) throw U.error("El afiliado no está habilitado para descuento por planilla.", 409);
+      if (disp.disponible < planilla.importe) throw U.error(`El disponible por planilla es ${U.pesos(disp.disponible)}. Revisá el importe.`, 409,
+        { codigo: "SIN_DISPONIBLE", disponible: disp.disponible });
+      disponible = U.redondear(disp.disponible - planilla.importe);
+    } else if (!recepcion) disponible = (await disponibleAfiliado(t, ctx, persona.id)).disponible;
+  } else if (planilla) {
+    throw U.error("Para descontar por planilla elegí un afiliado habilitado en Gestión > Afiliados.");
+  }
+  if (recepcion && ![persona.dni, persona.legajo].some(n => /\d/.test(n || ""))) throw U.error("El cliente necesita DNI o legajo.");
+  return {
+    afiliado_id: persona?.id || null, afiliado_dni: persona?.dni || null, afiliado_legajo: persona?.legajo || null,
+    afiliado_nombre: persona?.nombre || null, afiliado_departamental: departamental?.nombre || null, saldo_disponible: disponible,
+    importe_haberes: planilla?.importe ?? null,
+    autorizacion_descuento: planilla ? autorizacionDescuento(await N.leerConfig(t, ctx), planilla.importe) : null,
   };
 }
 
@@ -180,14 +245,10 @@ async function crearVenta(ctx) {
         return { ...respuesta, ticket: await datosTicket(t, ctx, respuesta.id) };
       }
     }
-    if (U.bool(b.devolucion) || b.forma_pago === "DESCUENTO" || (Array.isArray(b.pagos) && b.pagos.some(p => p?.forma === "DESCUENTO"))) {
-      throw U.error("Elegí Saldo y seleccioná al huésped. El descuento de haberes se liquida al salir.");
-    }
     const forma = U.opcion(b.forma_pago || "EFECTIVO", FORMAS, "La forma de pago");
     if (forma === "MIXTO" && (!Array.isArray(b.pagos) || b.pagos.length !== 2)) throw U.error("Elegí las dos formas de pago.");
     const codigoPago = ["QR", "TARJETA_DEBITO", "TARJETA_CREDITO", "TRANSFERENCIA"].includes(forma)
       ? U.texto(b.codigo_pago, { max: 60, campo: "El código de pago" }) : null;
-    const afiliadoId = b.afiliado_id ? U.id(b.afiliado_id, "El afiliado") : null;
     // Compras y cambios de margen bloquean primero la configuración, luego el
     // producto y el stock. La caja obtiene el precio vigente en ese mismo orden.
     if (t.forUpdate) await bloquearPrecios(t, ctx);
@@ -198,6 +259,9 @@ async function crearVenta(ctx) {
     // La transferencia, el cobro dividido y los alquileres por día se habilitan por boca.
     const opcionesBoca = await OpcionesBoca.leer(t, ctx, caja.boca_id);
     const formasPedidas = [forma, ...(Array.isArray(b.pagos) ? b.pagos.map(p => p?.forma) : [])];
+    if (U.bool(b.devolucion) || (!opcionesBoca.recepcion && formasPedidas.includes("DESCUENTO"))) {
+      throw U.error("Elegí Saldo y seleccioná al huésped. El descuento de haberes se liquida al salir.");
+    }
     if (!opcionesBoca.transferencia && formasPedidas.includes("TRANSFERENCIA")) {
       throw U.error("En esta boca no se cobra por transferencia. Elegí otro medio de pago.", 409, { codigo: "FORMA_NO_HABILITADA", forma: "TRANSFERENCIA" });
     }
@@ -289,15 +353,7 @@ async function crearVenta(ctx) {
     const centavos = pagos.reduce((suma, p) => suma + Math.round(p.importe * 100), 0);
     if (centavos !== Math.round(total * 100)) throw U.error("Las partes del pago deben sumar el total de la venta.");
     const efectivo=pagos.find(p=>p.forma==="EFECTIVO")?.importe||0;
-    let afiliado = null;
-    let departamental = null;
-    let saldoDisponible = null;
-    if (afiliadoId) {
-      afiliado = await N.exigir(t, ctx, "predio_afiliado", afiliadoId, "No encontramos al afiliado",{bloquear:true});
-      if (afiliado.departamental_id) departamental = await N.obtener(t, ctx, "predio_departamental", afiliado.departamental_id);
-      const disp = await disponibleAfiliado(t, ctx, afiliadoId);
-      saldoDisponible = disp.disponible;
-    }
+    const cliente = await identificarCliente(t, ctx, pagos, opcionesBoca.recepcion);
 
     let recibido = null;
     let vuelto = null;
@@ -310,9 +366,7 @@ async function crearVenta(ctx) {
     const ahora = U.fechaHora();
     const ventaId = await N.insertar(t, ctx, "predio_venta", {
       boca_id: caja.boca_id, caja_id: caja.id, turno_id: puesto.turno_id || null, usuario_id: ctx.usuario.id,
-      usuario_nombre: N.nombreActor(ctx), fecha: ahora, afiliado_id: afiliado ? afiliado.id : null,
-      afiliado_dni: afiliado?.dni || null, afiliado_legajo: afiliado?.legajo || null, afiliado_nombre: afiliado?.nombre || null,
-      afiliado_departamental: departamental?.nombre || null, saldo_disponible: saldoDisponible,
+      usuario_nombre: N.nombreActor(ctx), fecha: ahora, ...cliente,
       forma_pago: forma, codigo_pago: codigoPago, total, recibido, vuelto, estado: "CONFIRMADA", impresiones: 0,
       observaciones: U.texto(b.observaciones, { max: 255 }),
     });
@@ -548,9 +602,9 @@ async function puestosDeVenta(ctx) {
   const mapa = new Map();
   for (const f of filas) {
     if (!mapa.has(Number(f.boca_id))) {
-      const { transferencia, dividir, alquileres } = await OpcionesBoca.leer(db, ctx, f.boca_id, f.boca);
+      const opciones = await OpcionesBoca.paraVenta(db, ctx, f.boca_id, f.boca);
       mapa.set(Number(f.boca_id), { boca_id: Number(f.boca_id), boca: f.boca, es_almacen: !!Number(f.es_almacen),
-        opciones: { transferencia, dividir, alquileres }, cajas: [] });
+        opciones, cajas: [] });
     }
     const cajas = mapa.get(Number(f.boca_id)).cajas;
     const caja = { caja_id: Number(f.caja_id), caja: f.caja, imprimir_comanda: !!Number(f.imprimir_comanda),

@@ -357,9 +357,12 @@
             h("tfoot", h("tr", h("td", { colspan: "3" }, "Total"), h("td.der", P.f.pesos(v.total)))))),
           conNota ? zonaNota : null,
           h("div.datos",
-            P.dato("Forma de pago", P.FORMAS[v.forma_pago] || v.forma_pago), v.codigo_pago ? P.dato("Código de pago", v.codigo_pago) : null,
+            P.dato("Forma de pago", v.forma_pago === "MIXTO" && d.pagos && d.pagos.length
+              ? d.pagos.map(function (p) { return (P.FORMAS[p.forma] || p.forma) + " " + P.f.pesos(p.importe); }).join(" · ")
+              : P.FORMAS[v.forma_pago] || v.forma_pago), v.codigo_pago ? P.dato("Código de pago", v.codigo_pago) : null,
             v.forma_pago === "EFECTIVO" ? P.dato("Recibido / vuelto", P.f.pesos(v.recibido) + " / " + P.f.pesos(v.vuelto)) : null,
-            d.afiliado ? P.dato("Afiliado", d.afiliado.nombre + (d.afiliado.legajo ? " · Leg. " + d.afiliado.legajo : "")) : null,
+            d.afiliado ? P.dato("Cliente", [d.afiliado.nombre, d.afiliado.dni && "DNI " + d.afiliado.dni,
+              d.afiliado.legajo && "Legajo " + d.afiliado.legajo].filter(Boolean).join(" · ")) : null,
             P.dato("Tickets impresos", String(v.impresiones || 0)))),
         acciones: [
           v.estado !== "ANULADA" && (!pedido || puedeAnular()) ? P.btn(accion, { tipo: puedeAnular() ? "peligro" : "secundario", icono: "borrar", onclick: function () { m.cerrar(); P.anularVenta(v, alCambiar); } }) : null,

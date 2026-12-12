@@ -15,11 +15,13 @@ const { autenticar } = require("../lib/api/sesion");
 
 const CLAVE = "Turno-nuevo24";
 
+const cliente = { dni: "30111222", nombre: "Ana Pérez" };
+
 async function escenario(t) {
   const db = crearSqlite(":memory:", { predioId: 1 });
   t.after(() => db.cerrar());
   asegurarEsquema(db);
-  const admin = { db, pid: 1, modo: "local", origen: "LOCAL", ip: "10.0.0.1", usuario: { id: 1, rol: "ADMIN", nombre: "Admin", bocas: [] }, sesion: {} };
+  const admin = { db, pid: 1, codigoPredio: "MIRAMAR", modo: "local", origen: "LOCAL", ip: "10.0.0.1", usuario: { id: 1, rol: "ADMIN", nombre: "Admin", bocas: [] }, sesion: {} };
   await db.tx(async (tx) => {
     await sembrarPredio(tx, admin, "MIRAMAR");
     await N.insertar(tx, admin, "predio_usuario", { usuario: "admin", nombre: "Admin", rol: "ADMIN", activo: 1, password_hash: U.hashPassword(CLAVE) });
@@ -53,6 +55,92 @@ async function escenario(t) {
   return { db, admin, recepcion, proveeduria, cajaRecepcion, cajaProveeduria, post, put, get, turnoDe, crearCajero, ingresar, actor, producto, stock };
 }
 
+test("Recepción identifica cada venta y conserva al particular sólo en el comprobante", async (t) => {
+  const e = await escenario(t);
+  const { db, post, get, put, admin } = e;
+  const caja = await e.turnoDe(e.cajaRecepcion, "Emilia");
+  const p = await e.producto({ nombre: "Carbón", destino: "VENTA_DIRECTA", precio_venta_manual: 500, cantidad_almacen: 4, boca_stock_id: e.recepcion.id });
+  const venta = { items: [{ producto_id: p.id, cantidad: 1 }], forma_pago: "QR" };
+  await put(admin, "/bocas/" + e.recepcion.id, { opciones: { alquileres: false } });
+  for (const datos of [undefined, {}, { nombre: "Ana Pérez" }, { dni: "123" }, { dni: "12345678", nombre: "Ana" },
+    { dni: "12345678", nombre: "  " }, { legajo: "x", nombre: "Ana Pérez" }, { legajo: "1", ...cliente }]) {
+    await assert.rejects(post(caja, "/ventas", { ...venta, cliente: datos }), { status: 400 });
+  }
+  await assert.rejects(post(caja, "/ventas", { ...venta, cliente, forma_pago: "DESCUENTO" }), /afiliado habilitado/);
+  assert.equal(await e.stock(e.recepcion, p.id), 4);
+  const una = await post(caja, "/ventas", { ...venta, cliente: { ...cliente, dni: "30.111.222" } });
+  assert.equal(una.ticket.recepcion, true);
+  assert.equal(una.ticket.papel_recepcion, "A5");
+  assert.deepEqual(una.ticket.afiliado, { ...cliente, id: null, legajo: null, departamental: null, disponible: null });
+  const dos = await post(caja, "/ventas", { ...venta, cliente: { legajo: "M-313", nombre: "Luz Prado" } });
+  assert.equal(dos.ticket.afiliado.legajo, "M-313");
+  assert.equal((await db.get("SELECT COUNT(*) AS n FROM predio_afiliado")).n, 0);
+  assert.equal((await get(admin, "/listados/ventas", { q: "M-313" })).filas[0].afiliado, "Luz Prado");
+  await put(admin, "/cajas/" + e.cajaRecepcion.id, { ...e.cajaRecepcion, ancho_ticket: 210 });
+  const copia = await post(caja, "/ventas/" + una.id + "/impresion");
+  assert.equal(copia.papel_recepcion, "A4");
+  assert.deepEqual(copia.afiliado, una.ticket.afiliado);
+  const otra = await post({ ...caja, codigoPredio: "PARADOR" }, "/ventas", venta);
+  assert.ok(!otra.ticket.recepcion);
+  assert.equal(otra.ticket.afiliado, null);
+});
+
+test("la planilla en Recepción usa el cupo vigente y liquida sólo su parte, incluso al reintentar", async (t) => {
+  const e = await escenario(t);
+  const { db, admin, post, get, put } = e;
+  const caja = await e.turnoDe(e.cajaRecepcion, "Claudia");
+  const producto = await e.producto({ nombre: "Parcela", destino: "ALQUILER", precio_venta_manual: 1000 });
+  const af = await post(admin, "/afiliados", { ...cliente, legajo: "A-4455", limite: 1250 });
+  const buscar = async q => (await get(caja, "/afiliados/buscar", { q, identificacion: 1 })).resultados;
+  assert.deepEqual((await buscar("a-4455")).map(f => f.id), [af.id]);
+  assert.deepEqual((await buscar("30.111.222")).map(f => f.id), [af.id]);
+  assert.deepEqual(await buscar("Ana"), []);
+  const venta = { items: [{ producto_id: producto.id, cantidad: 1 }], cliente: { afiliado_id: af.id }, forma_pago: "DESCUENTO" };
+  const dividida = { ...venta, operacion: U.uuid(), forma_pago: "MIXTO",
+    pagos: [{ forma: "EFECTIVO", importe: 300 }, { forma: "DESCUENTO", importe: 700 }] };
+  const mixta = await post(caja, "/ventas", dividida);
+  assert.equal((await post(caja, "/ventas", dividida)).id, mixta.id);
+  assert.equal(mixta.ticket.venta.importe_haberes, 700);
+  assert.match(mixta.ticket.empresa.texto_autorizacion, /SETECIENTOS PESOS/);
+  assert.equal(mixta.ticket.afiliado.nombre, cliente.nombre);
+  assert.equal(mixta.ticket.afiliado.disponible, 550);
+  await assert.rejects(post(caja, "/ventas", venta), { codigo: "SIN_DISPONIBLE", disponible: 550 });
+  const resumen = (await get(caja, "/caja/estado")).resumen;
+  assert.equal(resumen.ventas_efectivo, 300);
+  assert.equal(resumen.ventas_por_forma.find(f => f.forma_pago === "DESCUENTO").total, 700);
+  assert.equal((await post(admin, "/ventas/" + mixta.id + "/anular", { motivo: "Se cancela" })).devolver_efectivo, 300);
+  assert.equal((await buscar(cliente.dni))[0].disponible, 1250);
+  await put(admin, "/afiliados/" + af.id, { habilitado_descuento: false });
+  await assert.rejects(post(caja, "/ventas", venta), /habilitado/);
+  await put(admin, "/afiliados/" + af.id, { habilitado_descuento: true });
+  const soloPlanilla = await post(caja, "/ventas", venta);
+  assert.equal(soloPlanilla.ticket.afiliado.disponible, 250);
+  assert.equal((await db.get("SELECT COUNT(*) n FROM predio_caja_movimiento WHERE venta_id=?", [soloPlanilla.id])).n, 0);
+  const liquidar = () => post(admin, "/afiliados/" + af.id + "/liquidaciones", { forma_pago: "DESCUENTO_HABERES" });
+  assert.equal((await liquidar()).total, 1000);
+  await assert.rejects(post(admin, "/ventas/" + soloPlanilla.id + "/anular", { motivo: "Prueba" }), /liquidación/);
+  await post(caja, "/ventas", { ...dividida, operacion: U.uuid() });
+  assert.equal((await liquidar()).total, 700);
+});
+
+test("con saldo se identifica al huésped y la planilla sólo puede corresponderle a él", async (t) => {
+  const e = await escenario(t);
+  const { db, admin, post } = e;
+  const caja = await e.turnoDe(e.cajaRecepcion, "Jorge");
+  const p = await e.producto({ nombre: "Dormi", destino: "ALQUILER", precio_venta_manual: 1000 });
+  const id = await N.insertar(db, admin, "predio_huesped", { reserva_id: 12, ...cliente, entrada: U.hoy(), saldo: 1300 });
+  const venta = { items: [{ producto_id: p.id, cantidad: 1 }], forma_pago: "SALDO", huesped_id: id };
+  assert.equal((await post(caja, "/ventas", venta)).ticket.afiliado.dni, cliente.dni);
+  const dividida = { ...venta, forma_pago: "MIXTO", pagos: [{ forma: "SALDO", importe: 300, huesped_id: id }, { forma: "DESCUENTO", importe: 700 }] };
+  await assert.rejects(post(caja, "/ventas", { ...dividida, cliente: { afiliado_id: 23 } }), /huésped/);
+  await assert.rejects(post(caja, "/ventas", dividida), /afiliado habilitado/);
+  const af = await post(admin, "/afiliados", { ...cliente, limite: 1000 });
+  const ticket = (await post(caja, "/ventas", dividida)).ticket;
+  assert.equal(ticket.afiliado.id, af.id);
+  assert.equal(ticket.afiliado.disponible, 300);
+  assert.equal((await N.obtener(db, admin, "predio_huesped", id)).saldo, 0);
+});
+
 test("Recepción cobra los alquileres por día sin depender del stock y lo demás como cualquier boca", async (t) => {
   const e = await escenario(t);
   const { db, admin, post, get } = e;
@@ -69,7 +157,7 @@ test("Recepción cobra los alquileres por día sin depender del stock y lo demá
 
   // «Ocho acampes de diez mil pesos por dos días» y una cabaña por dos días, en un solo ticket.
   const venta = await post(mica, "/ventas", {
-    items: [{ producto_id: cabana.id, cantidad: 1, dias: 2, precio_unitario: 30000 }, { producto_id: acampe.id, cantidad: 8, dias: 2 }],
+    cliente, items: [{ producto_id: cabana.id, cantidad: 1, dias: 2, precio_unitario: 30000 }, { producto_id: acampe.id, cantidad: 8, dias: 2 }],
     forma_pago: "EFECTIVO", observaciones: "Flia. Pérez · cabaña 3",
   });
   assert.equal(venta.total, 1 * 2 * 30000 + 8 * 2 * 10000);
@@ -84,11 +172,11 @@ test("Recepción cobra los alquileres por día sin depender del stock y lo demá
     "un alquiler por día no mueve stock");
 
   // Sin indicar los días, es un día.
-  const unDia = await post(mica, "/ventas", { items: [{ producto_id: acampe.id, cantidad: 3 }], forma_pago: "QR" });
+  const unDia = await post(mica, "/ventas", { cliente, items: [{ producto_id: acampe.id, cantidad: 3 }], forma_pago: "QR" });
   assert.equal(unDia.total, 30000);
   assert.deepEqual(unDia.ticket.items.map((i) => [i.unidades, i.dias, i.cantidad]), [[3, 1, 3]]);
 
-  const vender = (quien, item) => post(quien, "/ventas", { items: [item], forma_pago: "EFECTIVO" });
+  const vender = (quien, item) => post(quien, "/ventas", { cliente, items: [item], forma_pago: "EFECTIVO" });
   for (const dias of [0, 366, 1.5, "dos"]) {
     await assert.rejects(vender(mica, { producto_id: acampe.id, cantidad: 1, dias }), { status: 400 }, `días: ${dias}`);
   }
@@ -128,7 +216,7 @@ test("el panel de alquileres informa cuántas unidades quedan libres hoy", async
   assert.deepEqual([p.Silla.existentes, p.Silla.ocupados, p.Silla.libres], [null, 0, null], "sin unidades cargadas no hay tope");
 
   const venta = await post(mica, "/ventas", {
-    items: [{ producto_id: dormi.id, cantidad: 2, dias: 3 }, { producto_id: silla.id, cantidad: 4, dias: 1 }], forma_pago: "QR", observaciones: "Parcela 12",
+    cliente, items: [{ producto_id: dormi.id, cantidad: 2, dias: 3 }, { producto_id: silla.id, cantidad: 4, dias: 1 }], forma_pago: "QR", observaciones: "Parcela 12",
   });
   p = await panel();
   assert.deepEqual([p.Dormi.ocupados, p.Dormi.libres, p.Dormi.excedido], [2, 1, false]);
@@ -137,7 +225,7 @@ test("el panel de alquileres informa cuántas unidades quedan libres hoy", async
   assert.equal(await e.stock(e.recepcion, dormi.id), 3, "cobrar no cambia las unidades que existen");
 
   // El panel avisa pero no bloquea: se puede cobrar más de lo que figura libre.
-  const segunda = await post(mica, "/ventas", { items: [{ producto_id: dormi.id, cantidad: 2, dias: 1 }], forma_pago: "QR" });
+  const segunda = await post(mica, "/ventas", { cliente, items: [{ producto_id: dormi.id, cantidad: 2, dias: 1 }], forma_pago: "QR" });
   p = await panel();
   assert.deepEqual([p.Dormi.ocupados, p.Dormi.libres, p.Dormi.excedido], [4, 0, true]);
 
@@ -161,8 +249,8 @@ test("la transferencia y el pago dividido se cobran sólo en las bocas que los t
   const mica = await e.turnoDe(e.cajaRecepcion, "Mica");
   const nacho = await e.turnoDe(e.cajaProveeduria, "Nacho");
   const items = [{ producto_id: gaseosa.id, cantidad: 2 }];
-  const transferencia = { items, forma_pago: "TRANSFERENCIA", codigo_pago: "0001" };
-  const dividido = (segunda) => ({ items, forma_pago: "MIXTO", pagos: [{ forma: "EFECTIVO", importe: 500 }, { forma: segunda, importe: 1500 }] });
+  const transferencia = { cliente, items, forma_pago: "TRANSFERENCIA", codigo_pago: "0001" };
+  const dividido = (segunda) => ({ cliente, items, forma_pago: "MIXTO", pagos: [{ forma: "EFECTIVO", importe: 500 }, { forma: segunda, importe: 1500 }] });
 
   // Recepción: todo habilitado sin configurar nada.
   await post(mica, "/ventas", transferencia);
@@ -182,7 +270,7 @@ test("la transferencia y el pago dividido se cobran sólo en las bocas que los t
   await post(nacho, "/ventas", transferencia);
   await assert.rejects(post(nacho, "/ventas", dividido("QR")), { codigo: "FORMA_NO_HABILITADA" });
   await put(admin, `/bocas/${e.recepcion.id}`, { opciones: { dividir: false } });
-  assert.deepEqual((await get(admin, `/bocas/${e.recepcion.id}`)).opciones, { personalizadas: true, transferencia: true, dividir: false, alquileres: true });
+  assert.deepEqual((await get(admin, `/bocas/${e.recepcion.id}`)).opciones, { personalizadas: true, transferencia: true, dividir: false, alquileres: true, recepcion: true });
   await assert.rejects(post(mica, "/ventas", dividido("QR")), { codigo: "FORMA_NO_HABILITADA", forma: "MIXTO" });
   await post(mica, "/ventas", transferencia);
   await assert.rejects(put(admin, `/bocas/${e.recepcion.id}`, { opciones: "todas" }), { status: 400 });
@@ -197,14 +285,14 @@ test("una boca que cambia de nombre conserva sus opciones y una nueva las recibe
   const { admin, post, put, get } = e;
   // Recepción nunca fue configurada: al renombrarla no pierde lo que ya cobraba.
   await put(admin, `/bocas/${e.recepcion.id}`, { nombre: "Mostrador" });
-  assert.deepEqual((await get(admin, `/bocas/${e.recepcion.id}`)).opciones, { personalizadas: true, transferencia: true, dividir: true, alquileres: true });
+  assert.deepEqual((await get(admin, `/bocas/${e.recepcion.id}`)).opciones, { personalizadas: true, transferencia: true, dividir: true, alquileres: true, recepcion: true });
   // Y una boca común no las gana por pasar a llamarse «Recepción».
   await put(admin, `/bocas/${e.proveeduria.id}`, { nombre: "Recepción del parador" });
   const renombrada = (await get(admin, `/bocas/${e.proveeduria.id}`)).opciones;
   assert.deepEqual([renombrada.transferencia, renombrada.dividir, renombrada.alquileres], [false, false, false]);
   // Altas: «Recepción 2» arranca habilitada; otra boca, sólo con lo que se le marque.
   const segunda = await post(admin, "/bocas", { nombre: "Recepción 2", sentido: "AMBOS" });
-  assert.deepEqual((await get(admin, `/bocas/${segunda.id}`)).opciones, { transferencia: true, dividir: true, alquileres: true, personalizadas: false });
+  assert.deepEqual((await get(admin, `/bocas/${segunda.id}`)).opciones, { transferencia: true, dividir: true, alquileres: true, recepcion: true, personalizadas: false });
   const kiosco = await post(admin, "/bocas", { nombre: "Kiosco", sentido: "AMBOS", opciones: { dividir: true } });
   assert.deepEqual((await get(admin, `/bocas/${kiosco.id}`)).opciones, { personalizadas: true, transferencia: false, dividir: true, alquileres: false });
 });
@@ -214,7 +302,7 @@ test("la nota de la venta se puede completar después, sin tocar los importes", 
   const { db, post, get } = e;
   const acampe = await e.producto({ nombre: "Acampe", destino: "ALQUILER", precio_venta_manual: 10000 });
   const mica = await e.turnoDe(e.cajaRecepcion, "Mica");
-  const venta = await post(mica, "/ventas", { items: [{ producto_id: acampe.id, cantidad: 2, dias: 1 }], forma_pago: "EFECTIVO" });
+  const venta = await post(mica, "/ventas", { cliente, items: [{ producto_id: acampe.id, cantidad: 2, dias: 1 }], forma_pago: "EFECTIVO" });
   assert.equal(venta.ticket.venta.observaciones, null);
   const guardada = await post(mica, `/ventas/${venta.id}/nota`, { nota: "  Carpa azul, parcela 7  " });
   assert.equal(guardada.observaciones, "Carpa azul, parcela 7");
@@ -239,13 +327,13 @@ test("un usuario trabaja desde varias sesiones a la vez y salir no cierra su caj
   await e.crearCajero("mica", [e.recepcion]);
   const gaseosa = await e.producto({ nombre: "Gaseosa", destino: "VENTA_DIRECTA", precio_venta_manual: 1000, cantidad_almacen: 20, boca_stock_id: e.recepcion.id });
   const puesto = { boca_id: e.recepcion.id, caja_id: e.cajaRecepcion.id };
-  const vender = (quien) => post(quien, "/ventas", { items: [{ producto_id: gaseosa.id, cantidad: 1 }], forma_pago: "EFECTIVO" });
+  const vender = (quien) => post(quien, "/ventas", { cliente, items: [{ producto_id: gaseosa.id, cantidad: 1 }], forma_pago: "EFECTIVO" });
 
   // Primera PC: elige la caja. Segunda PC (u otra pestaña): entra directo al mismo turno.
   const pc1 = await e.ingresar("mica");
   const eleccion = await post(await e.actor(pc1.token), "/sesion/puesto", puesto);
   const turno = eleccion.puesto.turno_id;
-  assert.deepEqual(eleccion.puesto.opciones, { transferencia: true, dividir: true, alquileres: true });
+  assert.deepEqual(eleccion.puesto.opciones, { transferencia: true, dividir: true, alquileres: true, recepcion: true });
   const pc2 = await e.ingresar("mica");
   assert.equal(pc2.puesto.turno_id, turno);
   assert.equal((await e.actor(pc1.token)).sesion.turno_id, turno, "la primera sesión sigue en su caja");
@@ -297,7 +385,7 @@ test("relevo sin cierre: quien llega toma la caja que otro dejó abierta y lo an
   const idBeto = await e.crearCajero("beto", [e.recepcion]);
   const gaseosa = await e.producto({ nombre: "Gaseosa", destino: "VENTA_DIRECTA", precio_venta_manual: 1000, cantidad_almacen: 20, boca_stock_id: e.recepcion.id });
   const puesto = { boca_id: e.recepcion.id, caja_id: e.cajaRecepcion.id };
-  const vender = (quien, forma = "EFECTIVO") => post(quien, "/ventas", { items: [{ producto_id: gaseosa.id, cantidad: 1 }], forma_pago: forma });
+  const vender = (quien, forma = "EFECTIVO") => post(quien, "/ventas", { cliente, items: [{ producto_id: gaseosa.id, cantidad: 1 }], forma_pago: forma });
 
   // Mica abre con $5.000 de cambio, vende, cierra sesión y se va sin cerrar la caja.
   const sesionMica = await e.ingresar("mica");
@@ -380,7 +468,7 @@ test("una caja en uso no se puede tomar: hay que esperar unos minutos o que su r
   await e.crearCajero("beto", [e.recepcion]);
   const gaseosa = await e.producto({ nombre: "Gaseosa", destino: "VENTA_DIRECTA", precio_venta_manual: 1000, cantidad_almacen: 20, boca_stock_id: e.recepcion.id });
   const puesto = { boca_id: e.recepcion.id, caja_id: e.cajaRecepcion.id };
-  const vender = (quien) => post(quien, "/ventas", { items: [{ producto_id: gaseosa.id, cantidad: 1 }], forma_pago: "EFECTIVO" });
+  const vender = (quien) => post(quien, "/ventas", { cliente, items: [{ producto_id: gaseosa.id, cantidad: 1 }], forma_pago: "EFECTIVO" });
 
   // Mica está cobrando, con el sistema abierto. Beto no puede sacarle la caja ni confirmando.
   const sesionMica = await e.ingresar("mica");
@@ -423,7 +511,7 @@ test("una venta con la fecha adelantada (reloj corregido) no deja la caja trabad
   const puesto = { boca_id: e.recepcion.id, caja_id: e.cajaRecepcion.id };
   const sesionMica = await e.ingresar("mica");
   await post(await e.actor(sesionMica.token), "/sesion/puesto", puesto);
-  await post(await e.actor(sesionMica.token), "/ventas", { items: [{ producto_id: gaseosa.id, cantidad: 1 }], forma_pago: "EFECTIVO" });
+  await post(await e.actor(sesionMica.token), "/ventas", { cliente, items: [{ producto_id: gaseosa.id, cantidad: 1 }], forma_pago: "EFECTIVO" });
   await db.run("UPDATE predio_venta SET fecha = '2099-01-01 00:00:00'");
   const sesionBeto = await e.ingresar("beto");
   await assert.rejects(post(await e.actor(sesionBeto.token), "/sesion/puesto", puesto), { codigo: "CAJA_OCUPADA", puede_relevar: true });
@@ -437,7 +525,7 @@ test("Administración puede tomar una caja en uso: es quien puede cerrar cualqui
   const puesto = { boca_id: e.recepcion.id, caja_id: e.cajaRecepcion.id };
   const sesionMica = await e.ingresar("mica");
   await post(await e.actor(sesionMica.token), "/sesion/puesto", puesto);
-  await post(await e.actor(sesionMica.token), "/ventas", { items: [{ producto_id: gaseosa.id, cantidad: 1 }], forma_pago: "EFECTIVO" });
+  await post(await e.actor(sesionMica.token), "/ventas", { cliente, items: [{ producto_id: gaseosa.id, cantidad: 1 }], forma_pago: "EFECTIVO" });
   const sesionAdmin = await e.ingresar("admin");
   await assert.rejects(post(await e.actor(sesionAdmin.token), "/sesion/puesto", puesto), { codigo: "CAJA_OCUPADA", puede_relevar: true });
   const relevo = await post(await e.actor(sesionAdmin.token), "/sesion/puesto", { ...puesto, relevo: true });
@@ -465,7 +553,7 @@ test("el relevo de una caja sin movimientos sólo la libera, y las anulaciones p
   // Beto vende y pide anular un ticket; mientras esté pendiente, Mica no puede tomar la caja
   // (ni siquiera cuando ya pasaron los minutos en los que se la considera en uso).
   const beto = await e.actor(sesionBeto.token);
-  const venta = await post(beto, "/ventas", { items: [{ producto_id: gaseosa.id, cantidad: 1 }], forma_pago: "EFECTIVO" });
+  const venta = await post(beto, "/ventas", { cliente, items: [{ producto_id: gaseosa.id, cantidad: 1 }], forma_pago: "EFECTIVO" });
   await post(beto, "/permisos", { tipo: "ANULAR_VENTA", referencia_id: venta.id, detalle: "Ticket duplicado" });
   t.mock.timers.enable({ apis: ["Date"], now: Date.now() + 4 * 60000 });
   const micaDeNuevo = await e.actor(sesionMica.token);

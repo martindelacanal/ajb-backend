@@ -16,7 +16,7 @@ async function escenario(t) {
   const db = crearSqlite(":memory:", { predioId: 1 });
   t.after(() => db.cerrar());
   asegurarEsquema(db);
-  const admin = { db, pid: 1, modo: "local", origen: "LOCAL", ip: "10.0.0.1", usuario: { id: 1, rol: "ADMIN", nombre: "Admin", bocas: [] }, sesion: {} };
+  const admin = { db, pid: 1, codigoPredio: "MIRAMAR", modo: "local", origen: "LOCAL", ip: "10.0.0.1", usuario: { id: 1, rol: "ADMIN", nombre: "Admin", bocas: [] }, sesion: {} };
   await db.tx((tx) => sembrarPredio(tx, admin, "MIRAMAR"));
   const bocaDe = (nombre) => db.get("SELECT * FROM predio_boca WHERE nombre = ?", [nombre]);
   const cajasDe = (boca) => db.all("SELECT * FROM predio_caja WHERE boca_id = ? ORDER BY id", [boca.id]);
@@ -28,7 +28,7 @@ async function escenario(t) {
   const [cajaComedor] = await cajasDe(comedor);
   const pedir = (actor, metodo, ruta, query = {}, body = {}) => api.ejecutar({ ...actor, body, query }, metodo, ruta);
   // Así llega una consulta desde el sistema general: sin puesto y sobre la réplica.
-  const central = (usuario) => ({ db, pid: 1, modo: "central", origen: "REMOTO", ip: "200.0.0.1", servicios: {}, usuario, sesion: {} });
+  const central = (usuario) => ({ db, pid: 1, codigoPredio: "MIRAMAR", modo: "central", origen: "REMOTO", ip: "200.0.0.1", servicios: {}, usuario, sesion: {} });
   const adminGeneral = central({ id: null, usuario: "dni20111222", nombre: "Marta (sistema general)", rol: "ADMIN", bocas: [], es_admin_general: true });
   const supervisor = central({ id: 40, usuario: "supervisor", nombre: "Supervisión", rol: "SUPERVISOR", bocas: [proveeduria.id] });
   // Quien cobra en el camping, con su turno abierto.
@@ -52,7 +52,7 @@ test("la lista de cajas para mirar trae las bocas con caja, lo que cobra cada un
   const bocas = await e.pedir(e.adminGeneral, "GET", "/ventas/puestos");
   assert.deepEqual(bocas.map((b) => b.boca), ["Comedor", "Confitería", "Eventos", "Proveeduría", "Recepción"], "sólo las bocas que tienen cajas");
   const porNombre = Object.fromEntries(bocas.map((b) => [b.boca, b]));
-  assert.deepEqual(porNombre["Recepción"].opciones, { transferencia: true, dividir: true, alquileres: true });
+  assert.deepEqual(porNombre["Recepción"].opciones, { transferencia: true, dividir: true, alquileres: true, recepcion: true });
   assert.deepEqual(porNombre["Proveeduría"].opciones, { transferencia: false, dividir: false, alquileres: false });
   assert.deepEqual(porNombre["Proveeduría"].cajas.map((c) => c.caja), ["Caja 1", "Caja 2"]);
   const recepcion = porNombre["Recepción"].cajas[0];
@@ -82,7 +82,7 @@ test("desde el sistema general se ve en cada caja lo mismo que ve quien cobra", 
   await e.producto({ nombre: "Gaseosa sin precio", destino: "VENTA_DIRECTA", cantidad_almacen: 4, boca_stock_id: e.proveeduria.id });
   const nacho = await e.cajero(e.cajaProveeduria, "Nacho", 22);
   const mica = await e.cajero(e.cajaRecepcion, "Mica", 23);
-  await e.pedir(mica, "POST", "/ventas", {}, { items: [{ producto_id: cabana.id, cantidad: 1, dias: 2 }], forma_pago: "EFECTIVO" });
+  await e.pedir(mica, "POST", "/ventas", {}, { cliente: { dni: "30111222", nombre: "Ana Pérez" }, items: [{ producto_id: cabana.id, cantidad: 1, dias: 2 }], forma_pago: "EFECTIVO" });
   const huesped = await N.insertar(e.db, e.admin, "predio_huesped", { reserva_id: 315, dni: "30111222", legajo: "L-77", nombre: "Ana Pérez", entrada: U.hoy(), saldo: 5000, afiliado: 1, titular: 1 });
 
   const vista = (actor, caja, ruta, query = {}) => e.pedir(actor, "GET", ruta, { ...query, vista_caja: String(caja.id) });

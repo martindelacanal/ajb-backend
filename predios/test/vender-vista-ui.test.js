@@ -16,7 +16,7 @@ const resolver = async (vueltas = 6) => { for (let i = 0; i < vueltas; i++) awai
 const BOCAS = [
   { boca_id: 5, boca: "Proveeduría", es_almacen: false, opciones: { transferencia: false, dividir: false, alquileres: false },
     cajas: [{ caja_id: 3, caja: "Caja 1", imprimir_comanda: false, ocupante: null, ocupada_desde: null }] },
-  { boca_id: 6, boca: "Recepción", es_almacen: false, opciones: { transferencia: true, dividir: true, alquileres: true },
+  { boca_id: 6, boca: "Recepción", es_almacen: false, opciones: { transferencia: true, dividir: true, alquileres: true, recepcion: true },
     cajas: [{ caja_id: 7, caja: "Caja 1", imprimir_comanda: true, ocupante: "Adrián", ocupada_desde: "2026-12-10 08:15:00" }] },
 ];
 const GASEOSA = { id: 11, nombre: "Gaseosa cola", codigo: "7790001000012", precio_venta: 1500, destino: "VENTA_DIRECTA", unidad: null, stock_boca: 6, exacto: true };
@@ -110,6 +110,8 @@ function pantalla({ modo, rol = "ADMIN", puesto = null, gestionaReservas = false
       if (url === "/ventas/puestos") return JSON.parse(JSON.stringify(BOCAS));
       if (url.startsWith("/ventas/alquileres")) return { habilitado: true, fecha: "2026-12-10", productos: [{ id: 21, nombre: "Cabaña para 4", codigo: null, precio_venta: 30000, existentes: 2, ocupados: 0, libres: 2 }] };
       if (url.startsWith("/productos/buscar")) return [{ ...GASEOSA }];
+      if (url.startsWith("/afiliados/buscar")) return { resultados: url.includes("q=L-77&") ?
+        [{ id: 17, dni: "30111222", legajo: "L-77", nombre: "Ana Pérez", disponible: 2000, habilitado_descuento: true }] : [] };
       if (url.startsWith("/saldos/presentes")) return [{ id: 31, reserva_id: 315, dni: "30111222", legajo: "L-77", nombre: "Ana Pérez", saldo: 5000, exacto: true }];
       throw new Error("Consulta inesperada: " + url);
     },
@@ -161,7 +163,8 @@ test("desde el sistema general «Vender» deja elegir una caja y la muestra sin 
   assert.ok(s.pedidos.includes("/ventas/alquileres?vista_caja=7"), "pide los alquileres de la caja que se mira");
   assert.match(s.textos(), /Cabaña para 4/);
   for (const ausente of ["Cerrar caja", "Cierre temporal", "Reimprimir último", "¿No aparece el producto?"]) assert.ok(!s.botones().includes(ausente), ausente);
-  for (const presente of ["Ver otra caja", "Stock", "Caja", "Transferencia", "Saldo", "Cobrar"]) assert.ok(s.botones().some((b) => b.startsWith(presente)), presente);
+  for (const presente of ["Ver otra caja", "Stock", "Caja", "Transferencia", "Saldo", "Descuento por planilla", "Cobrar"]) assert.ok(s.botones().some((b) => b.startsWith(presente)), presente);
+  assert.equal(s.contenedor().querySelector(".venta-cliente").querySelector("input"), null, "desde la vista no se consulta el padrón del cajero");
   const comanda = s.contenedor().todos().find((n) => n.tag === "label" && /Imprimir comanda/.test(n.textContent)).input;
   assert.equal(comanda.checked, true, "muestra cómo está configurada la caja");
   assert.equal(comanda.disabled, true, "sin permitir cambiarla desde la vista");
@@ -276,6 +279,7 @@ test("en el camping la venta sigue igual: se trabaja en la caja y se cobra", asy
   assert.doesNotMatch(s.textos(), /desde Mi AJB/);
   for (const presente of ["Cierre temporal", "Reimprimir último", "Stock", "Caja", "¿No aparece el producto?", "Cobrar"]) assert.ok(s.botones().some((b) => b.startsWith(presente)), presente);
   assert.ok(!s.botones().includes("Ver otra caja"));
+  assert.ok(!s.boton("Descuento por planilla"), "alquilar por día no convierte a Proveeduría en Recepción");
   const comanda = s.contenedor().todos().find((n) => n.tag === "label" && /Imprimir comanda/.test(n.textContent)).input;
   assert.equal(comanda.disabled, false);
 
@@ -306,6 +310,123 @@ test("en el camping la venta sigue igual: se trabaja en la caja y se cobra", asy
   await resolver();
   assert.equal(s.pedidos.at(-1), "/saldos/presentes?q=30111222");
   assert.match(s.textos(), /Ana Pérez · T-315/);
+});
+
+async function abrirRecepcion() {
+  const puesto = { ...BOCAS[1], ...BOCAS[1].cajas[0], turno_id: 41, impresion_automatica: 0 };
+  const s = pantalla({ modo: "local", rol: "CAJERO", puesto });
+  await s.abrir();
+  await s.escanear(GASEOSA.codigo);
+  s.identificar = async (texto) => {
+    const buscador = s.contenedor().querySelector(".venta-cliente").querySelector("input");
+    buscador.value = texto;
+    buscador.disparar("input");
+    buscador.disparar("keydown", { key: "Enter" });
+    await resolver();
+  };
+  return s;
+}
+
+test("Recepción exige identificación y admite un cliente fuera del padrón. Imprime las dos copias al cobrar", async () => {
+  const s = await abrirRecepcion();
+  const cobrar = s.boton("Cobrar");
+  assert.equal(cobrar.disabled, true);
+  await s.tecla("F9");
+  assert.deepEqual(s.escrituras, []);
+  for (const invalido of ["Legajo", "A-1$"]) {
+    await s.identificar(invalido);
+    assert.equal(s.contenedor().querySelector("#nombre-cliente"), null);
+    assert.equal(cobrar.disabled, true);
+  }
+  await s.identificar("34.567.891");
+  assert.ok(s.pedidos.includes("/afiliados/buscar?q=34.567.891&identificacion=1"));
+  const nombre = s.contenedor().querySelector("#nombre-cliente");
+  assert.equal(cobrar.disabled, true);
+  for (const incompleto of ["   ", "Paz", "777 1234", "Paz 123"]) {
+    nombre.value = incompleto; nombre.disparar("input");
+    assert.equal(cobrar.disabled, true);
+  }
+  nombre.value = "María Lago";
+  nombre.disparar("input");
+  assert.equal(cobrar.disabled, false);
+  await s.tecla("F9");
+  assert.deepEqual(s.escrituras.map((e) => e.url), ["/ventas", "/ventas/9/impresion"]);
+  assert.deepEqual({ ...s.escrituras[0].cuerpo.cliente }, { dni: "34567891", nombre: "María Lago" });
+  assert.match(s.ventanas[0].contenido.textContent, /original y el duplicado/);
+  assert.doesNotMatch(s.almacen.get("predio.venta.7"), /María Lago|34567891/);
+  await s.escanear(GASEOSA.codigo);
+  assert.equal(cobrar.disabled, true, "la venta siguiente pide identificar otra vez");
+});
+
+test("Recepción distingue el legajo manual del DNI y conserva el borrador", async () => {
+  const s = await abrirRecepcion();
+  await s.identificar("123456");
+  const tipo = s.contenedor().querySelector("#tipo-cliente");
+  tipo.value = "legajo"; tipo.disparar("change");
+  const nombre = s.contenedor().querySelector("#nombre-cliente");
+  nombre.value = "Paz Ríos"; nombre.disparar("input");
+  s.boton("Descuento por planilla").click();
+  assert.equal(s.boton("Cobrar").disabled, true, "un cliente fuera del padrón no puede descontar de haberes");
+  await s.abrir();
+  assert.equal(s.contenedor().querySelector("#nombre-cliente").value, "Paz Ríos");
+  s.boton("Transferencia").click();
+  await s.tecla("F9");
+  assert.deepEqual({ ...s.escrituras[0].cuerpo.cliente }, { legajo: "123456", nombre: "Paz Ríos" });
+});
+
+test("Recepción cobra por planilla al afiliado, incluso en un pago dividido, sin superar su disponible", async () => {
+  const s = await abrirRecepcion();
+  s.boton("Descuento por planilla").click();
+  await s.identificar("L-77");
+  assert.match(s.textos(), /Ana Pérez.*Disponible por planilla/);
+  assert.equal(s.boton("Cobrar").disabled, false);
+  await s.abrir();
+  await s.escanear(GASEOSA.codigo);
+  assert.equal(s.boton("Cobrar").disabled, true);
+  assert.match(s.textos(), /supera el disponible/);
+  const dividir = s.contenedor().querySelector("#dividir-pago");
+  dividir.checked = true; dividir.disparar("change");
+  const parte = s.contenedor().querySelector("#parte-pago");
+  parte.value = "2000"; parte.disparar("input");
+  await s.tecla("F9");
+  const { cliente, pagos, forma_pago } = s.escrituras[0].cuerpo;
+  assert.deepEqual({ ...cliente }, { afiliado_id: 17 });
+  assert.equal(forma_pago, "MIXTO");
+  assert.deepEqual(Array.from(pagos, (p) => [p.forma, p.importe]), [["DESCUENTO", 2000], ["EFECTIVO", 1000]]);
+});
+
+test("si cambia el disponible, Recepción permite ajustar lo que va por planilla como segundo medio", async () => {
+  const s = await abrirRecepcion();
+  await s.identificar("L-77");
+  const dividir = s.contenedor().querySelector("#dividir-pago");
+  dividir.checked = true; dividir.disparar("change");
+  const segundo = s.contenedor().querySelector("#segundo-pago");
+  segundo.value = "DESCUENTO"; segundo.disparar("change");
+  const ingresarEfectivo = (importe) => {
+    const parte = s.contenedor().querySelector("#parte-pago");
+    parte.value = importe; parte.disparar("input");
+  };
+  ingresarEfectivo("300");
+  const post = s.P.post;
+  s.P.post = async () => { throw Object.assign(new Error("Disponible insuficiente"), { codigo: "SIN_DISPONIBLE", datos: { disponible: 800 } }); };
+  await s.tecla("F9");
+  assert.match(s.textos(), /supera el disponible de \$ 800/);
+  assert.equal(s.boton("Cobrar").disabled, true);
+  s.P.post = post;
+  ingresarEfectivo("700");
+  await s.tecla("F9");
+  assert.deepEqual(Array.from(s.escrituras[0].cuerpo.pagos, (p) => [p.forma, p.importe]), [["EFECTIVO", 700], ["DESCUENTO", 800]]);
+});
+
+test("al cambiar a Saldo, Recepción usa el huésped elegido en vez de otro cliente", async () => {
+  const s = await abrirRecepcion();
+  await s.identificar("L-12");
+  s.boton("Saldo").click();
+  await s.identificar("30111222");
+  await s.tecla("F9");
+  const venta = s.escrituras[0].cuerpo;
+  assert.equal(venta.cliente, undefined);
+  assert.equal(venta.pagos[0].huesped_id, 31);
 });
 
 test("en el camping, sin caja elegida, «Vender» pide elegirla y no ofrece la vista", async () => {

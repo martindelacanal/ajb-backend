@@ -29,23 +29,37 @@ function activo(valor) {
   return valor === true || valor === 1 || valor === "1";
 }
 
-// Opciones vigentes de una boca. `nombre` evita releer la boca cuando ya se conoce.
+// También se usa en los listados que ya traen la configuración de cada boca.
+function resolver(ctx, nombre, valor) {
+  let guardadas = null;
+  if (valor) {
+    try { guardadas = JSON.parse(valor); } catch (_e) { guardadas = null; }
+  }
+  const opciones = porDefecto(nombre);
+  opciones.personalizadas = !!guardadas && typeof guardadas === "object" && !Array.isArray(guardadas);
+  if (opciones.personalizadas) {
+    for (const campo of CAMPOS) opciones[campo] = activo(guardadas[campo]);
+  }
+  // La identificación y las dos copias corresponden a la boca, aunque no alquile.
+  // Se conserva su función al renombrarla. No es una opción editable por la caja.
+  if (ctx.codigoPredio === "MIRAMAR" && (guardadas?.recepcion == null
+    ? /\brecepcion\b/.test(U.normalizarBusqueda(nombre)) : activo(guardadas.recepcion))) opciones.recepcion = true;
+  return opciones;
+}
+
+// Si la consulta ya trajo el nombre de la boca, evitamos volver a leerlo.
 async function leer(db, ctx, bocaId, nombre) {
   const fila = await db.get("SELECT valor FROM predio_config WHERE predio_id = ? AND clave = ?", [ctx.pid, clave(bocaId)]);
-  let guardadas = null;
-  if (fila) {
-    try { guardadas = JSON.parse(fila.valor); } catch (_e) { guardadas = null; }
-  }
-  if (guardadas && typeof guardadas === "object" && !Array.isArray(guardadas)) {
-    const opciones = { personalizadas: true };
-    for (const campo of CAMPOS) opciones[campo] = activo(guardadas[campo]);
-    return opciones;
-  }
   if (nombre === undefined) {
     const boca = await db.get("SELECT nombre FROM predio_boca WHERE predio_id = ? AND id = ?", [ctx.pid, bocaId]);
     nombre = boca?.nombre;
   }
-  return { ...porDefecto(nombre), personalizadas: false };
+  return resolver(ctx, nombre, fila?.valor);
+}
+
+async function paraVenta(db, ctx, bocaId, nombre) {
+  const { personalizadas, ...opciones } = await leer(db, ctx, bocaId, nombre);
+  return opciones;
 }
 
 // Lee las opciones que llegan en un pedido. Devuelve undefined si no vinieron. Trae sólo
@@ -60,10 +74,11 @@ function validar(valor) {
   return opciones;
 }
 
-async function guardar(t, ctx, bocaId, opciones) {
+async function guardar(t, ctx, bocaId, opciones, nombre) {
   const valor = {};
   for (const campo of CAMPOS) valor[campo] = opciones[campo] ? 1 : 0;
+  if (ctx.codigoPredio === "MIRAMAR") valor.recepcion = (nombre ? resolver(ctx, nombre) : opciones).recepcion ? 1 : 0;
   await N.guardarConfig(t, ctx, clave(bocaId), JSON.stringify(valor));
 }
 
-module.exports = { PREFIJO, CAMPOS, porDefecto, leer, validar, guardar };
+module.exports = { PREFIJO, CAMPOS, porDefecto, resolver, leer, paraVenta, validar, guardar };

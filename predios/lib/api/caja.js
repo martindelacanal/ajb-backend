@@ -663,7 +663,7 @@ async function configurarComanda(ctx) {
     if (!!Number(caja.imprimir_comanda) !== ctx.body.imprimir_comanda) {
       await N.auditar(t, ctx, "Configuración de comanda de caja", "caja", id, { imprimir_comanda: { antes: !!Number(caja.imprimir_comanda), despues: ctx.body.imprimir_comanda } });
     }
-    return { id, imprimir_comanda: ctx.body.imprimir_comanda, mensaje: ctx.body.imprimir_comanda ? "Esta caja imprimirá una copia para preparación" : "Esta caja imprimirá sólo el ticket del cliente" };
+    return { id, imprimir_comanda: ctx.body.imprimir_comanda, mensaje: ctx.body.imprimir_comanda ? "Esta caja imprimirá una copia para preparación" : "Esta caja ya no imprimirá la comanda de preparación" };
   });
 }
 

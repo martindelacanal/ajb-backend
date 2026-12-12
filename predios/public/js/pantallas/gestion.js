@@ -637,16 +637,35 @@
     return P.opciones("bocas", true).then(function (bocas) {
       var boca = P.select(bocas, base.boca_id, { vacio: "Elegí la boca" });
       var nombre = P.input({ valor: base.nombre || "Caja 1", max: 80 });
-      var ancho = P.segmentado([{ valor: 80, texto: "80 mm" }, { valor: 58, texto: "58 mm" }], base.ancho_ticket || 80);
+      var ancho = P.segmentado([{ valor: 80, texto: "80 mm" }, { valor: 58, texto: "58 mm" }], Number(base.ancho_ticket) === 58 ? 58 : 80);
+      var papel = P.segmentado([{ valor: 148, texto: "A5" }, { valor: 210, texto: "A4" }], Number(base.ancho_ticket) === 210 ? 210 : 148);
+      function grupoPapel(titulo, selector, ayuda) {
+        selector.setAttribute("aria-label", titulo);
+        return h("div.campo", h("span.campo-etiqueta", titulo), selector, ayuda ? h("span.campo-ayuda", ayuda) : null);
+      }
+      var campoAncho = grupoPapel("Ancho del papel de la tiquetera", ancho);
+      var campoPapel = grupoPapel("Papel del ticket", papel,
+        "Al cobrar se imprimen el original para Recepción y el duplicado para la persona. En A5 sale uno por hoja. En A4 salen juntos si entran. Usá impresión a una cara.");
       var auto = P.check("Imprimir el ticket automáticamente al cobrar", editar ? Number(base.impresion_automatica) === 1 : true);
+      function esRecepcion() {
+        return bocas.some(function (b) { return String(b.valor) === boca.value && b.recepcion; });
+      }
+      function mostrarPapel() {
+        var recepcion = esRecepcion();
+        campoPapel.hidden = !recepcion;
+        campoAncho.hidden = auto.hidden = recepcion;
+      }
+      boca.addEventListener("change", mostrarPapel);
+      mostrarPapel();
       var activo = P.check("Caja habilitada", editar ? Number(base.activo) === 1 : true, "Si la deshabilitás, deja de aparecer al ingresar. Se puede volver a habilitar.");
       var m = P.modal({
         titulo: editar ? "Editar caja" : "Nueva caja",
         reanudar: { id: "gestion-caja", datos: { id: base.id } },
         contenido: h("div.columna", P.campo("Boca", boca, { requerido: true }), P.campo("Nombre", nombre, { requerido: true }),
-          P.campo("Ancho del papel de la tiquetera", ancho), auto, editar ? activo : null),
+          campoAncho, campoPapel, auto, editar ? activo : null),
         acciones: [P.btn("Cancelar", { onclick: function () { m.cerrar(); } }), P.btn("Guardar", { tipo: "primario", onclick: function (ev) {
-          var cuerpo = { boca_id: boca.value, nombre: nombre.value, ancho_ticket: ancho.valor(), impresion_automatica: auto.input.checked };
+          var recepcion = esRecepcion();
+          var cuerpo = { boca_id: boca.value, nombre: nombre.value, ancho_ticket: recepcion ? papel.valor() : ancho.valor(), impresion_automatica: recepcion || auto.input.checked };
           if (editar) cuerpo.activo = activo.input.checked;
           P.ejecutar(ev.currentTarget, function () {
             return (editar ? P.put("/cajas/" + base.id, cuerpo) : P.post("/cajas", cuerpo)).then(function (r) { if (!r.encolado) P.aviso(r.mensaje, "ok"); P.olvidarOpciones(); m.cerrar(); if (alGuardar) alGuardar(); });
@@ -693,7 +712,10 @@
     });
     var tCajas = P.tabla({
       listado: "cajas",
-      celdas: { activo: function (valor) { return Number(valor) === 1 ? P.chip("Habilitada", true) : P.chip("Deshabilitada", false); } },
+      celdas: {
+        ancho_ticket: function (valor) { return Number(valor) === 210 ? "A4" : Number(valor) === 148 ? "A5" : valor + " mm"; },
+        activo: function (valor) { return Number(valor) === 1 ? P.chip("Habilitada", true) : P.chip("Deshabilitada", false); }
+      },
       alClickFila: function (f) { if (P.esAdmin()) abrirCaja({ id: f.id }); else P.ruta.ir("/caja/" + f.id); },
       acciones: P.esAdmin() ? function (f, recargar) {
         var activa = Number(f.activo) === 1;

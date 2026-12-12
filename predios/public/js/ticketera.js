@@ -174,6 +174,7 @@
     var comanda = opciones.comanda === undefined ? datos.imprimir_comanda : opciones.comanda;
     var reimpresion = opciones.reimpresion || datos.reimpresion;
     var descuento = Number(datos.venta.importe_haberes)>0 || ["DESCUENTO", "DESCUENTO_HABERES"].includes(datos.venta.forma_pago);
+    if (datos.recepcion) return P.imprimirTicketRecepcion(datos, reimpresion, descuento, comanda);
     var partes = [comprobante(datos, reimpresion, comanda ? "CLIENTE" : "", descuento)];
     if (descuento) partes.push(talonDescuento(datos, reimpresion));
     if (comanda) partes.push(comprobante(datos, reimpresion, "COMANDA - PREPARACION", descuento));

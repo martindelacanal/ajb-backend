@@ -225,6 +225,22 @@ solicitudes, bajas o movimientos se da de baja para no romper el historial (`lib
 
 Para cobrar en la Recepción sin pasar por reservas, ingresos ni salidas.
 
+En **Recepción de Miramar** cada venta identifica a la persona.
+
+1. En **Vender**, escribí el DNI o legajo (F4) y presioná Enter. Si hay varias
+   coincidencias, elegí la correcta. Si no figura en el padrón, revisá el tipo de
+   identificación y completá nombre y apellido. Queda en la venta y en sus copias,
+   sin crear una ficha. Al cobrar con **Saldo** se usan los datos del huésped elegido.
+2. **Descuento por planilla** requiere una ficha habilitada con disponible suficiente
+   en **Gestión → Afiliados**. Se puede combinar con otro medio. Sólo la parte por
+   planilla consume el límite, figura en la autorización y queda pendiente de liquidar.
+   Si se combina con saldo, la ficha tiene que corresponder al DNI del huésped.
+3. Al cobrar o reimprimir salen juntos el **original para Recepción** y el
+   **duplicado para la persona**. En **Gestión → Bocas y cajas → caja de Recepción
+   → Papel del ticket** elegí A5 (predeterminado, un ejemplar por hoja) o A4
+   (ambos en una hoja si entran). Usá el mismo papel en la impresora e impresión
+   a una cara. La comanda de preparación, si se activa, es adicional.
+
 - **Opciones de cobro por boca** (Gestión → Bocas y cajas → la boca): «Cobrar por
   transferencia», «Dividir el cobro en dos medios de pago» y «Alquileres por día». Vienen
   activadas sólo en la boca llamada «Recepción»; en las demás la caja no ofrece

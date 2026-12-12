@@ -50,11 +50,13 @@ async function opciones(ctx) {
       if (fuente === "bocas_destino") extra = " AND b.es_destino = 1";
       if (fuente === "bocas_venta") extra = " AND EXISTS (SELECT 1 FROM predio_caja c WHERE c.predio_id = b.predio_id AND c.boca_id = b.id AND c.activo = 1)";
       const filas = await db.all(
-        `SELECT b.id, b.nombre, b.es_origen, b.es_destino, b.es_almacen, b.margen_venta FROM predio_boca b
-         WHERE b.predio_id = ? AND b.activo = 1${extra} ORDER BY b.nombre`, [pid]);
+        `SELECT b.id, b.nombre, b.es_origen, b.es_destino, b.es_almacen, b.margen_venta, o.valor AS opciones FROM predio_boca b
+         LEFT JOIN predio_config o ON o.predio_id = b.predio_id AND o.clave = CONCAT(?, b.id)
+         WHERE b.predio_id = ? AND b.activo = 1${extra} ORDER BY b.nombre`, [OpcionesBoca.PREFIJO, pid]);
       return filas.filter(f => !supervisor || fuente !== "bocas_venta" || asignadas.includes(Number(f.id)))
         .map((f) => ({ valor: f.id, texto: f.nombre, es_origen: !!Number(f.es_origen), es_destino: !!Number(f.es_destino),
-        es_almacen: !!Number(f.es_almacen), margen_venta: esAdmin(ctx) ? f.margen_venta : undefined }));
+          es_almacen: !!Number(f.es_almacen), margen_venta: esAdmin(ctx) ? f.margen_venta : undefined,
+          recepcion: OpcionesBoca.resolver(ctx, f.nombre, f.opciones).recepcion }));
     }
     case "cajas": {
       const filas = await db.all(
@@ -555,13 +557,13 @@ function validarBoca(body) {
 // nombre, conserva las que regían por su nombre anterior.
 async function guardarOpcionesBoca(t, ctx, id, nombreAntes, nombreNuevo, nuevas) {
   const previas = await OpcionesBoca.leer(t, ctx, id, nombreAntes);
-  const finales = nuevas ? { ...previas, ...nuevas } : (!previas.personalizadas && nombreNuevo !== nombreAntes ? previas : null);
+  const finales = nuevas ? { ...previas, ...nuevas } : (nombreNuevo !== nombreAntes ? previas : null);
   if (!finales) return null;
   const cambio = {};
   for (const campo of OpcionesBoca.CAMPOS) {
     if (!!previas[campo] !== !!finales[campo]) cambio[campo] = { antes: !!previas[campo], despues: !!finales[campo] };
   }
-  if (previas.personalizadas && !Object.keys(cambio).length) return null;
+  if (previas.personalizadas && nombreNuevo === nombreAntes && !Object.keys(cambio).length) return null;
   await OpcionesBoca.guardar(t, ctx, id, finales);
   return Object.keys(cambio).length ? cambio : null;
 }
@@ -596,24 +598,33 @@ async function guardarBoca(ctx) {
     const nuevo = await N.insertar(t, ctx, "predio_boca", { ...datos, activo: 1, orden: Number(orden.o) });
     if (datos.margen_venta != null) await PB.registrarMargenBoca(t, ctx, nuevo);
     const opcionesAlta = opcionesNuevas ? { ...OpcionesBoca.porDefecto(datos.nombre), ...opcionesNuevas } : undefined;
-    if (opcionesAlta) await OpcionesBoca.guardar(t, ctx, nuevo, opcionesAlta);
+    if (opcionesAlta) await OpcionesBoca.guardar(t, ctx, nuevo, opcionesAlta, datos.nombre);
     await N.auditar(t, ctx, "Alta de boca", "boca", nuevo, { ...datos, opciones: opcionesAlta });
     return { id: nuevo, mensaje: "Boca creada" };
   });
 }
 
+// El ancho se guarda en milímetros. En Recepción las cajas configuradas antes
+// para rollos de 58 u 80 mm pasan a A5 sin tener que editar cada caja.
+function papelCaja(caja, opciones) {
+  const ancho = Number(caja.ancho_ticket);
+  if (opciones.recepcion) return { ...caja, ancho_ticket: ancho === 210 ? 210 : 148, impresion_automatica: 1 };
+  return { ...caja, ancho_ticket: ancho === 58 ? 58 : 80 };
+}
+
 async function guardarCaja(ctx) {
   exigirAdmin(ctx);
   const id = ctx.params.id ? U.id(ctx.params.id) : null;
-  const datos = {
+  const entrada = {
     boca_id: U.id(ctx.body.boca_id, "La boca"),
     nombre: U.texto(ctx.body.nombre, { max: 80, campo: "El nombre de la caja", requerido: true }),
-    ancho_ticket: [58, 80].includes(Number(ctx.body.ancho_ticket)) ? Number(ctx.body.ancho_ticket) : 80,
+    ancho_ticket: ctx.body.ancho_ticket,
     impresion_automatica: U.bool(ctx.body.impresion_automatica),
   };
-  if (ctx.body.activo !== undefined) datos.activo = U.bool(ctx.body.activo);
+  if (ctx.body.activo !== undefined) entrada.activo = U.bool(ctx.body.activo);
   return ctx.db.tx(async (t) => {
-    await N.exigir(t, ctx, "predio_boca", datos.boca_id, "No encontramos la boca");
+    const boca = await N.exigir(t, ctx, "predio_boca", entrada.boca_id, "No encontramos la boca");
+    const datos = papelCaja(entrada, await OpcionesBoca.leer(t, ctx, boca.id, boca.nombre));
     const dup = await t.get("SELECT id FROM predio_caja WHERE predio_id = ? AND boca_id = ? AND LOWER(nombre) = LOWER(?) AND id <> ?",
       [ctx.pid, datos.boca_id, datos.nombre, id || -1]);
     if (dup) throw U.error("Esa boca ya tiene una caja con ese nombre", 409);
@@ -636,7 +647,7 @@ async function guardarCaja(ctx) {
 async function detalleCaja(ctx) {
   const caja = await N.exigir(ctx.db, ctx, "predio_caja", U.id(ctx.params.id), "No encontramos la caja");
   exigirBoca(ctx, caja.boca_id);
-  return { caja };
+  return { caja: papelCaja(caja, await OpcionesBoca.leer(ctx.db, ctx, caja.boca_id)) };
 }
 
 async function detalleBoca(ctx) {
@@ -644,7 +655,8 @@ async function detalleBoca(ctx) {
   const id = U.id(ctx.params.id);
   const boca = await N.exigir(ctx.db, ctx, "predio_boca", id, "No encontramos la boca");
   const cajas = await ctx.db.all("SELECT * FROM predio_caja WHERE predio_id = ? AND boca_id = ? ORDER BY nombre", [ctx.pid, id]);
-  return { boca, cajas, opciones: await OpcionesBoca.leer(ctx.db, ctx, id, boca.nombre) };
+  const opciones = await OpcionesBoca.leer(ctx.db, ctx, id, boca.nombre);
+  return { boca, cajas: cajas.map(caja => papelCaja(caja, opciones)), opciones };
 }
 
 // ------------------------------------------------------------------ usuarios

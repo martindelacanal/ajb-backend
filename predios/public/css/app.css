@@ -575,6 +575,8 @@ table.tabla { width: 100%; border-collapse: separate; border-spacing: 0; font-si
 .forma:hover { border-color: var(--celeste); color: var(--azul); }
 .forma[aria-pressed="true"] { border-color: var(--azul); background: var(--azul); color: var(--blanco); }
 .forma[disabled] { opacity: .4; cursor: not-allowed; }
+.forma-planilla:nth-child(7) { grid-column: 1 / -1; flex-direction: row; justify-content: center; gap: 8px; }
+.venta-cliente .espacio { min-width: 0; overflow-wrap: anywhere; }
 .total { display: flex; align-items: baseline; justify-content: space-between; padding: 10px 0 6px; }
 .total span { font-size: 15px; font-weight: 800; color: var(--texto-2); text-transform: uppercase; letter-spacing: .06em; }
 .total strong { font-size: 36px; font-weight: 800; color: var(--azul); letter-spacing: -.02em; font-variant-numeric: tabular-nums; }

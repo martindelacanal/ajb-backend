@@ -1,10 +1,10 @@
-/* Impresión del documento y comprobantes de compras y liquidaciones en A4. */
+/* Impresión de tickets de Recepción y comprobantes de compras y liquidaciones. */
 (function () {
   "use strict";
   if (window.__SIN_SOPORTE) return;
   var P = window.P;
   var h = P.h;
-  var FORMAS = { SALDO: "Saldo de estadía", MIXTO: "Pago combinado", EFECTIVO: "Efectivo", QR: "QR", TARJETA_DEBITO: "Tarjeta de débito", TARJETA_CREDITO: "Tarjeta de crédito", TRANSFERENCIA: "Transferencia", DESCUENTO: "Descuento de haberes", DESCUENTO_HABERES: "Descuento de haberes" };
+  var FORMAS = { SALDO: "Saldo de estadía", MIXTO: "Pago combinado", EFECTIVO: "Efectivo", QR: "QR", TARJETA_DEBITO: "Tarjeta de débito", TARJETA_CREDITO: "Tarjeta de crédito", TRANSFERENCIA: "Transferencia", DESCUENTO: "Descuento por planilla", DESCUENTO_HABERES: "Descuento de haberes" };
   P.FORMAS = FORMAS;
 
   function imprimirHtml(cuerpo, estilo, titulo) {
@@ -42,7 +42,7 @@
   function documento(dni) { var d = String(dni || "").replace(/\D/g, ""); return d ? d.replace(/\B(?=(\d{3})+(?!\d))/g, ".") : ""; }
   P.documento = documento;
 
-  var ESTILO_A4 = "@page { size: A4; margin: 16mm 14mm; } * { box-sizing: border-box; } body { margin: 0; font-family: 'Segoe UI', Arial, sans-serif; font-size: 12.5px; color: #12344d; }" +
+  var ESTILO_DOCUMENTO = "* { box-sizing: border-box; } body { margin: 0; font-family: 'Segoe UI', Arial, sans-serif; font-size: 12.5px; color: #12344d; }" +
     "h1 { margin: 0; font-size: 20px; color: #0d5482; } h2 { margin: 18px 0 8px; font-size: 14px; color: #0d5482; text-transform: uppercase; letter-spacing: .06em; }" +
     ".cab { display: flex; justify-content: space-between; align-items: flex-start; gap: 20px; padding-bottom: 12px; border-bottom: 2px solid #0d5482; }" +
     ".cab .der { text-align: right; } .gris { color: #5d7690; } table { width: 100%; border-collapse: collapse; margin-top: 6px; }" +
@@ -54,6 +54,67 @@
     ".autorizacion { margin-top: 22px; padding: 14px; border: 1px solid #bcd9ec; border-radius: 8px; line-height: 1.6; }" +
     ".firmas { display: grid; grid-template-columns: 1fr 1fr 1fr; gap: 30px; margin-top: 60px; } .firmas div { border-top: 1px solid #12344d; padding-top: 4px; text-align: center; font-size: 11px; }" +
     ".pie { margin-top: 26px; font-size: 10.5px; color: #5d7690; }";
+  var ESTILO_A4 = "@page { size: A4; margin: 16mm 14mm; }" + ESTILO_DOCUMENTO;
+
+  // Un único diálogo de impresión. En A5 cada ejemplar comienza en su propia hoja.
+  // En A4 se corta por la mitad y, si no entra, el duplicado pasa entero a otra hoja.
+  var ESTILO_TICKET = ESTILO_DOCUMENTO +
+    "body { overflow-wrap: anywhere; line-height: 1.35; } .cab, tr, .pago, .autorizacion { break-inside: avoid; page-break-inside: avoid; }" +
+    ".cab { gap: 12px; padding-bottom: 8px; } .cab h1 { font-size: 17px; } .der, .num { white-space: nowrap; }" +
+    ".marca { font-weight: 800; color: #0d5482; } .anulada { font-weight: 800; color: #961f1a; }" +
+    ".cliente { margin-top: 8px; font-size: 14px; } td, th { padding: 5px 3px; } td { border-color: #bcd9ec; }" +
+    ".total { display: flex; justify-content: space-between; font-size: 17px; font-weight: 800; color: #0d5482; border-top: 1px solid; padding: 5px 3px; }" +
+    ".nota { margin-top: 6px; } .autorizacion { margin-top: 10px; padding: 8px; line-height: 1.35; white-space: pre-line; }" +
+    ".firmas { margin-top: 42px; grid-template-columns: 1fr 1fr; } .pie { margin-top: 10px; }" +
+    ".comanda { page-break-before: always; break-before: page; }";
+
+  P.imprimirTicketRecepcion = function (datos, reimpresion, descuento, comanda) {
+    var v = datos.venta, e = datos.empresa || {}, a = datos.afiliado || {};
+    var items = datos.items || [];
+    var a4 = datos.papel_recepcion === "A4";
+    var estilo = ESTILO_TICKET + (a4 ?
+      "@page { size: A4 portrait; margin: 8mm 10mm; } .copia { min-height: 135mm; page-break-inside: avoid; break-inside: avoid; }" +
+      ".corte { margin: 5mm 0; border-top: 1px dashed #5d7690; }" :
+      "@page { size: A5 portrait; margin: 9mm; } .copia + .copia { page-break-before: always; break-before: page; }");
+    if (items.length > (a4 ? 4 : 8)) {
+      estilo += "body { font-size: 11.5px; line-height: 1.2; } td, th { padding: 2px 3px; } .pie { margin-top: 5px; }";
+    }
+    var cliente = [a.nombre, a.dni ? "DNI " + documento(a.dni) : null, a.legajo ? "Legajo " + a.legajo : null, a.departamental].filter(Boolean).join(" · ");
+    var pago = v.forma_pago === "MIXTO" ? (datos.pagos || []).map(function (p) {
+      return (FORMAS[p.forma] || p.forma) + " " + P.f.pesos(p.importe);
+    }).join(" · ") : FORMAS[v.forma_pago] || v.forma_pago;
+    var anulada = v.estado === "ANULADA";
+    function renglon(it) {
+      var porDia = it.unidad === "DIA" && Number(it.dias) > 0;
+      var cantidad = porDia ? P.f.numero(it.unidades) + " × " + P.f.numero(it.dias) + (Number(it.dias) === 1 ? " día" : " días") : P.f.cantidad(it.cantidad, it.unidad);
+      var unidad = porDia ? "/día" : it.unidad === "KG" ? "/kg" : "";
+      return h("tr", h("td", it.descripcion), h("td.num", cantidad), h("td.num", P.f.pesos(it.precio_unitario) + unidad), h("td.num", P.f.pesos(it.subtotal)));
+    }
+    function copia(marca, preparacion) {
+      return h(preparacion ? "div.comanda" : "div.copia",
+        h("div.cab",
+          h("div", h("h1", e.nombre_predio || "AJB"), h("div", e.razon_social),
+            h("div.gris", [e.direccion, e.cuit ? "CUIT " + e.cuit : null].filter(Boolean).join(" · ")),
+            h("div", [v.boca, v.caja, v.usuario_nombre ? "Atendió " + v.usuario_nombre : null].filter(Boolean).join(" · "))),
+          h("div.der", h("h1", "Ticket N° " + String(v.id).padStart(6, "0")), h("div", P.f.fechaHora(v.fecha)),
+            h("div.marca", marca), reimpresion ? h("strong", "REIMPRESIÓN") : null, anulada ? h("div.anulada", "VENTA ANULADA") : null)),
+        cliente && !preparacion ? h("div.cliente", h("strong", cliente)) : null,
+        h("table", h("thead", h("tr", h("th", "Detalle"), h("th.num", "Cantidad"), h("th.num", "Unitario"), h("th.num", "Importe"))),
+          h("tbody", items.map(renglon))),
+        h("div.pago", h("div.total", h("span", "Total"), h("span", P.f.pesos(v.total))),
+          h("div", h("strong", "Pago · "), pago),
+          v.recibido != null ? h("div", "Recibido " + P.f.pesos(v.recibido) + " · Vuelto " + P.f.pesos(v.vuelto || 0)) : null,
+          v.codigo_pago ? h("div", "Código de pago " + v.codigo_pago) : null),
+        v.observaciones ? h("div.nota", h("strong", "Nota · "), v.observaciones) : null,
+        descuento && !anulada && !preparacion ? h("div.autorizacion",
+          h("strong", "Descuento por planilla de " + P.f.pesos(v.importe_haberes || v.total)),
+          a.disponible != null ? " · Saldo disponible " + P.f.pesos(a.disponible) : null,
+          h("div", e.texto_autorizacion), h("div.firmas", h("div", "Firma"), h("div", "Aclaración"))) : null,
+        h("div.pie", "Uso interno · ", e.leyenda || "Comprobante no válido como factura."));
+    }
+    return imprimirHtml(h("div", copia("ORIGINAL para Recepción"), a4 ? h("div.corte") : null, copia("DUPLICADO para la persona"),
+      comanda ? copia("COMANDA · Preparación", true) : null), estilo, "Ticket " + v.id);
+  };
 
   P.imprimirLiquidacion = function (datos) {
     var l = datos.liquidacion;

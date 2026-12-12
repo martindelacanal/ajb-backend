@@ -23,7 +23,12 @@ async function buscar(ctx) {
   const numero = q.replace(/[.\s-]/g, "");
   const params = [ctx.pid];
   let where;
-  if (/^\d+$/.test(numero)) {
+  const identificacion = U.bool(ctx.query.identificacion);
+  if (identificacion) {
+    // El cajero ingresó un identificador, nunca buscar un nombre parecido.
+    where = "(a.dni = ? OR UPPER(a.legajo) = ? OR UPPER(a.legajo) = ?)";
+    params.push(/^\d{1,12}$/.test(numero) ? String(Number(numero)) : null, q.toUpperCase(), /^\d+$/.test(numero) ? numero : null);
+  } else if (/^\d+$/.test(numero)) {
     where = "(a.dni = ? OR a.legajo = ? OR a.legajo = ?)";
     params.push(String(Number(numero)), numero, q);
   } else {
@@ -39,6 +44,11 @@ async function buscar(ctx) {
   const resultados = [];
   for (const f of filas) {
     const disp = await disponibleAfiliado(db, ctx, f.id);
+    if (identificacion) {
+      resultados.push({ id: f.id, nombre: f.nombre, dni: f.dni, legajo: f.legajo,
+        habilitado_descuento: disp.habilitado, disponible: disp.disponible });
+      continue;
+    }
     const estadia = await db.get(
       `SELECT fecha_inicio, fecha_fin, servicio, unidad FROM predio_estadia
        WHERE predio_id = ? AND afiliado_id = ? AND activo = 1 AND fecha_fin >= ? ORDER BY fecha_inicio LIMIT 1`,

@@ -27,6 +27,8 @@ function impresora() {
   }
   documento = { body: new Nodo("body") };
   const P = { h, f: { numero: String, pesos: n => "$ " + Number(n).toLocaleString("es-AR", { minimumFractionDigits: 2 }), fecha: () => "05/11/2026", hora: () => "16:00" } };
+  P.f.fechaHora = () => "05/11/2026 16:00";
+  P.f.cantidad = (n, unidad) => unidad === "KG" ? n.toFixed(3).replace(".", ",") + " kg" : String(n);
   const contexto = vm.createContext({
     window: { P, print() { throw new Error("No debe abrir un segundo diálogo"); } }, document: documento,
     setTimeout: fn => queueMicrotask(fn),
@@ -65,6 +67,80 @@ test("con comanda apagada imprime una sola copia del ticket", async () => {
 });
 
 function partes(doc) { return doc.body.hijos[0].hijos.map(texto); }
+
+const recepcion = {
+  ...ticket, recepcion: true, ancho: 58,
+  venta: { ...ticket.venta, boca: "Recepción", observaciones: "Parcela 12", total: 6500, forma_pago: "MIXTO", importe_haberes: 4500, recibido: 3000, vuelto: 1000 },
+  pagos: [{ forma: "EFECTIVO", importe: 2000 }, { forma: "DESCUENTO", importe: 4500 }],
+  afiliado: { nombre: "Pérez, Ana", dni: "32111222", legajo: "10", departamental: "Mar del Plata", disponible: 0 },
+  empresa: { nombre_predio: "Camping Miramar", texto_autorizacion: "Autorizo el descuento de cuatro mil quinientos pesos." },
+  items: [
+    { descripcion: "Silla", cantidad: 4, unidades: 2, dias: 2, unidad: "DIA", precio_unitario: 1000, subtotal: 4000 },
+    { descripcion: "Carbón", cantidad: 1.25, unidad: "KG", precio_unitario: 2000, subtotal: 2500 },
+  ],
+};
+
+test("Recepción imprime en un solo trabajo el original para Recepción y el duplicado para la persona en dos A5 por defecto", async () => {
+  const s = impresora();
+  await s.P.imprimirTicket(recepcion);
+  assert.equal(s.trabajos.length, 1);
+  const doc = s.trabajos[0];
+  assert.match(texto(doc.head), /size: A5 portrait/);
+  assert.match(texto(doc.head), /\.copia \+ \.copia.*break-before: page/);
+  const copias = partes(doc);
+  assert.equal(copias.length, 2);
+  assert.match(copias[0], /ORIGINAL para Recepción/);
+  assert.match(copias[1], /DUPLICADO para la persona/);
+  for (const copia of copias) {
+    assert.match(copia, /Ticket N° 000042/);
+    assert.match(copia, /Pérez, Ana · DNI 32\.111\.222 · Legajo 10 · Mar del Plata/);
+    assert.match(copia, /Silla 2 × 2 días \$ 1\.?000,00\/día/);
+    assert.match(copia, /Carbón 1,250 kg \$ 2\.?000,00\/kg/);
+    assert.match(copia, /Total \$ 6\.?500,00/);
+    assert.match(copia, /Efectivo \$ 2\.?000,00 · Descuento por planilla \$ 4\.?500,00/);
+    assert.match(copia, /Recibido \$ 3\.?000,00 · Vuelto \$ 1\.?000,00/);
+    assert.match(copia, /Parcela 12/);
+    assert.match(copia, /Descuento por planilla de \$ 4\.?500,00 .*Saldo disponible \$ 0,00/);
+    assert.match(copia, /Autorizo el descuento de cuatro mil quinientos pesos\. Firma Aclaración/);
+  }
+});
+
+test("Recepción en A4 separa las copias con un corte y reimprime el DNI manual sin requerir afiliación", async () => {
+  const s = impresora();
+  await s.P.imprimirTicket({ ...ticket, recepcion: true, papel_recepcion: "A4",
+    venta: { ...ticket.venta, boca: "Recepción", codigo_pago: "0001" }, afiliado: { dni: "32333444" },
+  }, { reimpresion: true });
+  assert.equal(s.trabajos.length, 1);
+  const doc = s.trabajos[0];
+  assert.match(texto(doc.head), /size: A4 portrait/);
+  assert.match(texto(doc.head), /break-inside: avoid/);
+  assert.deepEqual(doc.body.hijos[0].hijos.map(n => n.nombre), ["div.copia", "div.corte", "div.copia"]);
+  const [original, , duplicado] = partes(doc);
+  assert.match(original, /ORIGINAL para Recepción/);
+  assert.match(duplicado, /DUPLICADO para la persona/);
+  for (const copia of [original, duplicado]) {
+    assert.match(copia, /REIMPRESIÓN/);
+    assert.match(copia, /DNI 32\.333\.444/);
+    assert.match(copia, /Código de pago 0001/);
+    assert.doesNotMatch(copia, /Saldo disponible|Firma|Legajo|undefined/);
+  }
+});
+
+test("Recepción conserva la comanda aparte y una anulación nunca vuelve a autorizar el descuento", async () => {
+  const s = impresora();
+  await s.P.imprimirTicket({ ...recepcion, papel_recepcion: "A5", imprimir_comanda: true });
+  const [original, duplicado, comanda] = partes(s.trabajos[0]);
+  assert.match(original, /ORIGINAL/);
+  assert.match(duplicado, /DUPLICADO/);
+  assert.match(comanda, /COMANDA · Preparación/);
+  assert.doesNotMatch(comanda, /Pérez|DNI|Legajo|Saldo disponible|Autorizo|Firma/);
+  await s.P.imprimirTicket({ ...recepcion, reimpresion: true, venta: { ...recepcion.venta, estado: "ANULADA" } });
+  for (const copia of partes(s.trabajos[1])) {
+    assert.match(copia, /VENTA ANULADA/);
+    assert.doesNotMatch(copia, /Autorizo|Firma|Saldo disponible/);
+  }
+});
+
 function verificarPapel(partes, columnas) {
   for (const copia of partes) {
     assert.doesNotMatch(copia, /[^\x20-\x7e\n]|[a-z]/);

@@ -57,7 +57,7 @@ async function ejecutarComoAdminGeneral(res, predio, usuario, { metodo, ruta, cu
   const db = crearMysql(pool(), { predioId: predio.id });
   const bocas = (await db.all("SELECT id FROM predio_boca WHERE predio_id = ?", [predio.id])).map((b) => Number(b.id));
   const base = {
-    db, pid: predio.id, modo: "central", origen: "REMOTO", ip, servicios: {},
+    db, pid: predio.id, codigoPredio: predio.codigo, modo: "central", origen: "REMOTO", ip, servicios: {},
     revisarPreciosCentral: predio.escritor === "CENTRAL",
     alAvisosPrecios: (t, filas) => entregarAvisos({ query: async (sql, params) => {
       if (/^\s*SELECT/i.test(sql)) return [await t.all(sql, params)];
@@ -212,7 +212,7 @@ async function contextoCuentaPredio(db, predio, cuenta, ip = null) {
   const fila = rol === "SUPERVISOR" ? await db.get("SELECT gestionar_reservas, puede_anular_ticket FROM predio_usuario WHERE predio_id = ? AND id = ?", [predio.id, cuenta.id]) : null;
   const usuario = sesionPredio.identidadUsuario({ ...cuenta, ...fila, rol });
   const bocas = await sesionPredio.bocasUsuario(db, { pid: predio.id }, usuario);
-  const base = { db, pid: predio.id, modo: "central", origen: "REMOTO", ip, servicios: {},
+  const base = { db, pid: predio.id, codigoPredio: predio.codigo, modo: "central", origen: "REMOTO", ip, servicios: {},
     revisarPreciosCentral: predio.escritor === "CENTRAL",
     usuario: { ...usuario, bocas }, sesion: {} };
   base.alAvisosPrecios = (t, filas) => entregarAvisos({ query: async (sql, params) => {
@@ -909,7 +909,7 @@ function crearRouterApp() {
       const db = crearMysql(pool(), { predioId: predio.id });
       const bocas = (await db.all("SELECT id FROM predio_boca WHERE predio_id = ?", [predio.id])).map((b) => Number(b.id));
       const base = cuentaPredio ? await contextoCuentaPredio(db, predio, usuario, req.ip) : {
-        db, pid: predio.id, modo: "central", origen: "REMOTO", ip: req.ip, servicios: {},
+        db, pid: predio.id, codigoPredio: predio.codigo, modo: "central", origen: "REMOTO", ip: req.ip, servicios: {},
         usuario: { id: null, usuario: `dni${usuario.documento}`, nombre, rol: "ADMIN", bocas, es_admin_general: true },
         sesion: {}, query: { ...req.query }, body: req.body && typeof req.body === "object" ? req.body : {},
       };

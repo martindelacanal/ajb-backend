@@ -9,6 +9,7 @@ const { limiteRevision, fechaRevisionSql, historialRevisionSql } = require("./pr
 const { precioGeneralSql, precioBocaSql, joinMargenSql } = require("./precio-boca");
 const { condicionVencimiento } = require("./vencimientos");
 const Porciones = require("./porciones");
+const OpcionesBoca = require("./opciones-boca");
 
 const DESTINOS = [
   { valor: "VENTA_DIRECTA", texto: "Venta directa" },
@@ -23,7 +24,7 @@ const FORMAS_PAGO = [
   { valor: "TARJETA_DEBITO", texto: "Tarjeta de débito" },
   { valor: "TARJETA_CREDITO", texto: "Tarjeta de crédito" },
   { valor: "TRANSFERENCIA", texto: "Transferencia" },
-  { valor: "DESCUENTO", texto: "Descuento de haberes" },
+  { valor: "DESCUENTO", texto: "Descuento por planilla" },
 ];
 const MOTIVOS_BAJA = [
   { valor: "ROTURA", texto: "Rotura" },
@@ -663,7 +664,7 @@ L.ventas = {
     { clave: "boca", titulo: "Boca", expr: "b.nombre" },
     { clave: "caja", titulo: "Caja", expr: "c.nombre" },
     { clave: "usuario_nombre", titulo: "Cajero", expr: "v.usuario_nombre", buscar: true },
-    { clave: "afiliado", titulo: "Afiliado", expr: "v.afiliado_nombre", buscar: true },
+    { clave: "afiliado", titulo: "Cliente", expr: "v.afiliado_nombre", buscar: true },
     { clave: "afiliado_legajo", titulo: "Legajo", expr: "v.afiliado_legajo", buscar: true, oculta: true },
     { clave: "afiliado_dni", titulo: "DNI", expr: "v.afiliado_dni", buscar: true, oculta: true },
     { clave: "items", titulo: "Ítems", expr: "COALESCE(it.unidades, 0)", tipo: "qty" },
@@ -1173,6 +1174,17 @@ L.bocas = {
 L.cajas = {
   titulo: "Cajas",
   roles: ROLES_GESTION,
+  // Mostrar, ordenar y exportar el papel efectivo también para las cajas anteriores a A5.
+  async prepararColumnas(ctx, columnas) {
+    if (ctx.codigoPredio !== "MIRAMAR") return columnas;
+    const bocas = await ctx.db.all(`SELECT b.id, b.nombre, o.valor FROM predio_boca b
+      LEFT JOIN predio_config o ON o.predio_id = b.predio_id AND o.clave = CONCAT(?, b.id)
+      WHERE b.predio_id = ?`, [OpcionesBoca.PREFIJO, ctx.pid]);
+    const ids = bocas.filter(b => OpcionesBoca.resolver(ctx, b.nombre, b.valor).recepcion).map(b => Number(b.id));
+    if (!ids.length) return columnas;
+    const expr = `CASE WHEN c.boca_id IN (${ids.join(",")}) AND COALESCE(c.ancho_ticket, 0) <> 210 THEN 148 ELSE c.ancho_ticket END`;
+    return columnas.map(c => c.clave === "ancho_ticket" ? { ...c, expr } : c);
+  },
   from: `predio_caja c
     JOIN predio_boca b ON b.predio_id = c.predio_id AND b.id = c.boca_id
     LEFT JOIN (SELECT caja_id, COUNT(*) AS ventas, SUM(total) AS total FROM predio_venta WHERE predio_id = :pid AND estado = 'CONFIRMADA' GROUP BY caja_id) v ON v.caja_id = c.id`,
@@ -1182,7 +1194,7 @@ L.cajas = {
     { clave: "id", titulo: "ID", expr: "c.id", tipo: "int" },
     { clave: "nombre", titulo: "Caja", expr: "c.nombre", buscar: true },
     { clave: "boca", titulo: "Boca", expr: "b.nombre", buscar: true },
-    { clave: "ancho_ticket", titulo: "Ticket (mm)", expr: "c.ancho_ticket", tipo: "int" },
+    { clave: "ancho_ticket", titulo: "Papel del ticket", expr: "c.ancho_ticket", tipo: "int" },
     { clave: "ventas", titulo: "Ventas", expr: "COALESCE(v.ventas, 0)", tipo: "int" },
     { clave: "total", titulo: "Total vendido", expr: "COALESCE(v.total, 0)", tipo: "money" },
     { clave: "activo", titulo: "Activa", expr: "c.activo", tipo: "bool" },
@@ -1388,7 +1400,8 @@ async function ejecutar(ctx, nombre, query = {}) {
   const fromSql = traducir(typeof def.from === "function" ? def.from(query, ctx) : def.from, valoresFrom, nombres);
 
   const admin = esAdmin(ctx);
-  const columnas = def.columnas.filter((c) => admin || !c.soloAdmin);
+  const visibles = def.columnas.filter((c) => admin || !c.soloAdmin);
+  const columnas = def.prepararColumnas ? await def.prepararColumnas(ctx, visibles) : visibles;
   const totalesDef = (def.totales || []).filter((t) => admin || !t.soloAdmin);
   const ordenCol = columnas.find((c) => c.clave === query.orden) || columnas.find((c) => c.clave === def.orden?.clave) || columnas[0];
   const dir = (query.dir || (query.orden ? "asc" : def.orden?.dir) || "asc").toLowerCase() === "desc" ? "DESC" : "ASC";

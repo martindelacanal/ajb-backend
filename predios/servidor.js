@@ -175,7 +175,7 @@ async function ejecutarRemoto({ metodo, ruta, cuerpo, query, actor, db: dbOperac
   controlEquipo.comprobar();
   const encontrada = api.buscarRuta(metodo, ruta);
   if (!encontrada || encontrada.ruta.soloLocal || encontrada.ruta.publica) throw U.error("Operación no permitida a distancia", 403);
-  const base = { db: dbOperacion, pid: config.predio_id, modo: "local", origen: "REMOTO", ip: "sistema-general", servicios };
+  const base = { db: dbOperacion, pid: config.predio_id, codigoPredio: config.predio_codigo, modo: "local", origen: "REMOTO", ip: "sistema-general", servicios };
   const usuarioRemoto = await resolverActorRemoto({ db: dbOperacion, pid: config.predio_id, actor });
   const ctx = {
     ...base,
@@ -741,7 +741,7 @@ async function manejar(req, res) {
   const rutaApi = ruta.slice(4);
   const ip = ipDe(req);
   const ctx = {
-    db, pid: config.predio_id, modo: "local", origen: "LOCAL", ip,
+    db, pid: config.predio_id, codigoPredio: config.predio_codigo, modo: "local", origen: "LOCAL", ip,
     esLocalhost: ip === "127.0.0.1" || ip === "::1",
     agenteHttp: req.headers["user-agent"] || "", servicios,
     soloLectura: !controlEquipo.puedeEscribir(),

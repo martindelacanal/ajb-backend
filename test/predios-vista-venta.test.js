@@ -99,7 +99,7 @@ test("el administrador general mira cualquier caja desde Mi AJB sin trabajar en 
   const bocas = await s.leer(token, "/ventas/puestos");
   assert.deepEqual(bocas.map((b) => b.boca), ["Comedor", "Confitería", "Eventos", "Proveeduría", "Recepción"]);
   const recepcion = bocas.find((b) => b.boca === "Recepción");
-  assert.deepEqual(recepcion.opciones, { transferencia: true, dividir: true, alquileres: true });
+  assert.deepEqual(recepcion.opciones, { transferencia: true, dividir: true, alquileres: true, recepcion: true });
   assert.deepEqual(recepcion.cajas.map((c) => [c.caja_id, c.ocupante]), [[s.cajaRecepcion.id, "Adrián"]]);
 
   // Lo mismo que ve quien cobra: productos con precio y stock de la boca, alquileres y saldos.

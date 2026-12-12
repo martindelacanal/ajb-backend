@@ -17,6 +17,7 @@
     { valor: "TARJETA_CREDITO", texto: "Crédito", icono: "tarjeta" },
     { valor: "TRANSFERENCIA", texto: "Transferencia", icono: "transferencia" },
     { valor: "SALDO", texto: "Saldo", icono: "saldo" },
+    { valor: "DESCUENTO", texto: "Descuento por planilla", icono: "planilla" },
   ];
 
   function vacia() { return { items: [], huesped: null, forma: "EFECTIVO", recibido: "", codigo: "", nota: "" }; }
@@ -33,14 +34,16 @@
     else {
       try { var b = JSON.parse(sessionStorage.getItem(claveBorrador) || "null"); if (b && b.items) estado = Object.assign(estado, b); } catch (e) { /* nada */ }
     }
-    if (estado.forma === "DESCUENTO" || estado.segunda === "DESCUENTO") {
+    var opcionesBoca = puesto.opciones || { transferencia: true, dividir: true, alquileres: false };
+    var recepcion = !!opcionesBoca.recepcion;
+    if (!recepcion && (estado.forma === "DESCUENTO" || estado.segunda === "DESCUENTO")) {
       if (estado.forma === "DESCUENTO") estado.forma = "SALDO";
       if (estado.segunda === "DESCUENTO") estado.segunda = "SALDO";
       estado.huesped = null;
     }
-    // Qué se cobra en esta boca: transferencia, pago dividido y alquileres por día.
-    var opcionesBoca = puesto.opciones || { transferencia: true, dividir: true, alquileres: false };
-    var formas = FORMAS.filter(function (f) { return f.valor !== "TRANSFERENCIA" || opcionesBoca.transferencia; });
+    var formas = FORMAS.filter(function (f) {
+      return (f.valor !== "TRANSFERENCIA" || opcionesBoca.transferencia) && (f.valor !== "DESCUENTO" || recepcion);
+    });
     if (!opcionesBoca.transferencia) {
       if (estado.forma === "TRANSFERENCIA") estado.forma = "EFECTIVO";
       if (estado.segunda === "TRANSFERENCIA") estado.segunda = null;
@@ -485,6 +488,106 @@
     });
     buscarHuesped.input.maxLength = 30;
     P.alSalir(buscarHuesped.limpiar);
+
+    // En Recepción una venta con saldo ya se identifica por el huésped. Para los
+    // demás cobros se busca por documento o legajo exacto, sin exigir una estadía.
+    function dniDe(texto) {
+      var numero = texto.replace(/[.\s-]/g, "");
+      return /^[1-9]\d{5,7}$/.test(numero) ? numero : null;
+    }
+    function identificadorValido(texto) {
+      return /\d/.test(texto) && /^[\p{L}\d./ -]{1,30}$/u.test(texto);
+    }
+    function nombreCompleto(nombre) {
+      return nombre.trim().split(/\s+/).filter(function (palabra) { return /\p{L}/u.test(palabra); }).length >= 2;
+    }
+    function identificacion(a) {
+      return [a.dni ? "DNI " + a.dni : "", a.legajo ? "Legajo " + a.legajo : ""].filter(Boolean).join(" · ");
+    }
+    var buscarCliente = P.combo({
+      abrirAlEnfocar: false, textoLibre: true,
+      alCambiarTexto: function (texto) { estado.identificador = texto; guardarBorrador(); },
+      buscar: function (texto) {
+        if (vista || !recepcion || usaSaldo() || !identificadorValido(texto)) return Promise.resolve([]);
+        return P.get("/afiliados/buscar" + P.qs({ q: texto, identificacion: 1 })).then(function (r) {
+          if (!r.resultados.length) return [{
+            valor: "manual", texto: "Cargar nombre y apellido", detalle: texto + " no figura en el padrón.",
+            dato: { numero: texto, tipo: dniDe(texto) ? "dni" : "legajo", nombre: "" }
+          }];
+          return r.resultados.map(function (a) {
+            return { valor: a.id, texto: a.nombre, detalle: identificacion(a),
+              dato: { afiliado_id: a.id, nombre: a.nombre, dni: a.dni, legajo: a.legajo,
+                habilitado_descuento: a.habilitado_descuento, disponible: a.disponible } };
+          });
+        });
+      },
+      alEnterSinCoincidencia: function () {
+        P.aviso("Ingresá el DNI o legajo. Usá al menos un número y sólo letras, números, puntos, barras, espacios o guiones.", "error");
+      },
+      alElegir: function (opcion) {
+        estado.cliente = opcion.dato;
+        estado.identificador = "";
+        buscarCliente.limpiar();
+        pintarTodo();
+        var siguiente = document.getElementById("nombre-cliente") || document.getElementById("parte-pago");
+        if (!siguiente && estado.forma === "EFECTIVO") siguiente = recibido;
+        (siguiente || (botonCobrar.disabled ? combo.input : botonCobrar)).focus();
+      }
+    });
+    buscarCliente.input.maxLength = 30;
+    P.alSalir(buscarCliente.limpiar);
+
+    function datosCliente() {
+      var a = estado.cliente;
+      if (!recepcion || usaSaldo() || !a) return;
+      if (a.afiliado_id) return { afiliado_id: a.afiliado_id };
+      var datos = { nombre: a.nombre.trim() };
+      if (a.tipo === "dni") datos.dni = dniDe(a.numero);
+      else datos.legajo = a.numero;
+      return datos;
+    }
+
+    function pintarCliente() {
+      if (vista) {
+        zonaAfiliado.appendChild(h("div.texto-3.chico", "Al cobrar en Recepción se pide el DNI o legajo del cliente."));
+        return;
+      }
+      var a = estado.cliente;
+      if (!a) {
+        if (buscarCliente.input.value !== (estado.identificador || "")) {
+          buscarCliente.limpiar();
+          buscarCliente.input.value = estado.identificador || "";
+        }
+        zonaAfiliado.appendChild(P.campo("DNI o legajo del cliente", buscarCliente.el, {
+          requerido: true, ayuda: "Presioná Enter para buscar. Si no figura, podés cargarlo a mano."
+        }));
+        return;
+      }
+      var cambiar = P.btn("Cambiar", { tipo: "texto", chico: true, onclick: function () {
+        estado.cliente = null;
+        pintarTodo();
+        buscarCliente.foco();
+      } });
+      if (a.afiliado_id) {
+        zonaAfiliado.appendChild(h("div.fila-separada",
+          h("div.espacio", h("strong", a.nombre), h("div.texto-3.chico", identificacion(a)),
+            usaPlanilla() && a.habilitado_descuento ? h("div.disponible", "Disponible por planilla " + P.f.pesos(a.disponible)) : null),
+          cambiar));
+        return;
+      }
+      // Un número de 6 a 8 cifras puede ser tanto un DNI como un legajo.
+      var dni = dniDe(a.numero);
+      var tipo = dni ? P.select([{ valor: "dni", texto: "DNI " + dni }, { valor: "legajo", texto: "Legajo " + a.numero }], a.tipo, {
+        id: "tipo-cliente", alCambiar: function (v) { a.tipo = v; guardarBorrador(); }
+      }) : h("strong", "Legajo " + a.numero);
+      if (dni) tipo.setAttribute("aria-label", "Identificación del cliente");
+      var nombre = P.input({ id: "nombre-cliente", valor: a.nombre, max: 160, requerido: true,
+        alCambiar: function (v) { a.nombre = v; pintarTotales(); guardarBorrador(); } });
+      nombre.addEventListener("keydown", function (ev) { if (ev.key === "Enter") { ev.preventDefault(); cobrar(); } });
+      zonaAfiliado.appendChild(h("div.columna", h("div.fila", h("div.espacio", tipo), cambiar),
+        P.campo("Nombre y apellido", nombre, { requerido: true, ayuda: "Fuera del padrón. Estos datos quedan en la venta." })));
+    }
+
     var recibido = P.dinero({ placeholder: "Monto recibido" });
     recibido.addEventListener("input", function () { estado.recibido = recibido.value; pintarTotales(); guardarBorrador(); });
     recibido.addEventListener("keydown", function (ev) { if (ev.key === "Enter") { ev.preventDefault(); cobrar(); } });
@@ -496,7 +599,7 @@
     nota.addEventListener("input", function () { estado.nota = nota.value; guardarBorrador(); });
     nota.addEventListener("keydown", function (ev) { if (ev.key === "Enter") { ev.preventDefault(); cobrar(); } });
 
-    var zonaAfiliado = h("div.cuenta-bloque");
+    var zonaAfiliado = h("div.cuenta-bloque.venta-cliente");
     var zonaFormas = h("div.cuenta-bloque");
     var dividir = P.check("Dividir entre dos formas de pago", !!estado.segunda, null, function (marcado) {
       estado.segunda = marcado ? (estado.forma === "EFECTIVO" ? "QR" : "EFECTIVO") : null;
@@ -510,7 +613,8 @@
     var zonaTotal = h("div");
     var botonCobrar = P.btn("Cobrar", { tipo: "primario", grande: true, icono: "check", tecla: "F9", onclick: function () { cobrar(); } });
     botonCobrar.style.width = "100%";
-    var comanda = P.check("Imprimir comanda", !!puesto.imprimir_comanda, null, function (valor) {
+    var comanda = P.check("Imprimir comanda", !!puesto.imprimir_comanda,
+      recepcion ? "El original y el duplicado se imprimen siempre. La comanda es para preparación." : null, function (valor) {
       var anterior = !!puesto.imprimir_comanda;
       comanda.input.disabled = true;
       P.post("/cajas/" + puesto.caja_id + "/comanda", { imprimir_comanda: valor }).then(function (r) {
@@ -530,16 +634,28 @@
       return a.map(function(p){if(p.forma==="SALDO")p.huesped_id=estado.huesped&&estado.huesped.id;return p;});
     }
     function usaSaldo(){return estado.forma === "SALDO" || estado.segunda === "SALDO";}
+    function usaPlanilla() { return estado.forma === "DESCUENTO" || estado.segunda === "DESCUENTO"; }
+    function pideCodigo() { return !estado.segunda && estado.forma !== "EFECTIVO" && !usaSaldo() && !usaPlanilla(); }
+    function enfocarPersona() {
+      var campo = zonaAfiliado.querySelector("input");
+      if (campo) campo.focus();
+      return !!campo;
+    }
     function pintarAfiliado() {
       P.vaciar(zonaAfiliado);
-      zonaAfiliado.hidden = !usaSaldo();
-      if (zonaAfiliado.hidden) {
+      zonaAfiliado.hidden = !recepcion && !usaSaldo();
+      if (!usaSaldo()) {
         estado.huesped = null;
         buscarHuesped.limpiar();
+        if (recepcion) pintarCliente();
         return;
       }
+      estado.cliente = null;
+      estado.identificador = "";
+      buscarCliente.limpiar();
       // A distancia nadie está cobrando: el saldo de un huésped lo ve quien ya gestiona reservas y estadías.
       if (vista && !P.puedeGestionarReservas()) {
+        estado.huesped = null;
         zonaAfiliado.appendChild(h("p.texto-3", "Quien cobra busca acá al huésped por DNI o legajo. Desde Mi AJB, el saldo de un huésped lo ve quien tiene el permiso de reservas y estadías."));
         return;
       }
@@ -553,11 +669,11 @@
       P.vaciar(zonaFormas);
       zonaFormas.appendChild(h("h2", "Forma de pago"));
       zonaFormas.appendChild(h("div.formas", { style: { marginTop: "10px" } }, formas.map(function (f) {
-        return h("button.forma", { type: "button", "aria-pressed": String(estado.forma === f.valor), onclick: function () {
+        return h("button.forma" + (f.valor === "DESCUENTO" ? ".forma-planilla" : ""), { type: "button", "aria-pressed": String(estado.forma === f.valor), onclick: function () {
           estado.forma = f.valor; if(estado.segunda===f.valor)estado.segunda=null;
           pintarTodo();
-          if (usaSaldo() && !estado.huesped) buscarHuesped.foco();
-          else if (f.valor === "EFECTIVO") recibido.focus();
+          if (enfocarPersona()) return;
+          if (f.valor === "EFECTIVO") recibido.focus();
           else zonaFormas.querySelector('[aria-pressed="true"]').focus();
         } }, P.icono(f.icono), f.texto);
       })));
@@ -571,8 +687,7 @@
           alCambiar: function (v) {
             estado.segunda = v;
             pintarTodo();
-            if (usaSaldo() && !estado.huesped) buscarHuesped.foco();
-            else document.getElementById("segundo-pago").focus();
+            if (!enfocarPersona()) document.getElementById("segundo-pago").focus();
           }
         });
         segundo.id = "segundo-pago";
@@ -584,7 +699,7 @@
       if(estado.forma==="EFECTIVO"||estado.segunda==="EFECTIVO"){
         recibido.value=estado.recibido;zonaPago.appendChild(h("div.cuenta-bloque",P.campo("Efectivo recibido",recibido,{ayuda:"Dejalo vacío si recibís el importe justo."}),h("div#vuelto")));
       }
-      if(estado.forma!=="EFECTIVO"&&estado.forma!=="SALDO"&&!estado.segunda){codigo.value=estado.codigo;zonaPago.appendChild(P.campo("Código de pago (opcional)",codigo));}
+      if (pideCodigo()) { codigo.value = estado.codigo; zonaPago.appendChild(P.campo("Código de pago (opcional)", codigo)); }
     }
     function pintarTotales() {
       var t = total();
@@ -615,6 +730,14 @@
           if (r >= cash.importe) { v.className = "vuelto"; v.appendChild(h("span", "Vuelto")); v.appendChild(h("strong", P.f.pesos(r - cash.importe))); }
           else { v.className = "vuelto falta"; v.appendChild(h("span", "Falta")); v.appendChild(h("strong", P.f.pesos(cash.importe - r))); habilitado = false; }
         }
+      }
+      if (recepcion && !vista && !usaSaldo()) {
+        var cliente = estado.cliente;
+        var planilla = pagos.find(function (p) { return p.forma === "DESCUENTO"; });
+        if (!cliente) problema = "Ingresá el DNI o legajo del cliente para cobrar.";
+        else if (planilla && !cliente.habilitado_descuento) problema = "Para descontar por planilla, elegí un afiliado habilitado o cambiá la forma de pago.";
+        else if (planilla && planilla.importe > Number(cliente.disponible)) problema = "El importe por planilla supera el disponible de " + P.f.pesos(cliente.disponible) + ".";
+        else if (!cliente.afiliado_id && !nombreCompleto(cliente.nombre)) problema = "Completá el nombre y apellido del cliente.";
       }
       if(problema&&estado.items.length){zonaTotal.appendChild(h("p.texto-3",{"aria-live":"polite"},problema));habilitado=false;}
       botonCobrar.disabled = vista || !habilitado;
@@ -684,10 +807,11 @@
       var cuerpo = {
         items: estado.items.map(function (it) { return { producto_id: it.producto.id, cantidad: it.cantidad, dias: it.dias || undefined, precio_unitario: it.producto.precio_venta, etiqueta: it.etiqueta || undefined }; }),
         forma_pago: estado.segunda ? "MIXTO" : estado.forma,
+        cliente: datosCliente(),
         observaciones: opcionesBoca.alquileres && estado.nota && estado.nota.trim() ? estado.nota.trim() : undefined,
         pagos: partes(),
         recibido: (estado.forma === "EFECTIVO" || estado.segunda === "EFECTIVO") && estado.recibido ? P.importeDe(estado.recibido) : null,
-        codigo_pago: !estado.segunda && estado.forma !== "EFECTIVO" && estado.forma !== "SALDO" ? estado.codigo : null,
+        codigo_pago: pideCodigo() ? estado.codigo : null,
       };
       P.ejecutar(botonCobrar, function () {
         cuerpo.operacion = identificarVenta(cuerpo);
@@ -705,6 +829,11 @@
           e.datos.precios.forEach(function (p) {
             estado.items.forEach(function (linea) { if (Number(linea.producto.id) === Number(p.producto_id)) linea.producto.precio_venta = p.precio_venta; });
           });
+          pintarTodo();
+        } else if (e.codigo === "SIN_DISPONIBLE" && cuerpo.cliente && estado.cliente &&
+          estado.cliente.afiliado_id === cuerpo.cliente.afiliado_id) {
+          // Otra caja pudo haber consumido parte del disponible después de la búsqueda.
+          estado.cliente.disponible = Number(e.datos.disponible);
           pintarTodo();
         } else if (usaSaldo() && e.status === 409) {
           estado.huesped = null; buscarHuesped.limpiar(); pintarTodo();
@@ -731,7 +860,7 @@
     }
 
     function ventaHecha(r) {
-      var auto = !!(puesto.impresion_automatica === undefined ? 1 : Number(puesto.impresion_automatica));
+      var auto = recepcion || !!(puesto.impresion_automatica === undefined ? 1 : Number(puesto.impresion_automatica));
       if (auto) P.imprimirVenta(r.id).catch(P.error);
       mostrarVentaHecha({ caja: puesto.caja_id, id: r.id, total: r.total, vuelto: r.vuelto, auto: auto });
     }
@@ -742,9 +871,9 @@
         contenido: h("div.columna",
           h("div.total", h("span", "Total"), h("strong", P.f.pesos(r.total))),
           r.vuelto ? h("div.vuelto", h("span", "Vuelto"), h("strong", P.f.pesos(r.vuelto))) : null,
-          r.auto ? h("p.texto-3.chico", { style: { margin: 0 } }, "El ticket se está imprimiendo.") : null),
+          r.auto ? h("p.texto-3.chico", { style: { margin: 0 } }, recepcion ? "Se imprimen el original y el duplicado." : "El ticket se está imprimiendo.") : null),
         acciones: [
-          P.btn(r.auto ? "Imprimir otra copia" : "Imprimir ticket", { tipo: "secundario", icono: "imprimir", onclick: function () { P.imprimirVenta(r.id).catch(P.error); } }),
+          P.btn(r.auto ? (recepcion ? "Reimprimir ambos" : "Imprimir otra copia") : "Imprimir ticket", { tipo: "secundario", icono: "imprimir", onclick: function () { P.imprimirVenta(r.id).catch(P.error); } }),
           P.btn("Nueva venta", { tipo: "primario", tecla: "Enter", onclick: function () { m.cerrar(); } }),
         ],
         alCerrar: function () { setTimeout(function () { combo.foco(); }, 50); },
@@ -759,7 +888,7 @@
     function teclas(ev) {
       if (P.hayVentana()) return;
       if (ev.key === "F2") { ev.preventDefault(); combo.foco(); }
-      else if (ev.key === "F4") { ev.preventDefault(); if (usaSaldo()&&!estado.huesped) buscarHuesped.foco(); }
+      else if (ev.key === "F4") { ev.preventDefault(); enfocarPersona(); }
       else if (ev.key === "F9") { ev.preventDefault(); cobrar(); }
     }
     document.addEventListener("keydown", teclas);
@@ -768,6 +897,7 @@
       var movil = window.innerWidth <= 760;
       combo.input.placeholder = "Escaneá el código o escribí el producto" + (movil ? "" : "  (F2)");
       buscarHuesped.input.placeholder = "DNI o legajo" + (movil ? "" : "  (F4)");
+      buscarCliente.input.placeholder = buscarHuesped.input.placeholder;
     }
     mostrarAtajos();
     window.addEventListener("resize", mostrarAtajos);
