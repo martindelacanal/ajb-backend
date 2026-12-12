@@ -319,6 +319,7 @@ async function main() {
       emisor_nombre VARCHAR(120) NOT NULL,
       emisor_cuit VARCHAR(11) NULL,
       importe DECIMAL(12,2) NOT NULL,
+      importe_otra_cobertura DECIMAL(12,2) NOT NULL DEFAULT 0 COMMENT 'Importe del comprobante cubierto por terceros',
       cuil_afiliado VARCHAR(11) NULL,
       cbu VARCHAR(22) NULL,
       observaciones TEXT NULL,

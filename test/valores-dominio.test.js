@@ -112,6 +112,7 @@ test("CUIL y CBU se validan como cadenas exactas con dígito verificador", () =>
   assert.equal(validarCuitCuil("20123456780"), false);
   assert.equal(validarCuitCuil("20-12345678-6"), false);
   assert.equal(validarCbu("2850590940090418130015"), true);
+  assert.equal(validarCbu("0".repeat(22)), false);
   assert.equal(validarCbu("2850590940090418130010"), false);
   assert.equal(validarCbu(2850590940090418130015), false);
 });

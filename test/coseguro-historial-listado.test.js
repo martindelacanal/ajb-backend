@@ -20,14 +20,17 @@ require.cache[connectionPath] = {id:connectionPath,filename:connectionPath,loade
 const app = express();
 app.use("/api",require("../api/routes/coseguro"));
 
-async function listado(rol,query,extra = {}) {
+async function listado(rol, query, extra = {}, ruta = "solicitudes") {
   consultas.length = 0;
   sesion = {id:9,rol,rol_id:3,departamental_id:7,habilitado:"Y",area_coseguro:1,modulo_coseguro:1,...extra};
   const server = app.listen(0,"127.0.0.1");
   await new Promise((resolve) => server.once("listening",resolve));
   try {
     const token = jwt.sign({data:JSON.stringify({id:9,rol})},process.env.JWT_SECRET);
-    const response = await fetch(`http://127.0.0.1:${server.address().port}/api/coseguro/solicitudes?${query}`,{headers:{authorization:`Bearer ${token}`}});
+    const response = await fetch(`http://127.0.0.1:${server.address().port}/api/coseguro/${ruta}?${query}`,{headers:{authorization:`Bearer ${token}`}});
+    if (response.headers.get("content-disposition")?.includes(".xlsx")) {
+      return { status: response.status, headers: response.headers, body: Buffer.from(await response.arrayBuffer()) };
+    }
     return {status:response.status,body:await response.json()};
   } finally { await new Promise((resolve) => server.close(resolve)); }
 }
@@ -65,4 +68,22 @@ test("historial rechaza filtros inválidos y usuarios sin área antes de consult
   assert.equal(consultas.length,0);
   assert.equal((await listado("admin-central","usuario_id=12",{area_coseguro:0})).status,401);
   assert.equal(consultas.length,0);
+});
+
+test("Excel del tablero se descarga sin cambiar estados, con los filtros y el alcance de la sesión", async () => {
+  const ruta = "estadisticas/export";
+  const query = "formato=xlsx&cic_codigos=631.602&departamental_id=8&fecha_desde=2026-12-01&importe_min=0";
+  const response = await listado("departamental", query, {}, ruta);
+  assert.equal(response.status, 200);
+  assert.match(response.headers.get("content-type"), /spreadsheetml/);
+  assert.match(response.headers.get("cache-control"), /no-store/);
+  assert.equal(response.body.toString("ascii", 0, 2), "PK");
+  assert.ok(consultas.every(({ sql }) => /^\s*SELECT/i.test(sql)));
+  assert.match(consultas[0].sql, /s\.departamental_id = \?/);
+  assert.match(consultas[0].sql, /s\.importe - s\.importe_otra_cobertura/);
+  assert.deepEqual(consultas[0].params.slice(-4), [7, "631.602", "2026-12-01", 0]);
+  assert.equal((await listado("auditor", "formato=xlsx&estado_id=1", {}, ruta)).status, 400);
+  assert.equal((await listado("afiliado", query, {}, ruta)).status, 401);
+  assert.equal((await listado("admin-central", query, { area_coseguro: 0 }, ruta)).status, 401);
+  assert.equal(consultas.length, 0);
 });

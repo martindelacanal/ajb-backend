@@ -227,7 +227,7 @@ function validarCuitCuil(valor) {
 }
 
 function validarCbu(valor) {
-  if (typeof valor !== "string" || !/^\d{22}$/.test(valor)) return false;
+  if (typeof valor !== "string" || !/^\d{22}$/.test(valor) || /^0+$/.test(valor)) return false;
   const digitoVerificador = (cadena, pesos) => {
     const suma = [...cadena].reduce(
       (total, digito, indice) => total + Number(digito) * pesos[indice],

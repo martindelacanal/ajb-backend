@@ -4,6 +4,7 @@ const path = require("node:path");
 const PDFDocument = require("pdfkit");
 const { decimalACentavos, normalizarFechaCivil } = require("./valores-dominio");
 const { nombrePrestacion } = require("./coseguro-nombres");
+const { importeNeto } = require("./coseguro-importes");
 
 const LOGO_PATH = path.join(__dirname, "..", "assets", "ajb-logo.png");
 const MARGEN = 42;
@@ -50,7 +51,12 @@ function datosConstanciaReintegro(solicitud) {
       ["Tipo de Reintegro", nombrePrestacion(solicitud.tipo_reintegro) || NO_INFORMADO, true],
       ["Conceptos", conceptos.join(", ") || nombrePrestacion(solicitud.concepto) || NO_INFORMADO, true],
       ["Fecha de Aprobación", formatearFechaConstancia(solicitud.fecha_aprobacion_central_civil ?? solicitud.fecha_aprobacion_central), true],
-      ["Importe", formatearImporteConstancia(solicitud.importe_autorizado), true],
+      ...(decimalACentavos(solicitud.importe_otra_cobertura) > 0 ? [
+        ["Total del comprobante", formatearImporteConstancia(solicitud.importe)],
+        ["Otra cobertura", formatearImporteConstancia(solicitud.importe_otra_cobertura)],
+        ["Importe neto", formatearImporteConstancia(importeNeto(solicitud))],
+        ["Reintegro autorizado por AJB", formatearImporteConstancia(solicitud.importe_autorizado), true],
+      ] : [["Importe", formatearImporteConstancia(solicitud.importe_autorizado), true]]),
       ["Fecha de Comprobante", formatearFechaConstancia(solicitud.fecha_comprobante_civil ?? solicitud.fecha_comprobante)],
       ["Nro de Comprobante", formatearNumeroComprobante(solicitud.comprobante_pto_venta, solicitud.comprobante_numero)],
       ["Emisor del Comprobante", texto(solicitud.emisor_nombre) || NO_INFORMADO],
@@ -102,18 +108,19 @@ function generarConstanciaReintegro(solicitud) {
         doc.font("Helvetica-Bold").fontSize(10).text("CONSTANCIA DE REINTEGRO - continuación", MARGEN, MARGEN, { width: ancho });
         doc.y += 18;
       };
+      const espacio = decimalACentavos(solicitud.importe_otra_cobertura) > 0 ? 9 : 15;
       const escribirCampo = ([nombre, valor, negrita]) => {
         doc.font(negrita ? "Helvetica-Bold" : "Helvetica").fontSize(12);
         const contenido = `${nombre}: ${valor}`;
         const opciones = { width: ancho, lineGap: 3 };
         const alto = doc.heightOfString(contenido, opciones);
         const altoDisponible = doc.page.height - MARGEN - doc.y;
-        if (alto + 15 > altoDisponible && doc.y > MARGEN + 50) nuevaPagina();
+        if (alto + espacio > altoDisponible && doc.y > MARGEN + 50) nuevaPagina();
         // PDFKit continúa automáticamente en una página nueva si un único
         // valor ocupa más de una página. Sin height/ellipsis no se recorta.
         doc.font(negrita ? "Helvetica-Bold" : "Helvetica").fontSize(12)
           .text(contenido, MARGEN, doc.y, opciones);
-        doc.y += 15;
+        doc.y += espacio;
       };
       const datos = datosConstanciaReintegro(solicitud);
       datos.reintegro.forEach(escribirCampo);

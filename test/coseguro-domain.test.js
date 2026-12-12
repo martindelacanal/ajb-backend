@@ -9,6 +9,7 @@ const {
   buscarDuplicadosComprobante,
   calcularReintegroEstimado,
   coberturaParaSolicitud,
+  generarCsvSolicitudes,
   puedeEliminarSolicitud,
   decodificarFirmaBase64,
   normalizarFecha,
@@ -56,6 +57,43 @@ test("coseguro acepta sólo fechas civiles ISO estrictas", () => {
   for (const invalida of ["2027-02-29", "29/02/2028", "2028-02-29T00:00:00Z", "2028-13-01"]) {
     assert.equal(normalizarFecha(invalida), null, invalida);
   }
+});
+
+test("el CSV de liquidación conserva las columnas y el tablero agrega el desglose del gasto", () => {
+  const rows = [{ id: 123, afiliado_apellido: "Ejemplo", afiliado_nombre: "Ana",
+    importe: 1500, importe_otra_cobertura: "300.45", importe_neto: "1199.55", importe_autorizado: "1000.11" }];
+  const liquidacion = generarCsvSolicitudes(rows).split("\r\n");
+  const tablero = generarCsvSolicitudes(rows, { incluirCobertura: true }).split("\r\n");
+  assert.equal(liquidacion[0].split(";").length, 29);
+  assert.equal(liquidacion[1].split(";").length, 29);
+  assert.deepEqual(liquidacion[1].split(";").slice(16,18), ["1500,00", "1000,11"]);
+  assert.equal(tablero[0], liquidacion[0] + ";Otra cobertura;Importe neto");
+  assert.equal(tablero[1], liquidacion[1] + ";300,45;1199,55");
+});
+
+test("migración de otra cobertura verifica el esquema sin reescribir datos existentes", async () => {
+  const { migrar } = require("../scripts/migrar-coseguro-otra-cobertura");
+  let columna;
+  let cambios = 0;
+  const db = {
+    async query(sql) {
+      if (sql.startsWith("SHOW COLUMNS")) return [columna ? [columna] : []];
+      if (sql.startsWith("SET SESSION")) return [];
+      assert.match(sql, /^ALTER TABLE coseguro_solicitud\s+ADD COLUMN importe_otra_cobertura DECIMAL\(12,2\) NOT NULL DEFAULT 0/);
+      assert.match(sql, /ALGORITHM=INSTANT/);
+      columna = { Type: "decimal(12,2)", Null: "NO", Default: "0.00" };
+      cambios++;
+      return [];
+    },
+  };
+  assert.equal(await migrar(db), "pendiente");
+  assert.equal(cambios, 0);
+  assert.equal(await migrar(db, true), "agregada");
+  assert.equal(await migrar(db, true), "verificada");
+  assert.equal(cambios, 1);
+  columna.Null = "YES";
+  await assert.rejects(migrar(db, true), /definición distinta/);
+  assert.equal(cambios, 1);
 });
 
 test("coseguro valida contenido real y rechaza SVG o MIME falso", () => {

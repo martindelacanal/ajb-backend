@@ -1,5 +1,7 @@
 "use strict";
 
+const { SQL_IMPORTE_REINTEGRO } = require("./coseguro-importes").sqlImportesCoseguro();
+
 const SQL_RED = `
   /* dashboard:red */
   SELECT
@@ -54,10 +56,10 @@ const SQL_COSEGURO = `
     COUNT(s.id) AS cantidad,
     MIN(s.fecha_creacion) AS mas_antiguo,
     COALESCE(SUM(s.fecha_creacion >= NOW() - INTERVAL 30 DAY), 0) AS actividad_30_dias,
-    COALESCE(SUM(COALESCE(s.importe_autorizado, s.importe, 0)), 0) AS importe_total,
+    COALESCE(SUM(${SQL_IMPORTE_REINTEGRO}), 0) AS importe_total,
     COALESCE(SUM(
       (s.fecha_pago IS NOT NULL AND s.fecha_pago >= NOW() - INTERVAL 30 DAY)
-      * COALESCE(s.importe_autorizado, s.importe, 0)
+      * ${SQL_IMPORTE_REINTEGRO}
     ), 0) AS importe_acreditado_30_dias
   FROM coseguro_estado ce
   LEFT JOIN coseguro_solicitud s

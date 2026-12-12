@@ -26,6 +26,8 @@ const { exigirAltaParaUsuario } = require("../security/restricciones-cuenta");
 const { notificarParticipantesChat } = require("../services/chat-notificaciones");
 const { crearNotificacion } = require("../services/notificaciones");
 const { generarConstanciaReintegro } = require("../services/coseguro-constancia");
+const { ESTADOS_CON_AUTORIZACION, importeNeto, sqlImportesCoseguro } = require("../services/coseguro-importes");
+const { SQL_IMPORTE_AUTORIZADO, SQL_IMPORTE_NETO, SQL_IMPORTE_REINTEGRO } = sqlImportesCoseguro();
 const router = express.Router();
 const mysqlConnection = require("../connection/connection");
 const { registrarErrorRuta } = require("../services/errores");
@@ -44,6 +46,7 @@ const {
   decimalACentavos,
   decimalAPuntosBase,
   normalizarFechaCivil,
+  validarCbu,
 } = require("../services/valores-dominio");
 const {
   archivarVersionReservaAntesDeReemplazo,
@@ -454,21 +457,6 @@ function validarCuit(cuit) {
   return verificador === Number(limpio[10]);
 }
 
-function validarCbu(cbu) {
-  const limpio = String(cbu || "").replace(/\D/g, "");
-  if (limpio.length !== 22) return false;
-  const dv = (cadena, pesos) => {
-    let suma = 0;
-    for (let i = 0; i < cadena.length; i++) suma += Number(cadena[i]) * pesos[i % pesos.length];
-    return (10 - (suma % 10)) % 10;
-  };
-  const bloque1 = limpio.slice(0, 7);
-  const dv1 = Number(limpio[7]);
-  const bloque2 = limpio.slice(8, 21);
-  const dv2 = Number(limpio[21]);
-  return dv(bloque1, [7, 1, 3, 9, 7, 1, 3]) === dv1 && dv(bloque2, [3, 9, 7, 1, 3, 9, 7, 1, 3, 9, 7, 1, 3]) === dv2;
-}
-
 function normalizarTexto(valor) {
   if (valor === undefined || valor === null) return null;
   const texto = String(valor).trim();
@@ -565,8 +553,15 @@ async function completarConceptosSolicitudes(db, solicitudes) {
      WHERE sc.solicitud_id IN (${solicitudes.map(() => "?").join(",")}) ORDER BY c.nombre, c.id`,
     solicitudes.map((solicitud) => solicitud.id)
   );
+  // La descarga puede incluir toda la bandeja. Agrupar una sola vez evita
+  // recorrer todos los conceptos por cada solicitud del informe.
+  const porSolicitud = new Map();
+  for (const { solicitud_id, id, nombre } of filas) {
+    if (!porSolicitud.has(solicitud_id)) porSolicitud.set(solicitud_id, []);
+    porSolicitud.get(solicitud_id).push({ id, nombre });
+  }
   for (const solicitud of solicitudes) {
-    const conceptos = filas.filter((fila) => fila.solicitud_id === solicitud.id).map(({id, nombre}) => ({id, nombre}));
+    const conceptos = porSolicitud.get(solicitud.id) || [];
     solicitud.conceptos = conceptos;
     solicitud.concepto_ids = conceptos.map(({id}) => id);
     solicitud.concepto = conceptos.map(({nombre}) => nombre).join(", ") || solicitud.concepto || null;
@@ -677,6 +672,7 @@ const SQL_POSIBLES_DUPLICADOS = `(
     )`;
 
 function importeACentavos(valor, { permiteCero = true } = {}) {
+  if (typeof valor !== "number" && typeof valor !== "string") return null;
   const centavos = decimalACentavos(valor, { permiteCero, permiteNegativo: false });
   if (centavos === null || centavos > MAX_DECIMAL_12_2_CENTAVOS) return null;
   return centavos;
@@ -685,6 +681,19 @@ function importeACentavos(valor, { permiteCero = true } = {}) {
 function normalizarImporte(valor, opciones = {}) {
   const centavos = importeACentavos(valor, opciones);
   return centavos === null ? null : centavosANumero(centavos);
+}
+
+const ERROR_OTRA_COBERTURA = "El importe de otra cobertura debe estar entre 0 y el total del comprobante, con hasta dos decimales";
+
+function normalizarOtraCobertura(valor, importe) {
+  const total = importeACentavos(importe);
+  const centavos = valorOpcionalInformado(valor) ? importeACentavos(valor) : 0;
+  return total === null || centavos === null || centavos > total ? null : centavosANumero(centavos);
+}
+
+function mismoValorSolicitud(campo, anterior, nuevo) {
+  if (campo.startsWith("importe")) return importeACentavos(anterior) === importeACentavos(nuevo);
+  return String(anterior ?? "") === String(nuevo ?? "");
 }
 
 function crearErrorHttp(mensaje, statusCode = 400) {
@@ -720,7 +729,7 @@ async function liberarBloqueoDuplicados(connection) {
 function calcularReintegroEstimado(tipo, importe) {
   const sinEstimacion = { porcentaje: null, estimado: null };
   if (!tipo || tipo.modo_cobertura !== "PORCENTAJE" || importe === null || importe === undefined) return sinEstimacion;
-  const importeCentavos = importeACentavos(importe, { permiteCero: false });
+  const importeCentavos = importeACentavos(importe);
   const porcentajePuntosBase = decimalAPuntosBase(tipo.porcentaje_cobertura);
   if (importeCentavos === null || porcentajePuntosBase === null || porcentajePuntosBase <= 0) return sinEstimacion;
 
@@ -739,17 +748,18 @@ function calcularReintegroEstimado(tipo, importe) {
   };
 }
 
-function coberturaParaSolicitud(tipo, solicitud, importe) {
+function coberturaParaSolicitud(tipo, solicitud, importe, otraCobertura = 0) {
+  const neto = importeNeto({ importe, importe_otra_cobertura: otraCobertura });
   if (!solicitud || !idsPositivosIguales(tipo.id, solicitud.tipo_reintegro_id)) {
-    return { ...calcularReintegroEstimado(tipo, importe), modo: tipo.modo_cobertura, tope: tipo.tope_reintegro ?? null, fecha: moment().utcOffset(-180).format("YYYY-MM-DD HH:mm:ss"), origen: "CONFIGURACION" };
+    return { ...calcularReintegroEstimado(tipo, neto), modo: tipo.modo_cobertura, tope: tipo.tope_reintegro ?? null, fecha: moment().utcOffset(-180).format("YYYY-MM-DD HH:mm:ss"), origen: "CONFIGURACION" };
   }
   const modo = solicitud.modo_cobertura_aplicado || (solicitud.porcentaje_cobertura_aplicado != null ? "PORCENTAJE" : "MANUAL");
   const tope = solicitud.tope_reintegro_aplicado ?? null;
   // Una corrección ajena al importe no debe modificar la estimación histórica.
-  const mismosImportes = importeACentavos(importe) === importeACentavos(solicitud.importe);
+  const mismosImportes = neto === importeNeto(solicitud);
   const calculo = mismosImportes
     ? { porcentaje: solicitud.porcentaje_cobertura_aplicado ?? null, estimado: solicitud.importe_estimado ?? null }
-    : calcularReintegroEstimado({ modo_cobertura: modo, porcentaje_cobertura: solicitud.porcentaje_cobertura_aplicado, tope_reintegro: tope }, importe);
+    : calcularReintegroEstimado({ modo_cobertura: modo, porcentaje_cobertura: solicitud.porcentaje_cobertura_aplicado, tope_reintegro: tope }, neto);
   return { ...calculo, modo, tope, fecha: solicitud.cobertura_fecha_aplicada || null, origen: solicitud.cobertura_origen_aplicado || "LEGADO" };
 }
 
@@ -1516,7 +1526,7 @@ function resumirImputacionOdontologica(items, { importeComprobante = null } = {}
     return { ...item, subtotal: centavosANumero(subtotalCentavos), reintegro };
   });
   const completo = salida.length > 0 && sinPorcentaje.size === 0;
-  const topeCentavos = importeACentavos(importeComprobante, { permiteCero: false });
+  const topeCentavos = importeACentavos(importeComprobante);
   const topeAplicado = completo && topeCentavos !== null && reintegroCentavos > topeCentavos;
   return {
     items: salida,
@@ -2373,12 +2383,18 @@ async function validarDatosSolicitud(db, cabecera, body, opciones) {
 
   const importe = normalizarImporte(body.importe);
   if (importe === null || importe <= 0) errores.push("El importe del comprobante es obligatorio y debe ser mayor a 0");
+  const otraCobertura = normalizarOtraCobertura(
+    body.importe_otra_cobertura === undefined ? opciones.otraCoberturaActual : body.importe_otra_cobertura,
+    importe
+  );
+  if (importe !== null && otraCobertura === null) errores.push(ERROR_OTRA_COBERTURA);
 
   const cuil = normalizarDigitos(body.cuil_afiliado, 11);
   if (!cuil) errores.push("El CUIL del afiliado es obligatorio (11 dígitos, sin guiones)");
   else if (!validarCuit(cuil)) errores.push("El CUIL ingresado no es válido (verificá los 11 dígitos)");
 
-  const cbu = normalizarDigitos(body.cbu, 22);
+  // Los separadores son habituales al pegar una CBU. No truncar dígitos ni limitar el banco.
+  const cbu = typeof body.cbu === "string" ? body.cbu.replace(/[\s.-]/g, "") : null;
   if (!cbu) errores.push("El CBU es obligatorio para depositar el reintegro (22 dígitos)");
   else if (cbu.length !== 22) errores.push("El CBU debe tener exactamente 22 dígitos");
   else if (!validarCbu(cbu)) errores.push("El CBU ingresado no es válido (verificá los 22 dígitos)");
@@ -2434,6 +2450,7 @@ async function validarDatosSolicitud(db, cabecera, body, opciones) {
       emisor_nombre: emisorNombre,
       emisor_cuit: emisorCuit,
       importe,
+      importe_otra_cobertura: otraCobertura,
       cuil_afiliado: cuil,
       cbu,
       observaciones: normalizarTexto(body.observaciones),
@@ -2673,7 +2690,7 @@ router.post("/coseguro/solicitudes", verifyToken, manejarUploadCoseguro, async (
     }
 
     // Foto de la cobertura vigente: el afiliado ve desde el inicio cuánto se le reintegraría
-    const cobertura = coberturaParaSolicitud(validacion.tipo, null, datos.importe);
+    const cobertura = coberturaParaSolicitud(validacion.tipo, null, datos.importe, datos.importe_otra_cobertura);
     const estadoInicial = aprobarDepartamental ? ESTADO.APROBADA_DEPTO : ESTADO.INICIADA;
 
     const [resultado] = await connection.query(
@@ -2684,8 +2701,8 @@ router.post("/coseguro/solicitudes", verifyToken, manejarUploadCoseguro, async (
          cuil_afiliado, cbu, observaciones, cantidad_sesiones,
          periodo_prestacion, firma_archivo, extraccion_ia, verificacion, duplicado_forzado,
          usuario_original_id, modo_cobertura_aplicado, tope_reintegro_aplicado, cobertura_fecha_aplicada, cobertura_origen_aplicado,
-         categoria_codigo, clasificacion_pendiente)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+         categoria_codigo, clasificacion_pendiente, importe_otra_cobertura)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
       [
         usuarioId, datos.familiar_usuario_id, departamentalId, cabecera.id, estadoInicial,
         datos.tipo_reintegro_id, datos.concepto_id, datos.fecha_comprobante, datos.comprobante_pto_venta,
@@ -2695,7 +2712,7 @@ router.post("/coseguro/solicitudes", verifyToken, manejarUploadCoseguro, async (
          extraccionIA ? JSON.stringify(extraccionIA) : null, JSON.stringify(verificacion),
          duplicadoComprobanteForzado,
          titularOriginal.id, cobertura.modo, cobertura.tope, cobertura.fecha, cobertura.origen,
-         datos.categoria_codigo, datos.clasificacion_pendiente,
+         datos.categoria_codigo, datos.clasificacion_pendiente, datos.importe_otra_cobertura,
       ]
     );
     const solicitudId = resultado.insertId;
@@ -2788,7 +2805,7 @@ const COLUMNAS_ORDEN = {
   tipo_reintegro: "t.nombre",
   concepto: "c.nombre",
   importe: "s.importe",
-  importe_autorizado: "s.importe_autorizado",
+  importe_autorizado: SQL_IMPORTE_AUTORIZADO,
   estado: "e.orden",
 };
 
@@ -2807,7 +2824,7 @@ function condicionBusquedaSolicitudes(search) {
       OR CONCAT(fam.apellido, ', ', fam.nombre) LIKE ? OR d.nombre LIKE ? OR t.nombre LIKE ? OR c.nombre LIKE ?
       OR CONCAT_WS('-', s.comprobante_pto_venta, s.comprobante_numero) LIKE ? OR s.comprobante_numero LIKE ?
       OR s.emisor_nombre LIKE ? OR s.emisor_cuit LIKE ? OR CAST(s.importe AS CHAR) LIKE ?
-      OR CAST(s.importe_autorizado AS CHAR) LIKE ? OR CAST(s.importe_estimado AS CHAR) LIKE ?
+      OR CAST(${SQL_IMPORTE_AUTORIZADO} AS CHAR) LIKE ? OR CAST(s.importe_estimado AS CHAR) LIKE ?
       OR e.nombre LIKE ? OR e.nombre_afiliado LIKE ?)`,
     params: Array(21).fill(`%${search}%`),
   };
@@ -2923,11 +2940,11 @@ router.get("/coseguro/solicitudes", verifyToken, async (req, res) => {
     }
     // Misma semántica que la exportación: filtra por el importe efectivo (autorizado si existe)
     if (importeMin !== null) {
-      condiciones.push("COALESCE(s.importe_autorizado, s.importe) >= ?");
+      condiciones.push(`${SQL_IMPORTE_REINTEGRO} >= ?`);
       params.push(importeMin);
     }
     if (importeMax !== null) {
-      condiciones.push("COALESCE(s.importe_autorizado, s.importe) <= ?");
+      condiciones.push(`${SQL_IMPORTE_REINTEGRO} <= ?`);
       params.push(importeMax);
     }
     const search = normalizarTexto(req.query.search);
@@ -2960,7 +2977,8 @@ router.get("/coseguro/solicitudes", verifyToken, async (req, res) => {
     const [rows] = await db.query(
       `SELECT s.id, s.usuario_id, s.familiar_usuario_id, s.departamental_id, s.estado_id,
               s.tipo_reintegro_id, s.concepto_id, s.fecha_comprobante, s.comprobante_pto_venta,
-              s.comprobante_numero, s.emisor_nombre, s.emisor_cuit, s.importe, s.importe_autorizado,
+              s.comprobante_numero, s.emisor_nombre, s.emisor_cuit, s.importe, ${SQL_IMPORTE_AUTORIZADO} AS importe_autorizado,
+              s.importe_otra_cobertura, ${SQL_IMPORTE_NETO} AS importe_neto,
               s.porcentaje_cobertura_aplicado, s.importe_estimado, s.fecha_aprobacion_central, s.aprobado_central_usuario_id,
               s.cantidad_sesiones, s.cic_codigo, s.fecha_creacion, s.fecha_modificacion, s.fecha_pago,
               s.categoria_codigo, s.clasificacion_pendiente,
@@ -3129,7 +3147,7 @@ router.get("/coseguro/solicitudes/:id", verifyToken, async (req, res) => {
       const esOdontologica = esSolicitudOdontologica(solicitud, categoriaResumen.grupo_codigo);
       // El «arancel de hoy» de cada código tiene que incluir los cambios programados que ya rigen.
       if (esOdontologica) await aplicarArancelesProgramados(db);
-      const imputacion = await obtenerImputacionOdontologica(db, solicitudId, solicitud.importe);
+      const imputacion = await obtenerImputacionOdontologica(db, solicitudId, importeNeto(solicitud));
       odontologia = {
         aplica: esOdontologica || imputacion.items.length > 0,
         puede_imputar: esOdontologica && puedeImputarOdontologia(cabecera, solicitud),
@@ -3140,6 +3158,9 @@ router.get("/coseguro/solicitudes/:id", verifyToken, async (req, res) => {
     res.status(200).json({
       ...solicitud,
       ...categoriaResumen,
+      importe_neto: importeNeto(solicitud),
+      importe_autorizado: ESTADOS_CON_AUTORIZACION.includes(solicitud.estado_id) || ["admin", "admin-central"].includes(cabecera.rol)
+        ? solicitud.importe_autorizado : null,
       tipo_grupo_codigo: undefined,
       tipo_cic_codigo: undefined,
       notas_internas: notasInternas,
@@ -3226,6 +3247,7 @@ const ETIQUETAS_CAMPOS = {
   emisor_nombre: "Emisor",
   emisor_cuit: "CUIT emisor",
   importe: "Importe",
+  importe_otra_cobertura: "Importe de otra cobertura",
   porcentaje_cobertura_aplicado: "Porcentaje de cobertura",
   modo_cobertura_aplicado: "Modo de cobertura",
   tope_reintegro_aplicado: "Tope de cobertura",
@@ -3300,12 +3322,21 @@ async function validarCamposCentral(connection, solicitud, campos, { aprobar = f
     cambios.imputacion_detalle_id = null;
   }
   const efectivos = { ...solicitud, ...cambios };
-  if (aprobar) {
+  if (aprobar || solicitud.estado_id === ESTADO.APROBADA_CENTRAL) {
     const importe = normalizarImporte(efectivos.importe_autorizado);
     if (importe === null) {
-      throw crearErrorHttp("Completá el importe autorizado para aprobar por Servicios Sociales", 400);
+      throw crearErrorHttp("Completá el importe autorizado por Servicios Sociales", 400);
     }
     cambios.importe_autorizado = importe;
+  }
+  if (efectivos.importe_autorizado != null && efectivos.importe != null) {
+    const neto = importeNeto(efectivos);
+    if (neto === null || importeACentavos(efectivos.importe_autorizado) > importeACentavos(neto)) {
+      // Si se corrigió un comprobante en revisión, el afiliado y la departamental no
+      // pueden ajustar el borrador de Servicios Sociales. Se vuelve a pedir al aprobar.
+      if (!aprobar && !tieneCampo("importe_autorizado")) cambios.importe_autorizado = null;
+      else throw crearErrorHttp("El importe autorizado no puede superar el total del comprobante menos lo cubierto por terceros", 400);
+    }
   }
   if (aprobar || tieneCampo("cic_codigo") || tieneCampo("imputacion_id") || tieneCampo("imputacion_detalle_id")) {
     const imputacionId = normalizarIdPositivo(efectivos.imputacion_id);
@@ -3382,6 +3413,7 @@ router.put("/coseguro/solicitudes/:id", verifyToken, manejarUploadCoseguro, asyn
       fechaOriginal: fila.fecha_comprobante,
       categoriaActual: fila.categoria_codigo,
       tipoActualId: fila.tipo_reintegro_id,
+      otraCoberturaActual: fila.importe_otra_cobertura,
       clasificacionActual: fila.clasificacion_pendiente,
       conceptosActuales: conceptosVigentes.map((concepto) => concepto.concepto_id),
     });
@@ -3469,11 +3501,12 @@ router.put("/coseguro/solicitudes/:id", verifyToken, manejarUploadCoseguro, asyn
     camposCentral = ["admin-central", "admin"].includes(cabecera.rol)
       ? parsearCamposCentral(req.body, { periodoOriginal: solicitud.periodo_prestacion })
       : {};
-    camposCentral = await validarCamposCentral(connection, solicitud, camposCentral, { aprobar: aprobarServiciosSociales });
-
     validacion = await validarDatosSolicitud(connection, cabecera, req.body, opcionesEdicion(solicitud, titularAsignado.id));
     if (validacion.errores.length > 0) throw crearErrorHttp(validacion.errores.join(" | "), 400);
     datos = validacion.datos;
+    camposCentral = await validarCamposCentral(connection, {
+      ...solicitud, importe: datos.importe, importe_otra_cobertura: datos.importe_otra_cobertura,
+    }, camposCentral, { aprobar: aprobarServiciosSociales });
 
     [archivosActuales] = await connection.query(
       "SELECT id, tipo_adjunto, sha256, archivo, tamanio FROM coseguro_archivo WHERE solicitud_id = ? FOR UPDATE",
@@ -3549,7 +3582,7 @@ router.put("/coseguro/solicitudes/:id", verifyToken, manejarUploadCoseguro, asyn
         tipo_operacion: "UPDATE", campo_modificado: "Conceptos", valor_anterior: JSON.stringify(idsAnteriores), valor_nuevo: JSON.stringify(validacion.concepto_ids) });
     }
     // La estimación de cobertura acompaña al importe/tipo vigentes de la solicitud
-    const cobertura = coberturaParaSolicitud(validacion.tipo, solicitud, datos.importe);
+    const cobertura = coberturaParaSolicitud(validacion.tipo, solicitud, datos.importe, datos.importe_otra_cobertura);
     camposEditables.porcentaje_cobertura_aplicado = cobertura.porcentaje;
     camposEditables.importe_estimado = cobertura.estimado;
     camposEditables.modo_cobertura_aplicado = cobertura.modo;
@@ -3582,7 +3615,7 @@ router.put("/coseguro/solicitudes/:id", verifyToken, manejarUploadCoseguro, asyn
       const anterior = solicitud[campo] instanceof Date
         ? moment(solicitud[campo]).format("YYYY-MM-DD")
         : solicitud[campo];
-      return String(anterior ?? "") !== String(todosLosCampos[campo] ?? "");
+      return !mismoValorSolicitud(campo, anterior, todosLosCampos[campo]);
     });
     if (constatacionDesactualizada) delete verificacionActual.arca;
     todosLosCampos.verificacion = JSON.stringify(verificacionActual);
@@ -3593,8 +3626,7 @@ router.put("/coseguro/solicitudes/:id", verifyToken, manejarUploadCoseguro, asyn
       const formatoFecha = campo === "cobertura_fecha_aplicada" ? "YYYY-MM-DD HH:mm:ss" : "YYYY-MM-DD";
       const anteriorNormalizado = valorAnterior instanceof Date ? moment(valorAnterior).format(formatoFecha) : valorAnterior;
       const nuevoNormalizado = valorNuevo instanceof Date ? moment(valorNuevo).format(formatoFecha) : valorNuevo;
-      const iguales = String(anteriorNormalizado ?? "") === String(nuevoNormalizado ?? "");
-      if (!iguales) {
+      if (!mismoValorSolicitud(campo, anteriorNormalizado, nuevoNormalizado)) {
         camposCambiados.add(campo);
         await registrarHistorial(connection, {
           solicitud_id: solicitudId,
@@ -3860,12 +3892,22 @@ router.put("/coseguro/solicitudes/:id/estado", verifyToken, async (req, res) => 
     }
     if (estadoNuevo === ESTADO.APROBADA_CENTRAL) {
       validarAprobacionCentral(cabecera, solicitud);
-      const camposCentral = await validarCamposCentral(connection, solicitud,
-        parsearCamposCentral(req.body, { periodoOriginal: solicitud.periodo_prestacion }), { aprobar: true });
+      const campos = parsearCamposCentral(req.body, { periodoOriginal: solicitud.periodo_prestacion });
+      if (req.body.importe_otra_cobertura !== undefined) {
+        const otraCobertura = normalizarOtraCobertura(req.body.importe_otra_cobertura, solicitud.importe);
+        if (otraCobertura === null) throw crearErrorHttp(ERROR_OTRA_COBERTURA);
+        if (otraCobertura !== normalizarImporte(solicitud.importe_otra_cobertura ?? 0)) {
+          campos.importe_otra_cobertura = otraCobertura;
+          campos.importe_estimado = coberturaParaSolicitud(
+            { id: solicitud.tipo_reintegro_id }, solicitud, solicitud.importe, otraCobertura
+          ).estimado;
+        }
+      }
+      const camposCentral = await validarCamposCentral(connection, solicitud, campos, { aprobar: true });
       for (const [campo, valorNuevo] of Object.entries(camposCentral)) {
         sets.push(`${campo} = ?`);
         params.push(valorNuevo);
-        if (String(solicitud[campo] ?? "") !== String(valorNuevo ?? "")) {
+        if (!mismoValorSolicitud(campo, solicitud[campo], valorNuevo)) {
           await registrarHistorial(connection, {
             solicitud_id: solicitudId,
             usuario_id: cabecera.id,
@@ -4125,7 +4167,7 @@ router.put("/coseguro/solicitudes/:id/odontologia", verifyToken, async (req, res
 
     await connection.commit();
     transaccionIniciada = false;
-    const imputacion = await obtenerImputacionOdontologica(mysqlConnection.promise(), solicitudId, solicitud.importe);
+    const imputacion = await obtenerImputacionOdontologica(mysqlConnection.promise(), solicitudId, importeNeto(solicitud));
     res.status(200).json({ success: true, odontologia: { aplica: true, puede_imputar: true, ...imputacion } });
   } catch (error) {
     if (connection && transaccionIniciada) {
@@ -4534,7 +4576,8 @@ router.get("/coseguro/afiliado/:usuarioId/historial", verifyToken, async (req, r
     const [solicitudes] = await db.query(
       `SELECT s.id, s.estado_id, s.tipo_reintegro_id, s.concepto_id, s.fecha_comprobante,
               s.comprobante_pto_venta, s.comprobante_numero, s.emisor_nombre, s.emisor_cuit,
-              s.importe, s.importe_autorizado, s.cantidad_sesiones, s.fecha_creacion, s.fecha_pago, s.eliminado,
+              s.importe, ${SQL_IMPORTE_AUTORIZADO} AS importe_autorizado, s.cantidad_sesiones, s.fecha_creacion, s.fecha_pago, s.eliminado,
+              s.importe_otra_cobertura, ${SQL_IMPORTE_NETO} AS importe_neto,
               t.nombre AS tipo_reintegro, c.nombre AS concepto,
               e.nombre AS estado, e.color AS estado_color, e.color_texto AS estado_color_texto,
               fam.nombre AS familiar_nombre, fam.apellido AS familiar_apellido
@@ -4692,11 +4735,11 @@ async function consultarSolicitudesParaExportar(db, cabecera, filtros) {
     params.push(solicitudHasta);
   }
   if (importeMin !== null) {
-    condiciones.push("COALESCE(s.importe_autorizado, s.importe) >= ?");
+    condiciones.push(`${SQL_IMPORTE_REINTEGRO} >= ?`);
     params.push(importeMin);
   }
   if (importeMax !== null) {
-    condiciones.push("COALESCE(s.importe_autorizado, s.importe) <= ?");
+    condiciones.push(`${SQL_IMPORTE_REINTEGRO} <= ?`);
     params.push(importeMax);
   }
   if (valorOpcionalInformado(filtros.ids) && (!Array.isArray(filtros.ids) || filtros.ids.length > 0)) {
@@ -4709,13 +4752,14 @@ async function consultarSolicitudesParaExportar(db, cabecera, filtros) {
 
   const [rows] = await db.query(
     `SELECT s.id, s.fecha_creacion, s.fecha_comprobante, s.comprobante_pto_venta, s.comprobante_numero,
-            s.emisor_nombre, s.emisor_cuit, s.importe, s.importe_autorizado, s.cuil_afiliado, s.cbu,
+            s.emisor_nombre, s.emisor_cuit, s.importe, ${SQL_IMPORTE_AUTORIZADO} AS importe_autorizado, s.cuil_afiliado, s.cbu,
+            s.importe_otra_cobertura, ${SQL_IMPORTE_NETO} AS importe_neto, s.importe_estimado,
             s.cantidad_sesiones, s.cic_codigo, s.observaciones, s.estado_id, s.periodo_prestacion,
             s.fecha_aprobacion_departamental, s.fecha_aprobacion_central, s.fecha_exportacion, s.fecha_pago,
             u.nombre AS afiliado_nombre, u.apellido AS afiliado_apellido, u.documento AS afiliado_documento,
             fam.nombre AS familiar_nombre, fam.apellido AS familiar_apellido, fam.documento AS familiar_documento,
             d.nombre AS departamental_nombre, t.nombre AS tipo_reintegro, c.nombre AS concepto,
-            e.nombre AS estado, imp.descripcion AS imputacion, impd.descripcion AS imputacion_detalle
+            e.nombre AS estado, imp.codigo AS imputacion_codigo, imp.descripcion AS imputacion, impd.descripcion AS imputacion_detalle
      FROM coseguro_solicitud s
      INNER JOIN usuario u ON u.id = s.usuario_id
      LEFT JOIN usuario fam ON fam.id = s.familiar_usuario_id
@@ -4733,13 +4777,15 @@ async function consultarSolicitudesParaExportar(db, cabecera, filtros) {
   return rows;
 }
 
-function generarCsvSolicitudes(rows) {
+// El archivo que se entrega para liquidar conserva el orden y la cantidad de columnas.
+function generarCsvSolicitudes(rows, { incluirCobertura = false } = {}) {
   const encabezados = [
     "ID", "Fecha solicitud", "Departamental", "Afiliado", "DNI afiliado", "CUIL", "CBU",
     "Solicitante", "DNI solicitante", "Tipo de reintegro", "Concepto", "Fecha comprobante",
     "Punto de venta", "Numero comprobante", "Emisor", "CUIT emisor", "Importe", "Importe autorizado",
     "C.I.C.", "Imputacion", "Detalle imputacion", "Cantidad sesiones", "Periodo", "Estado",
     "Fecha aprobacion departamental", "Fecha aprobacion central", "Fecha exportacion", "Fecha de pago", "Observaciones",
+    ...(incluirCobertura ? ["Otra cobertura", "Importe neto"] : []),
   ];
   const lineas = [encabezados.join(";")];
   for (const r of rows) {
@@ -4775,6 +4821,7 @@ function generarCsvSolicitudes(rows) {
       r.fecha_exportacion ? moment(r.fecha_exportacion).format("DD/MM/YYYY HH:mm") : "",
       r.fecha_pago ? moment(r.fecha_pago).format("DD/MM/YYYY HH:mm") : "",
       csvEscape(r.observaciones),
+      ...(incluirCobertura ? [formatearImporteCsv(r.importe_otra_cobertura), formatearImporteCsv(r.importe_neto)] : []),
     ].join(";"));
   }
   return "﻿" + lineas.join("\r\n");
@@ -4966,7 +5013,7 @@ router.post("/coseguro/liquidacion/analizar", verifyToken, manejarUploadCsv, asy
     const db = mysqlConnection.promise();
     const ids = items.map((i) => i.id);
     const [rows] = await db.query(
-      `SELECT s.id, s.estado_id, e.nombre AS estado, s.importe_autorizado, s.importe,
+      `SELECT s.id, s.estado_id, e.nombre AS estado, s.importe_autorizado, s.importe, s.importe_otra_cobertura,
               CONCAT(u.apellido, ', ', u.nombre) AS afiliado
        FROM coseguro_solicitud s
        INNER JOIN usuario u ON u.id = s.usuario_id
@@ -4994,7 +5041,7 @@ router.post("/coseguro/liquidacion/analizar", verifyToken, manejarUploadCsv, asy
         detalle,
         afiliado: solicitud?.afiliado || null,
         estado_actual: solicitud?.estado || null,
-        importe: solicitud ? solicitud.importe_autorizado ?? solicitud.importe : null,
+        importe: solicitud ? solicitud.importe_autorizado ?? importeNeto(solicitud) : null,
       };
     });
 
@@ -5142,11 +5189,11 @@ function filtrosEstadisticas(cabecera, query) {
     params.push(...usuarioFiltroIds);
   }
   if (importeMin !== null) {
-    condiciones.push("COALESCE(s.importe_autorizado, s.importe) >= ?");
+    condiciones.push(`${SQL_IMPORTE_REINTEGRO} >= ?`);
     params.push(importeMin);
   }
   if (importeMax !== null) {
-    condiciones.push("COALESCE(s.importe_autorizado, s.importe) <= ?");
+    condiciones.push(`${SQL_IMPORTE_REINTEGRO} <= ?`);
     params.push(importeMax);
   }
   if (estadosFiltro) {
@@ -5182,16 +5229,19 @@ router.get("/coseguro/estadisticas", verifyToken, async (req, res) => {
     const usuarioFiltroIds = filtros.usuarioFiltroIds;
 
     const [totales] = await db.query(
-      `SELECT COUNT(*) AS cantidad, COALESCE(SUM(s.importe), 0) AS importe_solicitado,
-              COALESCE(SUM(s.importe_autorizado), 0) AS importe_autorizado,
-              COALESCE(SUM(CASE WHEN s.estado_id = ${ESTADO.LIQUIDADO} THEN COALESCE(s.importe_autorizado, s.importe) ELSE 0 END), 0) AS importe_liquidado,
+      `SELECT COUNT(*) AS cantidad, COUNT(DISTINCT s.usuario_id) AS afiliados,
+              COALESCE(SUM(s.importe), 0) AS importe_comprobantes,
+              COALESCE(SUM(s.importe_otra_cobertura), 0) AS importe_otra_cobertura,
+              COALESCE(SUM(${SQL_IMPORTE_NETO}), 0) AS importe_solicitado,
+              COALESCE(SUM(${SQL_IMPORTE_AUTORIZADO}), 0) AS importe_autorizado,
+              COALESCE(SUM(CASE WHEN s.estado_id = ${ESTADO.LIQUIDADO} THEN ${SQL_IMPORTE_REINTEGRO} ELSE 0 END), 0) AS importe_liquidado,
               COALESCE(SUM(s.cantidad_sesiones), 0) AS sesiones
        FROM coseguro_solicitud s WHERE ${where}`,
       params
     );
     const [porEstado] = await db.query(
       `SELECT e.id, e.nombre, e.color, e.color_texto, COUNT(s.id) AS cantidad,
-              COALESCE(SUM(COALESCE(s.importe_autorizado, s.importe)), 0) AS importe
+              COALESCE(SUM(${SQL_IMPORTE_REINTEGRO}), 0) AS importe
        FROM coseguro_estado e
        LEFT JOIN coseguro_solicitud s ON s.estado_id = e.id AND ${where}
        GROUP BY e.id, e.nombre, e.color, e.color_texto, e.orden
@@ -5199,15 +5249,15 @@ router.get("/coseguro/estadisticas", verifyToken, async (req, res) => {
       params
     );
     const [porTipo] = await db.query(
-      `SELECT t.nombre, COUNT(*) AS cantidad, COALESCE(SUM(s.importe), 0) AS importe,
-              COALESCE(SUM(s.importe_autorizado), 0) AS importe_autorizado
+      `SELECT t.nombre, COUNT(*) AS cantidad, COALESCE(SUM(${SQL_IMPORTE_NETO}), 0) AS importe,
+              COALESCE(SUM(${SQL_IMPORTE_AUTORIZADO}), 0) AS importe_autorizado
        FROM coseguro_solicitud s INNER JOIN coseguro_tipo_reintegro t ON t.id = s.tipo_reintegro_id
        WHERE ${where} GROUP BY t.id, t.nombre ORDER BY cantidad DESC`,
       params
     );
     const [porConcepto] = await db.query(
-      `SELECT c.nombre, COUNT(*) AS cantidad, COALESCE(SUM(s.importe), 0) AS importe,
-              COALESCE(SUM(s.importe_autorizado), 0) AS importe_autorizado,
+      `SELECT c.nombre, COUNT(*) AS cantidad, COALESCE(SUM(${SQL_IMPORTE_NETO}), 0) AS importe,
+              COALESCE(SUM(${SQL_IMPORTE_AUTORIZADO}), 0) AS importe_autorizado,
               COALESCE(SUM(s.cantidad_sesiones), 0) AS sesiones
        FROM coseguro_solicitud s INNER JOIN coseguro_solicitud_concepto sc ON sc.solicitud_id = s.id
        INNER JOIN coseguro_concepto c ON c.id = sc.concepto_id
@@ -5217,7 +5267,7 @@ router.get("/coseguro/estadisticas", verifyToken, async (req, res) => {
     const [porImputacion] = await db.query(
       `SELECT COALESCE(s.cic_codigo, i.codigo, '(sin imputar)') AS codigo, COALESCE(i.descripcion, 'Sin imputación asignada') AS descripcion,
               COALESCE(d.descripcion, '') AS detalle,
-              COUNT(*) AS cantidad, COALESCE(SUM(COALESCE(s.importe_autorizado, s.importe)), 0) AS importe
+              COUNT(*) AS cantidad, COALESCE(SUM(${SQL_IMPORTE_REINTEGRO}), 0) AS importe
        FROM coseguro_solicitud s
        LEFT JOIN coseguro_imputacion i ON i.id = s.imputacion_id
        LEFT JOIN coseguro_imputacion d ON d.id = s.imputacion_detalle_id
@@ -5228,22 +5278,22 @@ router.get("/coseguro/estadisticas", verifyToken, async (req, res) => {
     );
     const [evolucion] = await db.query(
       `SELECT DATE_FORMAT(s.fecha_comprobante, '%Y-%m') AS mes, COUNT(*) AS cantidad,
-              COALESCE(SUM(s.importe), 0) AS importe_solicitado,
-              COALESCE(SUM(s.importe_autorizado), 0) AS importe_autorizado
+              COALESCE(SUM(${SQL_IMPORTE_NETO}), 0) AS importe_solicitado,
+              COALESCE(SUM(${SQL_IMPORTE_AUTORIZADO}), 0) AS importe_autorizado
        FROM coseguro_solicitud s WHERE ${where}
        GROUP BY mes ORDER BY mes DESC LIMIT 12`,
       params
     );
     const [porDepartamental] = await db.query(
       `SELECT COALESCE(d.nombre, 'Sin departamental') AS nombre, COUNT(*) AS cantidad,
-              COALESCE(SUM(COALESCE(s.importe_autorizado, s.importe)), 0) AS importe
+              COALESCE(SUM(${SQL_IMPORTE_REINTEGRO}), 0) AS importe
        FROM coseguro_solicitud s LEFT JOIN departamental d ON d.id = s.departamental_id
        WHERE ${where} GROUP BY d.id, d.nombre ORDER BY cantidad DESC`,
       params
     );
     const [topAfiliados] = await db.query(
       `SELECT CONCAT(u.apellido, ', ', u.nombre) AS afiliado, u.id AS usuario_id, u.documento,
-              COUNT(*) AS cantidad, COALESCE(SUM(COALESCE(s.importe_autorizado, s.importe)), 0) AS importe,
+              COUNT(*) AS cantidad, COALESCE(SUM(${SQL_IMPORTE_REINTEGRO}), 0) AS importe,
               COALESCE(SUM(s.cantidad_sesiones), 0) AS sesiones
        FROM coseguro_solicitud s INNER JOIN usuario u ON u.id = s.usuario_id
        WHERE ${where} GROUP BY u.id, u.apellido, u.nombre, u.documento
@@ -5259,7 +5309,7 @@ router.get("/coseguro/estadisticas", verifyToken, async (req, res) => {
         `SELECT s.usuario_id, CONCAT(u.apellido, ', ', u.nombre) AS afiliado,
                 DATE_FORMAT(s.fecha_comprobante, '%Y-%m') AS mes, c.nombre AS concepto,
                 COUNT(*) AS solicitudes, COALESCE(SUM(COALESCE(s.cantidad_sesiones, 1)), 0) AS prestaciones,
-                COALESCE(SUM(COALESCE(s.importe_autorizado, s.importe)), 0) AS importe
+                COALESCE(SUM(${SQL_IMPORTE_REINTEGRO}), 0) AS importe
          FROM coseguro_solicitud s
          INNER JOIN usuario u ON u.id = s.usuario_id
          LEFT JOIN coseguro_solicitud_concepto sc ON sc.solicitud_id = s.id
@@ -5412,7 +5462,7 @@ router.post("/coseguro/solicitudes/:id/constatar-arca", verifyToken, async (req,
   }
 });
 
-// GET /coseguro/estadisticas/export — CSV con el detalle filtrado del dashboard
+// GET /coseguro/estadisticas/export — Excel y CSV de consulta, sin transiciones de estado
 router.get("/coseguro/estadisticas/export", verifyToken, async (req, res) => {
   try {
     const cabecera = getCabecera(req);
@@ -5426,10 +5476,19 @@ router.get("/coseguro/estadisticas/export", verifyToken, async (req, res) => {
         : cabecera.rol === "auditor" ? ESTADOS_VISIBLES_AUDITOR : Object.values(ESTADO),
     };
     const rows = await consultarSolicitudesParaExportar(db, cabecera, filtros);
-    const csv = generarCsvSolicitudes(rows);
+    res.set("Cache-Control", "private, no-store");
+    if (req.query.formato === "xlsx") {
+      const { escribirExcelCoseguro } = require("../services/coseguro-excel");
+      res.attachment(`reintegros_${moment().format("YYYYMMDD_HHmm")}.xlsx`);
+      await escribirExcelCoseguro(res, rows, ESTADOS_CON_AUTORIZACION, ESTADO.LIQUIDADO);
+      return;
+    }
+    const csv = generarCsvSolicitudes(rows, { incluirCobertura: true });
     res.status(200).json({ csv, total: rows.length, nombre_archivo: `reintegros_${moment().format("YYYYMMDD_HHmm")}.csv` });
   } catch (error) {
     registrarErrorRuta(error);
+    if (res.headersSent) return res.destroy();
+    res.removeHeader("Content-Disposition");
     res.status(error.statusCode || 500).json(error.statusCode ? error.message : "Error al exportar las estadísticas");
   }
 });
@@ -5844,6 +5903,7 @@ router.__test = Object.freeze({
   calcularReintegroEstimado,
   condicionBusquedaSolicitudes,
   consultarSolicitudesParaExportar,
+  generarCsvSolicitudes,
   decodificarFirmaBase64,
   detectarMimeArchivo,
   importeACentavos,

@@ -28,6 +28,7 @@ const {
 } = require("../services/turismo-catalogo");
 const { armarDestinos } = require("../services/turismo-destinos");
 const { sqlNombreCategoria } = require("../data/coseguro-categorias-afiliado");
+const { SQL_IMPORTE_AUTORIZADO, SQL_IMPORTE_NETO } = require("../services/coseguro-importes").sqlImportesCoseguro("cs");
 
 const multer = require("../security/multipart");
 
@@ -14641,10 +14642,10 @@ router.get("/mis-gestiones", verifyToken, async (req, res) => {
         NULL AS modalidad,
         NULL AS fecha_inicio,
         NULL AS fecha_fin,
-        COALESCE(cs.importe_autorizado, cs.importe_estimado, cs.importe) AS importe,
-        -- Sin importe autorizado, el que se muestra es el estimado (o el del comprobante):
+        COALESCE(${SQL_IMPORTE_AUTORIZADO}, cs.importe_estimado, ${SQL_IMPORTE_NETO}) AS importe,
+        -- Sin importe autorizado, el que se muestra es el estimado (o el neto del comprobante):
         -- el front lo marca con «≈» para que no se lea como un monto firme.
-        CASE WHEN cs.importe_autorizado IS NULL THEN 1 ELSE 0 END AS importe_es_estimado,
+        CASE WHEN (${SQL_IMPORTE_AUTORIZADO}) IS NULL THEN 1 ELSE 0 END AS importe_es_estimado,
         CONCAT(COALESCE(CONCAT(cs.comprobante_pto_venta, '-'), ''), cs.comprobante_numero) AS comprobante,
         CASE WHEN cs.familiar_usuario_id IS NOT NULL THEN CONCAT(fam.nombre, ' ', fam.apellido) ELSE NULL END AS beneficiario,
         cs.emisor_nombre AS proveedor,

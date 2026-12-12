@@ -229,6 +229,30 @@ test("el detalle del personal trae las notas internas y los códigos imputados",
   assert.equal(respuesta.json.odontologia.total, 90000);
 });
 
+test("el importe neto limita la sugerencia odontológica y el afiliado no recibe el borrador de Servicios Sociales", async () => {
+  for (const rol of ["afiliado", "admin-central"]) {
+    preparar({ rol }, async (sql) => {
+      if (/FROM coseguro_solicitud s[\s\S]+WHERE s\.id = \? AND s\.eliminado = 0/.test(sql)) {
+        return [[{ ...SOLICITUD, estado_id: 4, importe_otra_cobertura: "11000.50", importe_autorizado: "12000.00" }]];
+      }
+      if (/FROM coseguro_solicitud_odonto so/.test(sql)) {
+        return [[{ codigo: "040104", cantidad: 2, importe_unitario: "45000.00", porcentaje_reintegro: 50 }]];
+      }
+      return [[]];
+    });
+    const respuesta = await pedir("/coseguro/solicitudes/31");
+    assert.equal(respuesta.status, 200);
+    assert.equal(respuesta.json.importe_neto, 38999.50);
+    if (rol === "afiliado") {
+      assert.equal(respuesta.json.importe_autorizado, null);
+    } else {
+      assert.equal(respuesta.json.importe_autorizado, "12000.00");
+      assert.equal(respuesta.json.odontologia.reintegro, 38999.50);
+      assert.equal(respuesta.json.odontologia.reintegro_sin_tope, 45000);
+    }
+  }
+});
+
 test("el afiliado no puede escribir notas internas ni imputar códigos ni tocar el nomenclador", async () => {
   for (const [ruta, opciones] of [
     ["/coseguro/solicitudes/31/notas-internas", { method: "POST", body: { mensaje: "hola" } }],
@@ -462,6 +486,9 @@ test("el reintegro es el porcentaje del arancel de cada código y no supera lo q
   assert.deepEqual([topado.reintegro, topado.reintegro_sin_tope, topado.tope_aplicado], [40000, 55000.05, true]);
   // Justo en el límite no hay tope.
   assert.equal(resumirImputacionOdontologica(items, { importeComprobante: "55000.05" }).tope_aplicado, false);
+  const cubierto = resumirImputacionOdontologica(items, { importeComprobante: 0 });
+  assert.equal(cubierto.reintegro, 0);
+  assert.equal(cubierto.tope_aplicado, true);
 
   // Cada código conserva su porcentaje: con porcentajes distintos no hay «porcentaje del trámite».
   const mixto = resumirImputacionOdontologica([

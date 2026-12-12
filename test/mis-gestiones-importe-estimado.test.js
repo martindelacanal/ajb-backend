@@ -1,7 +1,7 @@
 "use strict";
 
 // Mis gestiones: el reintegro de coseguro sin importe autorizado muestra el
-// estimado (o el del comprobante). La columna importe_es_estimado viaja en todas
+// estimado (o el neto del comprobante). La columna importe_es_estimado viaja en todas
 // las ramas del UNION, en la misma posición, para que el front marque «≈».
 
 const test = require("node:test");
@@ -100,7 +100,8 @@ test("sólo el reintegro sin importe autorizado se marca como estimado", async (
   const { sql } = consultas.find(({ sql: texto }) => /SELECT g\.\* FROM \(/.test(texto));
   const ramas = sql.slice(sql.indexOf("FROM (")).split(/\bUNION ALL\b/);
   const coseguro = ramas.find((rama) => /'coseguro' AS tipo/.test(rama));
-  assert.match(coseguro, /CASE WHEN cs\.importe_autorizado IS NULL THEN 1 ELSE 0 END AS importe_es_estimado/);
+  assert.match(coseguro, /CASE WHEN \(CASE WHEN cs\.estado_id IN \(7, 8, 9, 10\) THEN cs\.importe_autorizado END\) IS NULL THEN 1 ELSE 0 END AS importe_es_estimado/);
+  assert.match(coseguro, /cs\.importe_estimado, cs\.importe - cs\.importe_otra_cobertura\) AS importe/);
   for (const rama of ramas.filter((texto) => texto !== coseguro)) {
     assert.match(rama, /\b0 AS importe_es_estimado\b/);
   }

@@ -534,17 +534,105 @@ test("departamental crea y aprueba en una transacción y no crea para otra depar
   assert.equal(respuesta.status, 201, JSON.stringify(respuesta.body));
   assert.equal(respuesta.body.estado_id, 4);
   const insercion = llamadas.find(({sql}) => /INSERT INTO coseguro_solicitud\s/.test(sql));
-  assert.equal(insercion.params.length, 31);
+  assert.equal(insercion.params.length, 32);
+  assert.equal((insercion.sql.match(/\?/g) || []).length, insercion.params.length);
   assert.equal(insercion.params[4], 4);
   assert.equal(insercion.params[24], 9);
   assert.equal(insercion.params[28], "CONFIGURACION");
   // La carga del personal no usa categoría ni queda pendiente de clasificar.
   assert.equal(insercion.params[29], null);
   assert.equal(insercion.params[30], 0);
+  assert.equal(insercion.params[31], 0);
   assert.ok(eventos.includes("commit"));
   assert.ok(llamadas.some(({sql,params}) => /INSERT INTO notificacion/.test(sql) && params[1] === "COSEGURO_PARA_CONTROL"));
   preparar({ rol: "departamental", titular: { departamental_id: 99 } });
   const otra = await request(formularioConArchivo("FACTURA", { usuario_id: 12, aprobar_departamental: true }), { crear: true });
   assert.equal(otra.status, 403);
   assert.ok(!eventos.includes("commit"));
+});
+
+test("el alta conserva el total fiscal, resta la otra cobertura antes del porcentaje y admite CBU de otros bancos", async () => {
+  preparar({ rol: "departamental", tipo: { modo_cobertura: "PORCENTAJE", porcentaje_cobertura: "50.00" } });
+  const resultado = await request(formularioConArchivo("FACTURA", {
+    usuario_id: 9, importe: "100,00", importe_otra_cobertura: "20,01",
+    cbu: "285-05909 40090418.130015", forzar_antiguedad: 1,
+  }), { crear: true });
+  assert.equal(resultado.status, 201, JSON.stringify(resultado.body));
+  const { sql, params } = llamadas.find((llamada) => /INSERT INTO coseguro_solicitud\s/.test(llamada.sql));
+  const campos = sql.match(/\(([^)]+)\)\s+VALUES/)[1].split(",").map((campo) => campo.trim());
+  const valores = Object.fromEntries(campos.map((campo, i) => [campo, params[i]]));
+  assert.equal(valores.cbu, "2850590940090418130015");
+  assert.equal(valores.importe, 100);
+  assert.equal(valores.importe_otra_cobertura, 20.01);
+  assert.equal(valores.importe_estimado, 40); // 79,99 × 50 % = 39,995
+});
+
+test("la CBU no se trunca ni se corrige si contiene letras, ceros o un verificador incorrecto", async () => {
+  for (const cbu of ["0".repeat(22), "2850590940090418130015x", "28505909400904181300151", "2850590940090418130010"]) {
+    preparar();
+    const respuesta = await request(formulario({ cbu }), { editar: true });
+    assert.equal(respuesta.status, 400);
+    assert.match(respuesta.body, /CBU/);
+    assert.equal(actualizacionConfirmada, null);
+  }
+});
+
+test("ambas aprobaciones de Servicios Sociales recalculan con el porcentaje original y registran la otra cobertura", async () => {
+  for (const editar of [false, true]) {
+    preparar({ tipo: { modo_cobertura: "PORCENTAJE", porcentaje_cobertura: 75 },
+      solicitud: { importe: "100.00", importe_otra_cobertura: "0.00", verificacion: '{"arca":{"resultado":"OK"}}' } });
+    const datos = { importe_otra_cobertura: "24,99", importe_autorizado: "75.01", imputacion_id: 10 };
+    const body = editar ? formulario({ ...datos, aprobar_servicios_sociales: 1 }) : { ...datos, estado_id: 7 };
+    const resultado = await request(body, { editar });
+    assert.equal(resultado.status, 200, JSON.stringify(resultado.body));
+    const actual = camposActualizados();
+    assert.equal(actual.importe_otra_cobertura, 24.99);
+    assert.equal(actual.importe_autorizado, 75.01);
+    assert.equal(actual.importe_estimado, 37.51);
+    if (editar) assert.equal(JSON.parse(actual.verificacion).arca.resultado, "OK");
+    assert.ok(llamadas.some(({ sql, params }) => /INSERT INTO coseguro_historial/.test(sql) && params[6] === "Importe de otra cobertura"));
+  }
+});
+
+test("ninguna aprobación admite importes inválidos ni un centavo por encima del neto", async () => {
+  for (const editar of [false, true]) {
+    for (const otra of [-0.01, "100.01", "1e1", "1,001", [20], "25.50"]) {
+      preparar();
+      const datos = { importe_otra_cobertura: otra, importe_autorizado: "74.51", imputacion_id: 10 };
+      const body = editar ? formulario({ ...datos, aprobar_servicios_sociales: 1 }) : { ...datos, estado_id: 7 };
+      const resultado = await request(body, { editar });
+      assert.equal(resultado.status, 400, JSON.stringify(resultado.body));
+      assert.match(resultado.body, otra === "25.50" ? /importe autorizado/i : /otra cobertura/i);
+      assert.equal(actualizacionConfirmada, null);
+    }
+  }
+});
+
+test("un cliente anterior conserva el descuento guardado y sólo se borra con un valor vacío explícito", async () => {
+  preparar({ solicitud: { importe_otra_cobertura: "30.00", importe_estimado: "35.00" } });
+  assert.equal((await request(formulario({ emisor_nombre: "Corregido" }), { editar: true })).status, 200);
+  assert.equal(camposActualizados().importe_otra_cobertura, 30);
+  assert.equal(camposActualizados().importe_estimado, "35.00");
+  assert.ok(!llamadas.some(({ sql, params }) => /INSERT INTO coseguro_historial/.test(sql) && params[6] === "Importe de otra cobertura"));
+  preparar({ solicitud: { importe_otra_cobertura: "30.00" } });
+  assert.equal((await request({ estado_id: 7, importe_autorizado: 71, imputacion_id: 10 })).status, 400);
+  preparar({ solicitud: { importe_otra_cobertura: "30.00" } });
+  assert.equal((await request(formulario({ importe_otra_cobertura: "" }), { editar: true })).status, 200);
+  assert.equal(camposActualizados().importe_otra_cobertura, 0);
+  assert.equal(camposActualizados().importe_estimado, 50);
+});
+
+test("otra cobertura por el total deja cero, tampoco admite exceder el neto al corregir una solicitud aprobada", async () => {
+  preparar();
+  const cero = await request({ estado_id: 7, importe_otra_cobertura: 100, importe_autorizado: 0, imputacion_id: 10 });
+  assert.equal(cero.status, 200, JSON.stringify(cero.body));
+  assert.equal(camposActualizados().importe_estimado, 0);
+  assert.equal(camposActualizados().importe_autorizado, 0);
+  for (const datos of [{ importe_otra_cobertura: 31 }, { importe_autorizado: "" }]) {
+    preparar({ solicitud: { estado_id: 7, importe_autorizado: 70 } });
+    const resultado = await request(formulario(datos), { editar: true });
+    assert.equal(resultado.status, 400);
+    assert.match(resultado.body, /importe autorizado/i);
+    assert.equal(actualizacionConfirmada, null);
+  }
 });

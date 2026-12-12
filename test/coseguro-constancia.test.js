@@ -101,6 +101,16 @@ test("constancia genera PDF A4 con titular, todos los conceptos y monto autoriza
   assert.deepEqual(consultas[0].params, [320907]);
 });
 
+test("la constancia separa total, otra cobertura, neto y reintegro de AJB si hay descuento", async () => {
+  preparar({ tramite: { importe: "50000.00", importe_otra_cobertura: "13500.01", importe_autorizado: "10000" } });
+  const { buffer } = await request();
+  const contenido = extraerTextoPdf(buffer);
+  for (const dato of ["Total del comprobante: 50.000,00", "Otra cobertura: 13.500,01", "Importe neto: 36.499,99", "Reintegro autorizado por AJB: 10.000,00"]) {
+    assert.ok(contenido.includes(dato), dato);
+  }
+  assert.equal((buffer.toString("latin1").match(/\/Type \/Page\b/g) || []).length, 1);
+});
+
 test("constancia disponible en aprobación, exportado, pendiente y liquidado", async () => {
   for (const estado_id of [7, 8, 9, 10]) {
     preparar({ tramite: { estado_id } });
