@@ -516,23 +516,29 @@
     function identificacion(a) {
       return [a.dni ? "DNI " + a.dni : "", a.legajo ? "Legajo " + a.legajo : ""].filter(Boolean).join(" · ");
     }
+    function consultarAfiliados(texto) {
+      return P.get("/afiliados/buscar" + P.qs({ q: texto, identificacion: 1, recepcion: recepcion ? 1 : null }));
+    }
+    function clienteDeFicha(a) {
+      var dato = { afiliado_id: a.id, nombre: a.nombre, dni: a.dni, legajo: a.legajo };
+      if (ordenCompra) {
+        dato.habilitado_descuento = a.habilitado_descuento;
+        dato.disponible = a.disponible;
+      }
+      return dato;
+    }
     var buscarCliente = P.combo({
       abrirAlEnfocar: false, textoLibre: true,
       alCambiarTexto: function (texto) { estado.identificador = texto; guardarBorrador(); },
       buscar: function (texto) {
         if (vista || !pideCliente() || !identificadorValido(texto)) return Promise.resolve([]);
-        return P.get("/afiliados/buscar" + P.qs({ q: texto, identificacion: 1, recepcion: recepcion ? 1 : null })).then(function (r) {
+        return consultarAfiliados(texto).then(function (r) {
           if (recepcion && !r.resultados.length) return [{
             valor: "manual", texto: "Cargar nombre y apellido", detalle: texto + " no figura en el padrón.",
             dato: { numero: texto, tipo: dniDe(texto) ? "dni" : "legajo", nombre: "" }
           }];
           return r.resultados.map(function (a) {
-            var dato = { afiliado_id: a.id, nombre: a.nombre, dni: a.dni, legajo: a.legajo };
-            if (ordenCompra) {
-              dato.habilitado_descuento = a.habilitado_descuento;
-              dato.disponible = a.disponible;
-            }
-            return { valor: a.id, texto: a.nombre, detalle: identificacion(a), dato: dato };
+            return { valor: a.id, texto: a.nombre, detalle: identificacion(a), dato: clienteDeFicha(a) };
           });
         });
       },
@@ -552,6 +558,29 @@
     });
     buscarCliente.input.maxLength = 30;
     P.alSalir(buscarCliente.limpiar);
+
+    // Mientras la venta estuvo guardada, Gestión pudo cambiar la habilitación
+    // o el límite y otra caja pudo consumir parte del cupo.
+    var consultandoCupo = null;
+    function actualizarCupo() {
+      var a = estado.cliente;
+      if (vista || !ordenCompra || !usaOrden() || !a || consultandoCupo === a || cobrando) return;
+      consultandoCupo = a;
+      a.disponible = null;
+      pintarAfiliado();
+      pintarTotales();
+      consultarAfiliados(a.legajo || a.dni).then(function (r) {
+        return r.resultados.find(function (f) { return f.id === a.afiliado_id; });
+      }).catch(function () { return null; }).then(function (ficha) {
+        // No reemplazar a quien se eligió después ni tocar otra pantalla.
+        if (estado.cliente !== a || !c.isConnected) return;
+        consultandoCupo = null;
+        if (ficha) estado.cliente = clienteDeFicha(ficha);
+        pintarAfiliado();
+        pintarTotales();
+        guardarBorrador();
+      });
+    }
 
     function datosCliente() {
       var a = estado.cliente;
@@ -597,9 +626,17 @@
         if (a.numero) buscarCliente.input.select();
       } });
       if (a.afiliado_id) {
+        var cupo = null;
+        if (ordenCompra) {
+          var esperando = consultandoCupo === a;
+          cupo = h("div",
+            h("div.disponible", { "aria-live": "polite" }, esperando ? "Consultando cupo…" :
+              !Number.isFinite(a.disponible) ? "No se pudo verificar el cupo. Volvé a consultar o cambiá de afiliado." :
+              a.habilitado_descuento ? "Disponible para la orden " + P.f.pesos(a.disponible) : "Orden de compra no habilitada"),
+            esperando ? null : P.btn("Actualizar cupo", { tipo: "texto", chico: true, onclick: actualizarCupo }));
+        }
         zonaAfiliado.appendChild(h("div.fila-separada",
-          h("div.espacio", h("strong", a.nombre), h("div.texto-3.chico", identificacion(a)), avisoPlanilla(),
-            ordenCompra ? h("div.disponible", a.habilitado_descuento ? "Disponible para la orden " + P.f.pesos(a.disponible) : "Orden de compra no habilitada") : null),
+          h("div.espacio", h("strong", a.nombre), h("div.texto-3.chico", identificacion(a)), avisoPlanilla(), cupo),
           cambiar));
         return;
       }
@@ -701,7 +738,9 @@
         zonaAfiliado.appendChild(h("p.texto-3", "Quien cobra busca acá al huésped por DNI o legajo. Desde Mi AJB, el saldo de un huésped lo ve quien tiene el permiso de reservas y estadías."));
         return;
       }
-      if (!estado.huesped) zonaAfiliado.appendChild(P.campo("DNI o legajo del huésped", buscarHuesped.el));
+      if (!estado.huesped) zonaAfiliado.appendChild(P.campo("DNI o legajo del huésped", buscarHuesped.el, {
+        ayuda: ordenCompra ? "Saldo es para huéspedes con estadía. Para usar el cupo de Gestión, elegí Orden de compra." : null,
+      }));
       else zonaAfiliado.appendChild(h("div.columna", h("strong", estado.huesped.nombre + " · T-" + estado.huesped.reserva_id),
         h("span", "Saldo: " + P.f.pesos(estado.huesped.saldo)), avisoPlanilla(), P.btn("Cambiar persona", { tipo: "texto", onclick: function () {
           estado.huesped = null; buscarHuesped.limpiar(); pintarTodo(); buscarHuesped.foco();
@@ -780,6 +819,7 @@
         if (ordenCompra) {
           var orden = pagos.find(function (p) { return p.forma === "ORDEN_COMPRA"; });
           if (!cliente || !cliente.afiliado_id) problema = "Elegí un afiliado para cobrar con orden de compra.";
+          else if (!Number.isFinite(cliente.disponible)) habilitado = false;
           else if (!cliente.habilitado_descuento) problema = "Pedí a Administración que habilite la orden o elegí otra forma de pago.";
           else if (orden.importe > Number(cliente.disponible)) problema = "La orden supera el disponible de " + P.f.pesos(cliente.disponible) + ".";
         } else if (!cliente) problema = "Ingresá el DNI o legajo del cliente para cobrar.";
@@ -814,6 +854,7 @@
 
     c.appendChild(h("div.vender", izquierda, cuenta));
     pintarTodo();
+    actualizarCupo();
     cargarAlquileres();
     if (datosPrevios) {
       combo.input.value = datosPrevios.producto;

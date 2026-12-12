@@ -16,6 +16,15 @@
     return (P.predioCodigo || P.estado.sesion?.predio?.codigo) === "MIRAMAR";
   }
 
+  function leerCupo(campo, etiqueta) {
+    var valor = P.importeDe(campo.value);
+    if (!Number.isFinite(valor) || valor < 0 || valor > 99999999) {
+      campo.focus();
+      throw new Error("Revisá " + etiqueta + ". Ingresá un importe de 0 a 99.999.999, por ejemplo 100.000,50.");
+    }
+    return valor;
+  }
+
   function formAfiliado(base, alGuardar) {
     base = base || {};
     var editar = !!base.id;
@@ -39,10 +48,29 @@
           sistema ? P.campo("Departamental", P.input({ valor: base.departamental, soloLectura: true })) : P.campo("Departamental", departamental.el)),
         habilitado, P.campo("Observaciones", obs)),
       acciones: [P.btn("Cancelar", { onclick: function () { m.cerrar(); } }), P.btn("Guardar", { tipo: "primario", icono: "check", onclick: function (ev) {
-        var cuerpo = sistema ? { limite: P.numeroDe(limite.value) || 0, habilitado_descuento: habilitado.input.checked, observaciones: obs.value }
-          : { dni: dni.value, legajo: legajo.value, nombre: nombre.value, limite: P.numeroDe(limite.value) || 0, departamental_id: departamental.valor(), habilitado_descuento: habilitado.input.checked, observaciones: obs.value };
         P.ejecutar(ev.currentTarget, function () {
-          return (editar ? P.put("/afiliados/" + base.id, cuerpo) : P.post("/afiliados", cuerpo)).then(function (r) { if (!r.encolado) P.aviso(r.mensaje, "ok"); m.cerrar(); if (alGuardar) alGuardar(r); });
+          var cupo = !editar && !limite.value.trim() ? 0 : leerCupo(limite, "el cupo");
+          var cuerpo = { limite: cupo, habilitado_descuento: habilitado.input.checked, observaciones: obs.value };
+          if (!sistema) Object.assign(cuerpo, { dni: dni.value, legajo: legajo.value, nombre: nombre.value, departamental_id: departamental.valor() });
+          return (editar ? P.put("/afiliados/" + base.id, cuerpo) : P.post("/afiliados", cuerpo)).then(function (r) {
+            if (!r.encolado) P.aviso(r.mensaje, "ok");
+            m.cerrar();
+            if (alGuardar) alGuardar(r);
+          }, function (e) {
+            var id = Number(e.datos?.id);
+            if (editar || !usaOrdenes() || e.status !== 409 || !Number.isSafeInteger(id) || id <= 0) throw e;
+            if (m.velo && !m.velo.isConnected) return;
+            return P.confirmar(h("div.columna",
+              h("strong", e.message),
+              h("div", "En Comedor y las demás bocas de venta usá esta ficha en Vender → Orden de compra. La planilla de Recepción va por separado."),
+              h("div", "Para revisar el cupo o la habilitación, abrí la ficha y tocá «Editar / límite».")), {
+              titulo: "Ya existe una ficha", aceptar: "Abrir ficha", cancelar: "Revisar datos",
+            }).then(function (abrir) {
+              if (!abrir) return;
+              m.cerrar();
+              P.ruta.ir("/afiliados/" + id);
+            });
+          });
         }).catch(function () {});
       } })],
     });
@@ -63,7 +91,11 @@
     var vista = h("div");
     function filtros() {
       var f = {};
-      if (op.value && monto.value) f.limite = op.value + ":" + P.numeroDe(monto.value);
+      if (op.value) f.limite = op.value + ":" + leerCupo(monto, "el límite actual");
+      else if (monto.value.trim()) {
+        op.focus();
+        throw new Error("Elegí cómo comparar el límite actual o borrá el monto para incluir cualquier límite.");
+      }
       if (desde.value) f.estadia_desde = desde.value;
       if (hasta.value) f.estadia_hasta = hasta.value;
       if (ubicacion.value) f.en_predio = ubicacion.value;
@@ -71,16 +103,26 @@
       if (origen.value) f.origen = origen.value;
       return f;
     }
-    function previa(boton) {
+    function previa(boton, aplicar) {
       return P.ejecutar(boton, function () {
-        return P.post("/afiliados/limites/previa", { filtros: filtros() }).then(function (r) {
+        var seleccion = filtros();
+        var importe = aplicar ? leerCupo(nuevo, "el nuevo límite") : null;
+        return P.post("/afiliados/limites/previa", { filtros: seleccion }).then(function (r) {
           P.reemplazar(vista, h("div.columna",
             P.mensaje(r.cantidad ? r.cantidad + " afiliado(s) coinciden (suman " + P.f.pesos(r.suma_limites) + " de límite hoy)." : "Ningún afiliado coincide con esos filtros.", r.cantidad ? null : "aviso"),
             r.muestra.length ? h("ul.lista-simple", r.muestra.map(function (a) {
               return h("li", h("div", h("strong", a.nombre), h("div.texto-3.chico", [a.dni, a.legajo ? "Leg. " + a.legajo : null, a.departamental].filter(Boolean).join(" · "))), h("span.dinero", P.f.pesos(a.limite)));
             })) : null,
             r.cantidad > r.muestra.length ? h("p.texto-3.chico", "…y " + (r.cantidad - r.muestra.length) + " más.") : null));
-          return r;
+          if (!aplicar || !r.cantidad) return;
+          return P.confirmar("Se va a cambiar el límite de " + r.cantidad + " afiliado(s) a " + P.f.pesos(importe) + ". Queda registrado en el historial.", { aceptar: "Aplicar a " + r.cantidad }).then(function (ok) {
+            if (!ok) return;
+            return P.post("/afiliados/limites/masivo", { filtros: seleccion, nuevo_limite: importe }).then(function (x) {
+              if (!x.encolado) P.aviso(x.mensaje, "ok");
+              m.cerrar();
+              if (alTerminar) alTerminar();
+            });
+          });
         });
       });
     }
@@ -97,19 +139,7 @@
       acciones: [
         P.btn("Ver a quiénes afecta", { tipo: "secundario", icono: "ojo", onclick: function (ev) { previa(ev.currentTarget).catch(function () {}); } }),
         P.btn("Aplicar", { tipo: "primario", icono: "check", onclick: function (ev) {
-          var boton = ev.currentTarget;
-          if (!nuevo.value.trim()) { nuevo.classList.add("invalido"); nuevo.focus(); return; }
-          previa(boton).then(function (r) {
-            if (!r.cantidad) return;
-            return P.confirmar("Se va a cambiar el límite de " + r.cantidad + " afiliado(s) a " + P.f.pesos(P.numeroDe(nuevo.value)) + ". Queda registrado en el historial.", { aceptar: "Aplicar a " + r.cantidad }).then(function (ok) {
-              if (!ok) return;
-              return P.post("/afiliados/limites/masivo", { filtros: filtros(), nuevo_limite: P.numeroDe(nuevo.value) }).then(function (x) {
-                if (!x.encolado) P.aviso(x.mensaje, "ok");
-                m.cerrar();
-                if (alTerminar) alTerminar();
-              });
-            });
-          }).catch(P.error);
+          previa(ev.currentTarget, true).catch(function () {});
         } }),
       ],
     });

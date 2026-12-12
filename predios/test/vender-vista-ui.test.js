@@ -20,6 +20,7 @@ const BOCAS = [
     cajas: [{ caja_id: 7, caja: "Caja 1", imprimir_comanda: true, ocupante: "Adrián", ocupada_desde: "2026-12-10 08:15:00" }] },
 ];
 const GASEOSA = { id: 11, nombre: "Gaseosa cola", codigo: "7790001000012", precio_venta: 1500, destino: "VENTA_DIRECTA", unidad: null, stock_boca: 6, exacto: true };
+const AFILIADO_SIN_DNI = { id: 19, dni: null, legajo: "114", nombre: "Pablo Lago", disponible: 1000000, habilitado_descuento: true };
 
 function pantalla({ modo, rol = "ADMIN", puesto = null, gestionaReservas = false }) {
   const pedidos = [], escrituras = [], ventanas = [], avisos = [], navegaciones = [], rutas = [], teclado = [];
@@ -110,6 +111,7 @@ function pantalla({ modo, rol = "ADMIN", puesto = null, gestionaReservas = false
       if (url === "/ventas/puestos") return JSON.parse(JSON.stringify(BOCAS));
       if (url.startsWith("/ventas/alquileres")) return { habilitado: true, fecha: "2026-12-10", productos: [{ id: 21, nombre: "Cabaña para 4", codigo: null, precio_venta: 30000, existentes: 2, ocupados: 0, libres: 2 }] };
       if (url.startsWith("/productos/buscar")) return [{ ...GASEOSA }];
+      if (url === "/afiliados/buscar?q=114&identificacion=1") return { resultados: [{ ...AFILIADO_SIN_DNI }] };
       if (url.startsWith("/afiliados/buscar")) return { resultados: url.includes("q=L-77&") ?
         [{ id: 17, dni: "30111222", legajo: "L-77", nombre: "Ana Pérez", disponible: 2000, habilitado_descuento: true }] : [] };
       if (url.startsWith("/saldos/presentes")) return [{ id: 31, reserva_id: 315, dni: "30111222", legajo: "L-77", nombre: "Ana Pérez", saldo: 5000, exacto: true }];
@@ -491,6 +493,91 @@ test("Comedor permite pagar el total con una orden de compra y sin estadía", as
   assert.equal(forma_pago, "ORDEN_COMPRA");
   assert.deepEqual(Array.from(pagos, (p) => [p.forma, p.importe]), [["ORDEN_COMPRA", 1500]]);
   assert.ok(!s.pedidos.some((u) => u.startsWith("/saldos/")));
+});
+
+test("Saldo orienta al cajero de Comedor a buscar el cupo por Orden de compra con un legajo corto", async () => {
+  const s = await abrirComedor(false);
+  s.boton("Saldo").click();
+  assert.match(s.textos(), /Para usar el cupo de Gestión, elegí Orden de compra/);
+  s.boton("Orden de compra").click();
+  await s.identificar("114");
+  assert.ok(s.pedidos.includes("/afiliados/buscar?q=114&identificacion=1"));
+  assert.match(s.textos(), /Pablo Lago.*Legajo 114.*Disponible para la orden \$ 1000000/);
+  assert.equal(s.boton("Cobrar").disabled, false);
+});
+
+test("al volver a Vender, la orden del borrador toma el cupo y la habilitación que actualizó Gestión", async () => {
+  const s = await abrirComedor(false);
+  const get = s.P.get;
+  s.P.get = async () => ({ resultados: [{ ...AFILIADO_SIN_DNI, disponible: 0, habilitado_descuento: false }] });
+  s.boton("Orden de compra").click();
+  await s.identificar("114");
+  assert.equal(s.boton("Cobrar").disabled, true);
+  s.P.get = get;
+  await s.abrir();
+  assert.ok(s.pedidos.includes("/afiliados/buscar?q=114&identificacion=1"));
+  assert.match(s.textos(), /Pablo Lago.*Disponible para la orden \$ 1000000/);
+  assert.equal(s.boton("Cobrar").disabled, false);
+  await s.tecla("F9");
+  assert.deepEqual({ ...s.escrituras[0].cuerpo.cliente }, { afiliado_id: AFILIADO_SIN_DNI.id });
+  assert.equal(s.escrituras[0].cuerpo.forma_pago, "ORDEN_COMPRA");
+});
+
+test("una orden del borrador no se cobra mientras se verifica el cupo ni si el legajo devuelve otra ficha", async () => {
+  const s = await abrirComedor(false);
+  s.boton("Orden de compra").click();
+  await s.identificar("114");
+  assert.equal(s.boton("Cobrar").disabled, false);
+  let responder;
+  s.P.get = () => new Promise((resolve) => { responder = resolve; });
+  const apertura = s.abrir();
+  await resolver();
+  assert.equal(s.boton("Cobrar").disabled, true);
+  await s.tecla("F9");
+  assert.deepEqual(s.escrituras, []);
+  responder({ resultados: [{ ...AFILIADO_SIN_DNI, id: 20, nombre: "Otra Persona" }] });
+  await apertura;
+  await resolver();
+  assert.equal(s.boton("Cobrar").disabled, true);
+  await s.tecla("F9");
+  assert.deepEqual(s.escrituras, []);
+});
+
+test("Actualizar cupo permite reintentar tras un fallo sin usar el importe viejo ni cambiar el carrito", async () => {
+  const s = await abrirComedor(false);
+  s.boton("Orden de compra").click();
+  await s.identificar("114");
+  s.P.get = async () => { throw new Error("Sin conexión"); };
+  s.boton("Actualizar cupo").click();
+  await resolver();
+  assert.match(s.textos(), /No se pudo verificar el cupo/);
+  assert.doesNotMatch(s.textos(), /Disponible para la orden/);
+  await s.tecla("F9");
+  assert.deepEqual(s.escrituras, []);
+  s.P.get = async () => ({ resultados: [{ ...AFILIADO_SIN_DNI, disponible: 300000 }] });
+  s.boton("Actualizar cupo").click();
+  await resolver();
+  assert.match(s.textos(), /Gaseosa cola.*Disponible para la orden \$ 300000/);
+  assert.equal(s.boton("Cobrar").disabled, false);
+});
+
+test("una respuesta tardía al actualizar el cupo no reemplaza al afiliado que eligió el cajero", async () => {
+  const s = await abrirComedor(false);
+  s.boton("Orden de compra").click();
+  await s.identificar("114");
+  const get = s.P.get;
+  let responder;
+  s.P.get = () => new Promise((resolve) => { responder = resolve; });
+  s.boton("Actualizar cupo").click();
+  s.boton("Cambiar").click();
+  s.P.get = get;
+  await s.identificar("L-77");
+  responder({ resultados: [{ ...AFILIADO_SIN_DNI }] });
+  await resolver();
+  assert.match(s.textos(), /Ana Pérez.*Disponible para la orden \$ 2000/);
+  assert.doesNotMatch(s.textos(), /Pablo Lago/);
+  await s.tecla("F9");
+  assert.deepEqual({ ...s.escrituras[0].cuerpo.cliente }, { afiliado_id: 17 });
 });
 
 test("la orden permite dividir el pago hasta el disponible y no se combina con saldo", async () => {
