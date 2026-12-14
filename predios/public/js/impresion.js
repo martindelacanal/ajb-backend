@@ -109,6 +109,19 @@
       comanda ? copia("COMANDA · Preparación", true) : null), estilo, "Ticket " + v.id);
   };
 
+  // La hoja y la consulta manual agrupan las mismas partes del pago.
+  // Saldo de estadía y los descuentos no son cobros electrónicos de esta venta.
+  P.importesVentasRecepcion = function (pagos) {
+    var efectivo = 0, electronico = 0, otros = 0;
+    pagos.forEach(function (p) {
+      var centavos = Math.round((p.importe == null ? p.total : p.importe) * 100);
+      if (p.forma === "EFECTIVO") efectivo += centavos;
+      else if (["QR", "TRANSFERENCIA", "TARJETA_DEBITO", "TARJETA_CREDITO"].includes(p.forma)) electronico += centavos;
+      else otros += centavos;
+    });
+    return { efectivo: efectivo / 100, electronico: electronico / 100, otros: otros / 100 };
+  };
+
   P.imprimirVentasRecepcion = function (datos) {
     var c = datos.cierre, empresa = datos.empresa;
     var periodo = c ? c.caja + " · Cierre N° " + c.id + " · " + P.f.fechaHora(c.fecha)
@@ -116,26 +129,27 @@
     var formato = new Intl.NumberFormat("es-AR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
     function importe(n) { return h("td.num", formato.format(n)); }
     function medio(p) { return FORMAS[p.forma] || p.forma; }
-    function efectivo(p) { return p.forma === "EFECTIVO"; }
+    function importes(pagos, total) {
+      var r = P.importesVentasRecepcion(pagos);
+      return [importe(r.efectivo), importe(r.electronico), importe(r.otros), importe(total)];
+    }
     function fila(v) {
-      var total = v.anulada ? 0 : v.total;
-      var enCaja = v.anulada ? 0 : (v.pagos.find(efectivo) || {}).importe || 0;
-      return h("tr", h("td", String(v.id).padStart(6, "0")),
+      return h("tr", h(v.anulada ? "td" : "td.ticket", String(v.id).padStart(6, "0")),
         h("td.fecha", P.f.fecha(v.fecha), h("div.gris", P.f.hora(v.fecha))),
         h("td.identidad", v.legajo || (v.dni ? ["DNI ", h("span.fecha", documento(v.dni))] : "—")),
         h("td", v.nombre || "Sin identificar", v.anulada ? h("div.anulada", "ANULADA") : null),
-        h("td", v.pagos.map(function (p) {
+        h("td.medio", v.pagos.map(function (p) {
           return h("div", medio(p) + (v.pagos.length > 1 && !v.anulada ? " " + formato.format(p.importe) : ""));
         })),
-        importe(enCaja), importe(total - enCaja), importe(total));
+        importes(v.anulada ? [] : v.pagos, v.anulada ? 0 : v.total));
     }
-    var enCaja = (datos.por_forma.find(efectivo) || {}).total || 0;
     var anuladas = datos.ventas.length - datos.confirmadas;
     var estilo = ESTILO_DOCUMENTO + "@page { size: A4 portrait; margin: 12mm 9mm; }" +
       "body { font-size: 11px; line-height: 1.25; } h1 { margin: 4px 0; font-size: 18px; }" +
       ".cab { display: block; padding-bottom: 6px; } thead { display: table-header-group; }" +
       "tr, .resumen { break-inside: avoid; page-break-inside: avoid; } th, td { padding: 4px 3px; vertical-align: top; overflow-wrap: anywhere; }" +
-      "th { font-size: 10px; } .num, .fecha, td:first-child { white-space: nowrap; } .identidad { min-width: 70px; } td:last-child, .anulada { font-weight: 700; }" +
+      "th { font-size: 10px; vertical-align: bottom; } td.num, .fecha, td:first-child { white-space: nowrap; } .identidad { min-width: 70px; } td:last-child, .anulada { font-weight: 700; }" +
+      "th.num, .medio { overflow-wrap: normal; } .ticket::before { content: ''; display: inline-block; width: 3mm; height: 3mm; border: 1px solid #5d7690; margin-right: 4px; vertical-align: middle; }" +
       ".total td { border-top: 2px solid #0d5482; border-bottom: 0; padding-top: 6px; font-weight: 700; }" +
       ".medios { display: flex; flex-wrap: wrap; gap: 6px 20px; margin-top: 8px; } .anulada { color: #961f1a; }";
     var nodo = h("div",
@@ -143,11 +157,11 @@
         h("h1", "Ventas de Recepción"), h("strong", periodo)),
       h("table",
         h("thead", h("tr", h("th", "Ticket"), h("th", "Fecha"), h("th", "Legajo / DNI"), h("th", "Apellido y nombre"),
-          h("th", "Forma de pago"), h("th.num", "Efectivo"), h("th.num", "Otros"), h("th.num", "Total ($)"))),
+          h("th", "Forma de pago"), h("th.num", "Efectivo"), h("th.num", "Pago electrónico"), h("th.num", "Otros"), h("th.num", "Total ($)"))),
         h("tbody", datos.ventas.map(fila)),
         h("tbody", h("tr.total", h("td", { colspan: 5 }, "Total · " + datos.confirmadas + (datos.confirmadas === 1 ? " confirmada" : " confirmadas") +
           " · " + anuladas + (anuladas === 1 ? " anulada" : " anuladas")),
-          importe(enCaja), importe(datos.total - enCaja), importe(datos.total)))),
+          importes(datos.por_forma, datos.total)))),
       h("div.resumen", h("h2", "Totales por medio de pago"),
         h("div.medios", datos.por_forma.map(function (p) { return h("div", medio(p) + " ", h("strong", P.f.pesos(p.total))); })),
         anuladas ? h("p.gris", "Las ventas anuladas no suman en los totales.") : null));

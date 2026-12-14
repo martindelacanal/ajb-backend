@@ -193,19 +193,76 @@
   }
 
   function ventasRecepcionPorFecha() {
-    var desde = P.input({ tipo: "date", valor: P.hoy(), requerido: true });
-    var hasta = P.input({ tipo: "date", valor: P.hoy(), requerido: true });
+    var hoy = P.hoy(), primero = hoy.slice(0, 8) + "01";
+    var desde = P.input({ tipo: "date", valor: hoy, requerido: true, alCambiar: limpiar });
+    var hasta = P.input({ tipo: "date", valor: hoy, requerido: true, alCambiar: limpiar });
+    var resultado = h("div", { "aria-live": "polite", hidden: true });
+    var resumen, consulta = 0;
+    function limpiar() {
+      consulta++;
+      resumen = null;
+      resultado.hidden = true;
+      P.vaciar(resultado);
+    }
+    function periodo(inicio, fin) {
+      desde.value = inicio;
+      hasta.value = fin;
+      limpiar();
+    }
+    function consultar(imprimir) {
+      if (imprimir && resumen) return P.imprimirVentasRecepcion(resumen);
+      limpiar();
+      var actual = consulta;
+      var filtros = { desde: desde.value, hasta: hasta.value };
+      resultado.hidden = false;
+      P.reemplazar(resultado, P.cargando("Consultando ventas…"));
+      return P.get("/caja/ventas-recepcion" + P.qs(filtros)).then(function (datos) {
+        if (actual !== consulta) return;
+        if (!datos.ventas.length) {
+          P.reemplazar(resultado, P.mensaje("No hay ventas de Recepción en esas fechas.", "info"));
+          return;
+        }
+        resumen = datos;
+        var r = P.importesVentasRecepcion(datos.por_forma);
+        P.reemplazar(resultado, h("div.resumen-cuentas",
+          h("div.texto-3.chico", "Del " + P.f.fecha(datos.desde) + " al " + P.f.fecha(datos.hasta)),
+          filaImporte("Efectivo", r.efectivo),
+          filaImporte("Pago electrónico", r.electronico),
+          filaImporte("Otros", r.otros),
+          h("hr.cierre-separador"),
+          filaImporte("Total de ventas", datos.total, "fuerte"),
+          h("div.texto-3.chico", "Confirmadas: " + datos.confirmadas + " · Anuladas: " + (datos.ventas.length - datos.confirmadas))));
+        if (imprimir) return P.imprimirVentasRecepcion(datos);
+      }, function (error) {
+        if (actual === consulta) P.reemplazar(resultado, P.mensaje(error.message, "error"));
+      });
+    }
+    function accion(imprimir) {
+      return function (ev) {
+        P.ejecutar(ev.currentTarget, function () { return consultar(imprimir); }).catch(function () {});
+      };
+    }
     var m = P.modal({
       titulo: "Ventas de Recepción",
-      subtitulo: "Listado por fecha de venta, con los importes por medio de pago. Las ventas anuladas se muestran sin sumar.",
-      contenido: h("div.grilla.grilla-2", P.campo("Desde", desde), P.campo("Hasta", hasta)),
+      subtitulo: "Consultá las ventas sin cerrar la caja ni modificar saldos. Las anuladas quedan fuera del total.",
+      alCerrar: limpiar,
+      contenido: h("div.columna",
+        h("div.fila",
+          P.btn("Hoy", { tipo: "suave", chico: true, onclick: function () { periodo(hoy, hoy); } }),
+          P.btn("Este mes", { tipo: "suave", chico: true, onclick: function () {
+            var siguiente = P.sumarDias(primero, 31).slice(0, 8) + "01";
+            periodo(primero, P.sumarDias(siguiente, -1));
+          } }),
+          P.btn("Mes anterior", { tipo: "suave", chico: true, onclick: function () {
+            var ultimo = P.sumarDias(primero, -1);
+            periodo(ultimo.slice(0, 8) + "01", ultimo);
+          } })),
+        h("div.grilla.grilla-2", P.campo("Desde", desde), P.campo("Hasta", hasta)),
+        resultado),
       acciones: [
-        P.btn("Cancelar", { onclick: function () { m.cerrar(); } }),
-        P.btn("Imprimir listado", { tipo: "primario", icono: "imprimir", onclick: function (ev) {
-          P.ejecutar(ev.currentTarget, function () {
-            return imprimirVentasRecepcion({ desde: desde.value, hasta: hasta.value });
-          }).catch(function () {});
-        } }),
+        P.btn("Cerrar", { onclick: function () { m.cerrar(); } }),
+        P.btn("Imprimir listado", { icono: "imprimir", onclick: accion(true) }),
+        P.btn("Ver resumen", { tipo: "primario", onclick: accion(false) }),
       ],
     });
   }

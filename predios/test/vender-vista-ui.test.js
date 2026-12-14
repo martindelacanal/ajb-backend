@@ -277,6 +277,49 @@ test("sin cajas para mirar, o sin permiso, la vista lo dice", async () => {
   assert.deepEqual(cajero.pedidos, []);
 });
 
+test("Caja permite ver el mes completo sin imprimir, imprimir lo consultado y cambiar de período sin arrastrar totales", async () => {
+  const s = pantalla({ modo: "remoto" }), P = s.P;
+  for (const archivo of ["impresion.js", "pantallas/caja.js"]) {
+    vm.runInNewContext(fs.readFileSync(path.join(PUBLICO, archivo), "utf8"), { window: { P } });
+  }
+  const consultas = [], impresiones = [];
+  const datos = { desde: "2026-12-01", hasta: "2026-12-31", ventas: [{ id: 1 }, { id: 2 }], confirmadas: 2,
+    por_forma: [{ forma: "QR", total: 100 }, { forma: "EFECTIVO", total: 20 }, { forma: "DESCUENTO_TURISMO", total: 50 }], total: 170 };
+  P.get = async url => {
+    if (url === "/caja/panel") return { listado_recepcion: true, cajas: [], temporales: [] };
+    consultas.push(url);
+    return consultas.length === 1 ? datos : { ventas: [] };
+  };
+  P.cache = {};
+  P.hoy = () => "2026-12-14";
+  P.sumarDias = (iso, n) => new Date(Date.parse(iso) + 86400000 * n).toISOString().slice(0, 10);
+  P.f.fecha = String;
+  P.intervalo = () => {};
+  P.opciones = async () => [];
+  P.tabla = () => ({ el: P.h("div") });
+  P.imprimirVentasRecepcion = async resumen => impresiones.push(resumen);
+  await s.abrir("/caja");
+  s.boton("Ventas de Recepción").click();
+  const { contenido, acciones } = s.ventanas[0];
+  const consultar = acciones.find(a => a.texto === "Ver resumen");
+  s.boton("Este mes", contenido).click();
+  consultar.click();
+  await resolver();
+  assert.deepEqual(consultas, ["/caja/ventas-recepcion?desde=2026-12-01&hasta=2026-12-31"]);
+  assert.match(contenido.textContent, /Efectivo\$ 20Pago electrónico\$ 100Otros\$ 50Total de ventas\$ 170/);
+  assert.equal(impresiones.length, 0);
+  acciones.find(a => a.texto === "Imprimir listado").click();
+  await resolver();
+  assert.deepEqual(impresiones, [datos]);
+  s.boton("Mes anterior", contenido).click();
+  assert.doesNotMatch(contenido.textContent, /\$ 170/);
+  consultar.click();
+  await resolver();
+  assert.equal(consultas[1], "/caja/ventas-recepcion?desde=2026-11-01&hasta=2026-11-30");
+  assert.match(contenido.textContent, /No hay ventas/);
+  assert.equal(s.escrituras.length, 0);
+});
+
 test("desde Vender el cierre temporal permite cotejar QR y planilla y declarar las dos bolsas a ciegas", async () => {
   const puesto = { caja_id: 3, caja: "Caja 1", boca_id: 5, boca: "Confitería", turno_id: 40, opciones: {} };
   const s = pantalla({ modo: "local", rol: "CAJERO", puesto });

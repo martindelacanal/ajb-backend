@@ -256,14 +256,19 @@ En **Recepción de Miramar** cada venta identifica a la persona.
 Al hacer el **cierre definitivo de Recepción**, después del resumen de caja
 se abre la impresión del **listado de ventas** en A4. Para volver a imprimir
 sólo el listado, abrí **Caja → Cierres de caja**, elegí el cierre y tocá
-**Imprimir ventas**. Para elegir un día o un período, usá **Caja → Ventas de
-Recepción**. Ambas opciones están disponibles para Administración y para
-Supervisión de esa boca.
+**Imprimir ventas**. Administración y Supervisión de esa boca también pueden
+consultar el informe en **Caja → Ventas de Recepción**. Elegí **Desde** y
+**Hasta** (ambas fechas incluidas) o usá **Hoy**, **Este mes** o **Mes anterior**.
+**Ver resumen** muestra los totales en pantalla. **Imprimir listado** permite
+controlar los tickets en papel. La consulta no cierra la caja ni modifica saldos.
 
 Cada renglón identifica el ticket interno, la fecha, la persona y el medio
-de pago. Los pagos combinados se desglosan en el mismo renglón. Las ventas
-anuladas figuran en cero. El total corresponde a las ventas de la boca y
-no incluye los ajustes de caja ni los recibos de Reservas y estadías.
+de pago. Los importes se separan en **Efectivo**, **Pago electrónico** (QR,
+transferencias, débito y crédito), **Otros** (Descuento Turismo, descuento
+por planilla y saldo de estadía) y **Total**. Los pagos combinados se
+desglosan en el mismo renglón. Cada venta vigente tiene un casillero para
+tildarla. Las anuladas figuran en cero. El total corresponde a las ventas
+de la boca y excluye los ajustes de caja y los recibos de Reservas y estadías.
 
 Para preparar la liquidación de estas planillas, Administración puede
 elegir el período en **Estadísticas → Ventas** y filtrar por **Comprador →

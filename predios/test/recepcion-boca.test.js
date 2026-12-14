@@ -237,27 +237,47 @@ test("el listado de Recepción respeta el corte, los pagos divididos y el cierre
   await assert.rejects(get(admin, ruta, query), { status: 409 });
 });
 
-test("el listado por fecha incluye el día final y sólo las bocas de Recepción autorizadas", async t => {
+test("consultar diciembre varias veces sólo lee las ventas de Recepción autorizadas, incluidos ambos extremos", async t => {
   const e = await escenario(t);
   const { db, admin, get, post } = e;
   const ruta = "/caja/ventas-recepcion";
-  const rango = { desde: "2026-09-01", hasta: "2026-09-30" };
+  const rango = { desde: "2026-12-01", hasta: "2026-12-31" };
   const recepcion = await e.turnoDe(e.cajaRecepcion, "Carmen");
+  const supervisor = { ...admin, usuario: { rol: "SUPERVISOR", bocas: [e.recepcion.id] } };
   const otro = { ...admin, usuario: { rol: "SUPERVISOR", bocas: [e.proveeduria.id] } };
   const insertar = (caja, fecha) => N.insertar(db, admin, "predio_venta", {
     caja_id: caja.id, boca_id: caja.boca_id, fecha, forma_pago: "QR", total: 150, estado: "CONFIRMADA",
   });
-  await insertar(e.cajaRecepcion, "2026-08-31 23:59:59");
-  const inicio = await insertar(e.cajaRecepcion, "2026-09-01 00:00:00");
-  await insertar(e.cajaProveeduria, "2026-09-05 12:16:04");
-  const fin = await insertar(e.cajaRecepcion, "2026-09-30 23:59:59");
-  await insertar(e.cajaRecepcion, "2026-10-01 00:00:00");
+  await insertar(e.cajaRecepcion, "2026-11-30 23:59:59");
+  const inicio = await insertar(e.cajaRecepcion, "2026-12-01 00:00:00");
+  await insertar(e.cajaProveeduria, "2026-12-05 12:16:04");
+  const ajeno = await post(admin, "/caja/cierre", { caja_id: e.cajaProveeduria.id, efectivo_contado: 0 });
+  const huesped_id = await N.insertar(db, admin, "predio_huesped", { reserva_id: 12, ...cliente, entrada: U.hoy(), saldo: 1000 });
+  const producto = await e.producto({ nombre: "Carbón", destino: "VENTA_DIRECTA", precio_venta_manual: 500, cantidad_almacen: 4, boca_stock_id: e.recepcion.id });
+  const mixta = await post(recepcion, "/ventas", { items: [{ producto_id: producto.id, cantidad: 1 }], forma_pago: "MIXTO",
+    pagos: [{ forma: "EFECTIVO", importe: 200 }, { forma: "SALDO", importe: 300, huesped_id }] });
+  await db.run("UPDATE predio_venta SET fecha=? WHERE id=?", ["2026-12-15 18:00:00", mixta.id]);
+  const fin = await insertar(e.cajaRecepcion, "2026-12-31 23:59:59");
+  await insertar(e.cajaRecepcion, "2027-01-01 00:00:00");
+
+  // total_changes también detecta escrituras que dejarían los mismos importes,
+  // incluidos cambios de contadores, movimientos, cierres y reimpresiones.
+  const estado = () => db.get(`SELECT total_changes() AS escrituras,
+    (SELECT saldo FROM predio_huesped WHERE id=?) AS saldo,
+    (SELECT cantidad FROM predio_stock WHERE boca_id=? AND producto_id=?) AS stock,
+    (SELECT COUNT(*) FROM predio_caja_movimiento) AS movimientos,
+    (SELECT COUNT(*) FROM predio_cierre) AS cierres,
+    (SELECT impresiones FROM predio_venta WHERE id=?) AS impresiones`, [huesped_id, e.recepcion.id, producto.id, mixta.id]);
+  const antes = await estado();
   const lista = await get(admin, ruta, rango);
-  assert.deepEqual(lista.ventas.map(v => v.id), [inicio, fin]);
-  assert.deepEqual(lista.por_forma, [{ forma: "QR", total: 300 }]);
+  assert.deepEqual(lista.ventas.map(v => v.id), [inicio, mixta.id, fin]);
+  assert.equal(lista.total, 800);
+  assert.deepEqual(lista.por_forma, [{ forma: "QR", total: 300 }, { forma: "EFECTIVO", total: 200 }, { forma: "SALDO", total: 300 }]);
+  assert.deepEqual(await get(admin, ruta, rango), lista);
+  assert.deepEqual(await get(supervisor, ruta, rango), lista);
+  assert.deepEqual(await estado(), antes);
   assert.equal((await get(admin, "/caja/panel")).listado_recepcion, true);
   assert.equal((await get(otro, "/caja/panel")).listado_recepcion, false);
-  const ajeno = await post(admin, "/caja/cierre", { caja_id: e.cajaProveeduria.id, efectivo_contado: 0 });
   await assert.rejects(get(admin, ruta, { cierre_id: ajeno.id }), { status: 403 });
   for (const actor of [recepcion, otro, { ...admin, codigoPredio: "PARADOR" }]) {
     await assert.rejects(get(actor, ruta, rango), { status: 403 });

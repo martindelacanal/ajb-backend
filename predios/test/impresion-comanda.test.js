@@ -336,26 +336,44 @@ test("el papel angosto corta por palabra y conserva los tres valores cuando exce
   assert.match(cliente, /ACONDICIONADOR SEDAL BALANCE\nSACHET\nCANTIDAD +88888\.125\nIMP\.UNIT\. +12\.345\.678,99\nIMP\.TOTAL +1\.097\.380\.353\.935,74/);
 });
 
+test("Recepción suma QR, transferencias y ambas tarjetas como pago electrónico y los descuentos y saldos en Otros", () => {
+  const { P } = impresora();
+  const formas = [
+    { forma: "EFECTIVO", importe: 50.25 }, { forma: "QR", importe: 0.10 },
+    { forma: "TRANSFERENCIA", importe: 0.20 }, { forma: "TARJETA_DEBITO", importe: 170 },
+    { forma: "TARJETA_CREDITO", importe: 350 }, { forma: "DESCUENTO_TURISMO", importe: 400 },
+    { forma: "DESCUENTO", importe: 40 }, { forma: "SALDO", importe: 4 },
+  ];
+  const totales = { efectivo: 50.25, electronico: 520.30, otros: 444 };
+  assert.deepEqual({ ...P.importesVentasRecepcion(formas) }, totales);
+  assert.deepEqual({ ...P.importesVentasRecepcion(formas.map(p => ({ forma: p.forma, total: p.importe }))) }, totales);
+});
+
 test("la hoja A4 de Recepción separa los medios en un renglón por ticket y deja las anuladas en cero", async () => {
   const { P, trabajos } = impresora();
   const datos = {
-    empresa: ticket.empresa, cierre: { id: 47, fecha: ticket.venta.fecha, caja: "Caja 1" }, confirmadas: 1, total: 1000,
+    empresa: ticket.empresa, cierre: { id: 47, fecha: ticket.venta.fecha, caja: "Caja 1" }, confirmadas: 2, total: 1600,
     ventas: [
       { id: 13, nombre: "Lucía Ruiz", fecha: ticket.venta.fecha, legajo: "L-44", total: 1000,
         pagos: [{ forma: "EFECTIVO", importe: 200 }, { forma: "DESCUENTO_TURISMO", importe: 800 }] },
       { id: 14, nombre: "José Sol", fecha: ticket.venta.fecha, dni: "30111444", total: 1777, anulada: true,
         pagos: [{ forma: "QR", importe: 1777 }] },
+      { id: 15, nombre: "Ana Paz", fecha: ticket.venta.fecha, legajo: "M-55", total: 600,
+        pagos: [{ forma: "QR", importe: 350.10 }, { forma: "DESCUENTO", importe: 249.90 }] },
     ],
-    por_forma: [{ forma: "EFECTIVO", total: 200 }, { forma: "DESCUENTO_TURISMO", total: 800 }],
+    por_forma: [{ forma: "EFECTIVO", total: 200 }, { forma: "DESCUENTO_TURISMO", total: 800 },
+      { forma: "QR", total: 350.10 }, { forma: "DESCUENTO", total: 249.90 }],
   };
   await P.imprimirVentasRecepcion(datos);
   assert.equal(trabajos.length, 1);
   assert.match(texto(trabajos[0].head), /size: A4 portrait/);
   const hoja = texto(trabajos[0].body);
   assert.match(hoja, /Ventas de Recepción Caja 1 · Cierre N° 47/);
-  assert.match(hoja, /000013 .*L-44 Lucía Ruiz Efectivo 200,00 Descuento Turismo 800,00 200,00 800,00 1\.000,00/);
-  assert.match(hoja, /000014 .*30\.111\.444 José Sol ANULADA QR 0,00 0,00 0,00/);
-  assert.match(hoja, /1 confirmada · 1 anulada 200,00 800,00 1\.000,00/);
+  assert.match(hoja, /Efectivo Pago electrónico Otros Total \(\$\)/);
+  assert.match(hoja, /000013 .*L-44 Lucía Ruiz Efectivo 200,00 Descuento Turismo 800,00 200,00 0,00 800,00 1\.000,00/);
+  assert.match(hoja, /000014 .*30\.111\.444 José Sol ANULADA QR 0,00 0,00 0,00 0,00/);
+  assert.match(hoja, /000015 .*QR 350,10 Descuento por planilla 249,90 0,00 350,10 249,90 600,00/);
+  assert.match(hoja, /2 confirmadas · 1 anulada 200,00 350,10 1\.049,90 1\.600,00/);
   assert.doesNotMatch(hoja, /1\.777|Efectivo esperado/);
   await P.imprimirVentasRecepcion({ ...datos, cierre: null, desde: "2026-11-05", hasta: "2026-11-05" });
   assert.match(texto(trabajos[1].body), /Del 05\/11\/2026 al 05\/11\/2026/);
