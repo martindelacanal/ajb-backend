@@ -4,7 +4,7 @@
   if (window.__SIN_SOPORTE) return;
   var P = window.P;
   var h = P.h;
-  var FORMAS = { SALDO: "Saldo de estadía", MIXTO: "Pago combinado", EFECTIVO: "Efectivo", QR: "QR", TARJETA_DEBITO: "Tarjeta de débito", TARJETA_CREDITO: "Tarjeta de crédito", TRANSFERENCIA: "Transferencia", DESCUENTO: "Descuento por planilla", ORDEN_COMPRA: "Orden de compra", DESCUENTO_HABERES: "Descuento de haberes" };
+  var FORMAS = { SALDO: "Saldo de estadía", MIXTO: "Pago combinado", EFECTIVO: "Efectivo", QR: "QR", TARJETA_DEBITO: "Tarjeta de débito", TARJETA_CREDITO: "Tarjeta de crédito", TRANSFERENCIA: "Transferencia", DESCUENTO: "Descuento por planilla", DESCUENTO_TURISMO: "Descuento Turismo", ORDEN_COMPRA: "Orden de compra", DESCUENTO_HABERES: "Descuento de haberes" };
   P.FORMAS = FORMAS;
 
   function imprimirHtml(cuerpo, estilo, titulo) {
@@ -107,6 +107,51 @@
     }
     return imprimirHtml(h("div", copia("ORIGINAL para Recepción"), a4 ? h("div.corte") : null, copia("DUPLICADO para la persona"),
       comanda ? copia("COMANDA · Preparación", true) : null), estilo, "Ticket " + v.id);
+  };
+
+  P.imprimirVentasRecepcion = function (datos) {
+    var c = datos.cierre, empresa = datos.empresa;
+    var periodo = c ? c.caja + " · Cierre N° " + c.id + " · " + P.f.fechaHora(c.fecha)
+      : "Del " + P.f.fecha(datos.desde) + " al " + P.f.fecha(datos.hasta);
+    var formato = new Intl.NumberFormat("es-AR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+    function importe(n) { return h("td.num", formato.format(n)); }
+    function medio(p) { return FORMAS[p.forma] || p.forma; }
+    function efectivo(p) { return p.forma === "EFECTIVO"; }
+    function fila(v) {
+      var total = v.anulada ? 0 : v.total;
+      var enCaja = v.anulada ? 0 : (v.pagos.find(efectivo) || {}).importe || 0;
+      return h("tr", h("td", String(v.id).padStart(6, "0")),
+        h("td.fecha", P.f.fecha(v.fecha), h("div.gris", P.f.hora(v.fecha))),
+        h("td.identidad", v.legajo || (v.dni ? ["DNI ", h("span.fecha", documento(v.dni))] : "—")),
+        h("td", v.nombre || "Sin identificar", v.anulada ? h("div.anulada", "ANULADA") : null),
+        h("td", v.pagos.map(function (p) {
+          return h("div", medio(p) + (v.pagos.length > 1 && !v.anulada ? " " + formato.format(p.importe) : ""));
+        })),
+        importe(enCaja), importe(total - enCaja), importe(total));
+    }
+    var enCaja = (datos.por_forma.find(efectivo) || {}).total || 0;
+    var anuladas = datos.ventas.length - datos.confirmadas;
+    var estilo = ESTILO_DOCUMENTO + "@page { size: A4 portrait; margin: 12mm 9mm; }" +
+      "body { font-size: 11px; line-height: 1.25; } h1 { margin: 4px 0; font-size: 18px; }" +
+      ".cab { display: block; padding-bottom: 6px; } thead { display: table-header-group; }" +
+      "tr, .resumen { break-inside: avoid; page-break-inside: avoid; } th, td { padding: 4px 3px; vertical-align: top; overflow-wrap: anywhere; }" +
+      "th { font-size: 10px; } .num, .fecha, td:first-child { white-space: nowrap; } .identidad { min-width: 70px; } td:last-child, .anulada { font-weight: 700; }" +
+      ".total td { border-top: 2px solid #0d5482; border-bottom: 0; padding-top: 6px; font-weight: 700; }" +
+      ".medios { display: flex; flex-wrap: wrap; gap: 6px 20px; margin-top: 8px; } .anulada { color: #961f1a; }";
+    var nodo = h("div",
+      h("div.cab", h("div", [empresa.razon_social, empresa.nombre_predio].filter(Boolean).join(" · ")),
+        h("h1", "Ventas de Recepción"), h("strong", periodo)),
+      h("table",
+        h("thead", h("tr", h("th", "Ticket"), h("th", "Fecha"), h("th", "Legajo / DNI"), h("th", "Apellido y nombre"),
+          h("th", "Forma de pago"), h("th.num", "Efectivo"), h("th.num", "Otros"), h("th.num", "Total ($)"))),
+        h("tbody", datos.ventas.map(fila)),
+        h("tbody", h("tr.total", h("td", { colspan: 5 }, "Total · " + datos.confirmadas + (datos.confirmadas === 1 ? " confirmada" : " confirmadas") +
+          " · " + anuladas + (anuladas === 1 ? " anulada" : " anuladas")),
+          importe(enCaja), importe(datos.total - enCaja), importe(datos.total)))),
+      h("div.resumen", h("h2", "Totales por medio de pago"),
+        h("div.medios", datos.por_forma.map(function (p) { return h("div", medio(p) + " ", h("strong", P.f.pesos(p.total))); })),
+        anuladas ? h("p.gris", "Las ventas anuladas no suman en los totales.") : null));
+    return imprimirHtml(nodo, estilo, "Ventas de Recepción " + (c ? "cierre " + c.id : datos.desde + " al " + datos.hasta));
   };
 
   P.imprimirLiquidacion = function (datos) {

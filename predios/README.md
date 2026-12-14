@@ -187,21 +187,25 @@ solicitudes, bajas o movimientos se da de baja para no romper el historial (`lib
   el mismo paquete. Caja registra las porciones vendidas y el consumo estimado del insumo
   en los movimientos de la boca. Sin insumo configurado descuenta porciones del stock propio.
 - Cada caja conserva su opción «Imprimir comanda». El ticket del cliente y la copia
-  completa marcada COMANDA se imprimen en un único trabajo. La opción se sincroniza
-  y no afecta a las demás cajas.
+  completa marcada COMANDA se imprimen en un único trabajo. En rollos de 58 y 80 mm,
+  la comanda empieza con 2 cm en blanco para facilitar el corte después del ticket
+  o del talón. La opción se sincroniza y no afecta a las demás cajas.
 - Cada caja tiene un responsable hasta el cierre. Si se interrumpe la conexión o cierra
   sesión, al volver a ingresar recupera su turno. El panel de cajas muestra quién atiende.
   Un turno que cruza la medianoche conserva su apertura y se cierra a la hora real.
-- El **cierre definitivo** lo hace siempre un administrador desde su propia cuenta.
-  Si atiende una caja, puede cerrarla directamente desde su turno.
-- Cuando el cajero termina su turno, hace un **cierre temporal** y separa el
-  efectivo en dos bolsas (recaudación = ventas y cobros; cambio = saldo inicial y
-  agregados) y se imprimen el resumen marcado «CIERRE TEMPORAL» y un ticket para cada
-  bolsa. La caja queda en cero (movimiento «Cierre temporal») y libre; el siguiente
-  cajero abre su propio turno sin heredar la apertura ni los números del anterior.
-  El administrador ve los temporales pendientes en Caja, en Inicio y en la campana;
-  cuenta cada bolsa y lo cierra en forma definitiva sin tocar la caja que sigue
-  trabajando. Los retiros del día se descuentan primero de la recaudación.
+- Administración y Supervisión hacen el **cierre definitivo** desde sus propias cuentas
+  y dentro de las bocas asignadas. Si atienden una caja pueden cerrarla directamente.
+- En el **cierre temporal** de cualquier boca, el cajero cuenta la recaudación y el
+  cambio por separado y declara cuánto pone en cada bolsa. Puede controlar los cobros
+  por QR, planilla y los demás medios sin efectivo, incluso la parte correspondiente
+  de cada pago combinado. El resumen impreso y los tickets de las bolsas llevan los
+  importes declarados. El efectivo esperado y las diferencias quedan para quienes
+  hacen el cierre definitivo. En «Mi caja» y «Mis ventas» el cajero puede revisar
+  las operaciones individuales sin ver el saldo acumulado ni el total vendido.
+  La caja queda libre y en cero. El siguiente cajero abre su propio turno con su
+  propio cambio. En Caja, Administración o Supervisión recibe las bolsas y hace el
+  cierre definitivo sin tocar la caja que sigue trabajando. Los retiros del día
+  se descuentan primero de la recaudación.
 - En Usuarios se delega «Anular tickets». El permiso histórico «Cerrar caja» ya no
   habilita el cierre definitivo.
 - El saldo de apertura fija el **fondo de cambio** del período abierto (lo que quedó del
@@ -239,11 +243,27 @@ En **Recepción de Miramar** cada venta identifica a la persona.
    planilla aparte. La venta se registra aun si la persona tiene cupo cero
    o no tiene habilitadas las órdenes de compra. Si se combina con **Saldo**, se identifica al huésped
    elegido y sólo la parte de saldo se debita de su estadía.
-3. Al cobrar o reimprimir salen juntos el **original para Recepción** y el
+3. Elegí **Descuento Turismo** por lo que la persona ya pagó en otra
+   departamental. Ese importe no ingresa en efectivo, no consume cupo y
+   queda fuera de las planillas de Recepción. Si pagó allí sólo una parte,
+   dividí el cobro y elegí el otro medio para el resto.
+4. Al cobrar o reimprimir salen juntos el **original para Recepción** y el
    **duplicado para la persona**. En **Gestión → Bocas y cajas → caja de Recepción
    → Papel del ticket** elegí A5 (predeterminado, un ejemplar por hoja) o A4
    (ambos en una hoja si entran). Usá el mismo papel en la impresora e impresión
    a una cara. La comanda de preparación, si se activa, es adicional.
+
+Al hacer el **cierre definitivo de Recepción**, después del resumen de caja
+se abre la impresión del **listado de ventas** en A4. Para volver a imprimir
+sólo el listado, abrí **Caja → Cierres de caja**, elegí el cierre y tocá
+**Imprimir ventas**. Para elegir un día o un período, usá **Caja → Ventas de
+Recepción**. Ambas opciones están disponibles para Administración y para
+Supervisión de esa boca.
+
+Cada renglón identifica el ticket interno, la fecha, la persona y el medio
+de pago. Los pagos combinados se desglosan en el mismo renglón. Las ventas
+anuladas figuran en cero. El total corresponde a las ventas de la boca y
+no incluye los ajustes de caja ni los recibos de Reservas y estadías.
 
 Para preparar la liquidación de estas planillas, Administración puede
 elegir el período en **Estadísticas → Ventas** y filtrar por **Comprador →
@@ -251,6 +271,11 @@ Planilla de Recepción**. El CSV incluye DNI o legajo y el importe por
 planilla, incluso en ventas mixtas. Las anuladas aportan cero a esa columna.
 También se incluyen las planillas de Recepción emitidas con ficha antes de
 este cambio que aún no se habían liquidado en **Gestión → Afiliados**.
+
+Para cotejar lo pagado en otras departamentales, en **Estadísticas → Ventas**
+filtrá por **Forma de pago → Descuento Turismo**. La columna **Descuento Turismo**
+en pantalla y en los CSV suma sólo esa parte de cada venta, incluso en pagos
+combinados. Las anuladas quedan en cero en esa columna.
 
 En **Comedor y las demás bocas de venta de Miramar**, elegí **Orden de compra**
 y buscá al afiliado por su DNI o legajo. Administración habilita la orden y
@@ -298,10 +323,10 @@ pendiente. El descuento de haberes siempre queda pendiente de la departamental.
 - **Relevo sin cierre**: si alguien dejó una caja abierta, quien llega puede tomarla
   (`POST /sesion/puesto` con `relevo: true`, previa confirmación en pantalla). Un turno
   vacío sólo se libera. Si tuvo ventas o movimientos se asienta un cierre temporal «por
-  relevo» (`predio_cierre.autorizacion = "RELEVO"`) sin contar: todo el efectivo esperado
-  pasa a una única bolsa que guarda quien llega, con su ticket; la caja queda en $ 0 y
-  Administración o Supervisión la recibe y hace el cierre definitivo como con cualquier
-  temporal (aviso en la campana). Las anulaciones pendientes frenan el relevo.
+  relevo» (`predio_cierre.autorizacion = "RELEVO"`). Quien llega guarda todo el efectivo
+  en una única bolsa sin contar, con un ticket de identificación sin importe.
+  La caja queda en $ 0. Administración o Supervisión recibe la bolsa y hace el cierre
+  definitivo como con cualquier temporal. Las anulaciones pendientes frenan el relevo.
   - Como nadie contó, ese cierre no guarda `efectivo_contado` ni `diferencia` (quedan
     vacíos; `efectivo_ventas` es lo que debería haber en la bolsa). En el listado de
     cierres figura como «Relevo sin cierre» y recién muestra «Contado» y «Diferencia»

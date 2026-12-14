@@ -56,8 +56,16 @@ test("el cajero cierra en forma temporal, el siguiente arranca de cero y el admi
 
   const previa = await get(ana, "/caja/cierre/previa");
   assert.equal(previa.puede_temporal, true);
-  assert.equal(previa.resumen.saldo_esperado, 1450);
-  assert.deepEqual(previa.resumen.efectivo, {
+  assert.deepEqual(previa.resumen, {
+    ultimo_cierre: null, ventas_cantidad: 2, ventas_anuladas: 0, ventas_por_forma: [{ forma_pago: "QR", cantidad: 1, total: 100 }],
+  });
+  const estadoAna = await get(ana, "/caja/estado");
+  assert.deepEqual(estadoAna.resumen, previa.resumen);
+  assert.deepEqual(estadoAna.turno, { cantidad: 2 });
+  assert.deepEqual((await get(ana, "/inicio")).turno, { ventas: 2 });
+  const arqueo = await get(admin, "/caja/cierre/previa", { caja_id: caja.id });
+  assert.equal(arqueo.resumen.saldo_esperado, 1450);
+  assert.deepEqual(arqueo.resumen.efectivo, {
     saldo_inicial: 1000, agregados: 200, cambio: 1200, ventas: 300, anulaciones: 0, otros_cobros: 0, cobros: 300, retiros: 50,
     esperado_ventas: 250, esperado_cambio: 1200,
   });
@@ -71,8 +79,10 @@ test("el cajero cierra en forma temporal, el siguiente arranca de cero y el admi
     turno_id: previa.turno.id, ultimo_cierre_id: null,
   });
   assert.equal(cierre.tipo, "TEMPORAL");
-  assert.equal(cierre.diferencia, -10);
+  assert.equal(cierre.diferencia, undefined);
+  assert.doesNotMatch(cierre.mensaje, /faltante|sobrante|diferencia/i);
   const fila = await db.get("SELECT * FROM predio_cierre WHERE id = ?", [cierre.id]);
+  assert.equal(Number(fila.diferencia), -10);
   assert.equal(fila.tipo, "TEMPORAL");
   assert.equal(fila.estado, "PENDIENTE");
   assert.equal(fila.usuario_nombre, "Ana");
@@ -98,7 +108,12 @@ test("el cajero cierra en forma temporal, el siguiente arranca de cero y el admi
   assert.equal(panel.cajas.find((c) => c.id === caja.id).temporales_pendientes, 1);
   const detalle = await get(ana, `/caja/cierres/${cierre.id}`);
   assert.equal(detalle.cierre.tipo, "TEMPORAL");
-  assert.equal(detalle.efectivo.esperado_ventas, 250);
+  assert.deepEqual(detalle.ventas_por_forma, previa.resumen.ventas_por_forma);
+  assert.equal(detalle.cierre.efectivo_ventas, 240);
+  assert.doesNotMatch(JSON.stringify(detalle), /esperado|ventas_efectivo|efectivo_detalle|ventas_detalle|ventas_total|diferencia|ingresos|egresos|1450/);
+  const gestion = await get(admin, `/caja/cierres/${cierre.id}`);
+  assert.equal(gestion.efectivo.esperado_ventas, 250);
+  assert.equal(gestion.cierre.diferencia, -10);
 
   // Lo vendido antes del cierre temporal ya no se anula.
   await assert.rejects(post(admin, `/ventas/${ventaAna.id}/anular`, { motivo: "Error" }), /caja se cerró/);
@@ -107,9 +122,9 @@ test("el cajero cierra en forma temporal, el siguiente arranca de cero y el admi
   const beto = await turnoDe(3, "Beto");
   const estadoBeto = await get(beto, "/caja/estado");
   assert.equal(estadoBeto.apertura, null);
-  assert.equal(estadoBeto.resumen.saldo_esperado, 0);
+  assert.equal(estadoBeto.resumen.saldo_esperado, undefined);
   assert.equal(estadoBeto.resumen.ventas_cantidad, 0);
-  assert.equal(estadoBeto.resumen.efectivo.saldo_inicial, 0);
+  assert.equal(estadoBeto.cambio_inicial, 0);
   assert.equal((await get(beto, "/avisos")).apertura, null);
   await vender(beto, 1, "EFECTIVO");
 
@@ -125,7 +140,7 @@ test("el cajero cierra en forma temporal, el siguiente arranca de cero y el admi
   assert.equal(Number(cerrado.recibido_cambio), 1190);
   await assert.rejects(post(admin, `/caja/cierres/${cierre.id}/definitivo`, { recibido_ventas: 240, recibido_cambio: 1190 }), { codigo: "CIERRE_YA_DEFINITIVO" });
   const estadoDespues = await get(beto, "/caja/estado");
-  assert.equal(estadoDespues.resumen.saldo_esperado, 100);
+  assert.equal((await get(admin, "/caja/estado", { caja_id: caja.id })).resumen.saldo_esperado, 100);
   assert.equal(estadoDespues.resumen.ventas_cantidad, 1);
   assert.equal((await db.get("SELECT estado FROM predio_turno WHERE id = ?", [beto.sesion.turno_id])).estado, "ABIERTO");
   assert.equal((await get(admin, "/avisos")).cierres_temporales, 0);
@@ -134,6 +149,39 @@ test("el cajero cierra en forma temporal, el siguiente arranca de cero y el admi
   assert.equal(pendientes.total, 0);
   const todos = await get(admin, "/listados/cierres");
   assert.equal(todos.filas.find((f) => f.id === cierre.id).tipo, "TEMPORAL_CERRADO");
+});
+
+test("el arqueo no se expone por movimientos, listados ni exportaciones del cajero", async (t) => {
+  const { admin, caja, post, get, turnoDe, vender } = await escenario(t);
+  const ana = await turnoDe(2, "Ana");
+  const antigua = await get(ana, "/caja/cierre/previa");
+  await vender(ana, 2, "EFECTIVO");
+  await vender(ana, 3, "QR");
+  const ingreso = await post(ana, "/caja/ingreso", { importe: 50, observaciones: "Cambio" });
+  assert.equal(ingreso.saldo, undefined);
+  const bolsas = { efectivo_ventas: 190, efectivo_cambio: 50 };
+  await assert.rejects(post(ana, "/caja/cierre/temporal", { ...bolsas, revision: antigua.revision }), /cambiaron/);
+  const movimientos = await get(ana, "/listados/caja", { f_vista: "abiertos" });
+  assert.equal(movimientos.totales, null);
+  assert.ok(movimientos.filas.length && movimientos.filas.every(m => m.saldo === undefined));
+  const enEfectivo = await get(ana, "/listados/ventas", { f_forma_pago: "EFECTIVO" });
+  assert.equal(enEfectivo.filas[0].total, 200, "se conserva el ticket individual");
+  assert.equal(enEfectivo.totales.total, undefined);
+  for (const lista of ["caja", "ventas"]) {
+    assert.deepEqual((await get(ana, "/listados/" + lista + "/meta")).resumen, []);
+    await assert.rejects(get(ana, "/listados/" + lista, { formato: "csv", modo: "resumen" }), /no tiene resumen/);
+  }
+  const cierre = await post(ana, "/caja/cierre/temporal", bolsas);
+  const beto = await turnoDe(3, "Beto");
+  await assert.rejects(get(beto, "/listados/cierres", { formato: "csv" }), { status: 403 });
+  assert.doesNotMatch((await get(beto, "/listados/caja", { formato: "csv" })).csv, /Saldo|Faltante|Sobrante/);
+  const movimientosGestion = await get(admin, "/listados/caja", { f_caja: caja.id });
+  assert.ok(movimientosGestion.filas.some(m => m.saldo === 250));
+  assert.ok(movimientosGestion.filas.some(m => /Faltante/.test(m.observaciones)));
+  await post(admin, `/caja/cierres/${cierre.id}/definitivo`, { recibido_ventas: 190, recibido_cambio: 50 });
+  const copia = await get(beto, `/caja/cierres/${cierre.id}`);
+  assert.equal(copia.cierre.estado, "CERRADO");
+  assert.doesNotMatch(JSON.stringify(copia), /esperado|diferencia|ventas_total|ventas_detalle|efectivo_detalle/);
 });
 
 test("un supervisor opera y cierra su caja sin reingresar la contraseña, dentro de sus bocas", async (t) => {
@@ -287,14 +335,16 @@ test("después de un temporal, el administrador carga el cambio a distancia sin 
   const estado = await get(beto, "/caja/estado");
   assert.equal(estado.apertura.importe, 500);
   assert.equal(estado.apertura.verificacion, "PENDIENTE");
-  assert.equal(estado.resumen.saldo_esperado, 600, "los $100 de la venta siguen en la caja");
-  assert.equal(estado.resumen.efectivo.saldo_inicial, 500);
-  assert.equal(estado.resumen.efectivo.ventas, 100);
+  assert.equal(estado.cambio_inicial, 500);
+  const resumen = (await get(admin, "/caja/estado", { caja_id: caja.id })).resumen;
+  assert.equal(resumen.saldo_esperado, 600, "los $100 de la venta siguen en la caja");
+  assert.equal(resumen.efectivo.saldo_inicial, 500);
+  assert.equal(resumen.efectivo.ventas, 100);
   assert.equal((await get(beto, "/avisos")).apertura.verificacion, "PENDIENTE");
   const auditoria = await db.all("SELECT accion FROM predio_auditoria WHERE accion LIKE '%saldo de apertura%' OR accion = 'Saldo de apertura' ORDER BY id");
   assert.deepEqual(auditoria.map((a) => a.accion), ["Saldo de apertura", "Saldo de apertura"], "la del relevo es una apertura nueva, no una corrección");
   // Si la corrige mientras sigue el turno, sí es una corrección y ajusta sólo el cambio.
   await post(admin, "/caja/apertura", { caja_id: caja.id, importe: 800 });
-  assert.equal((await get(beto, "/caja/estado")).resumen.saldo_esperado, 900);
+  assert.equal((await get(admin, "/caja/estado", { caja_id: caja.id })).resumen.saldo_esperado, 900);
   assert.equal((await db.get("SELECT accion FROM predio_auditoria WHERE accion LIKE 'Corrección%' ORDER BY id DESC LIMIT 1")).accion, "Corrección del saldo de apertura");
 });

@@ -109,6 +109,8 @@
     var p = new Papel(datos.ancho);
     var v = datos.venta, e = datos.empresa || {};
     var preparacion = marca === "COMANDA - PREPARACION";
+    // Cinco renglones de 4 mm después de la marca de corte del ticket o talón.
+    if (preparacion) p.lineas.push("", "", "", "", "");
     encabezado(p, e, v, marca);
     var forma = P.FORMAS[v.forma_pago] || v.forma_pago;
     if (talon && v.forma_pago !== "MIXTO") forma = talon.orden ? P.FORMAS.ORDEN_COMPRA : "DESCUENTO";
@@ -228,7 +230,7 @@
 
   // Ticket de una bolsa del cierre temporal: va adentro de la bolsa, con los billetes.
   function etiquetaBolsa(datos, cual, ancho, corte) {
-    var c = datos.cierre, e = datos.empresa || {}, ef = datos.efectivo || {};
+    var c = datos.cierre, e = datos.empresa || {};
     var ventas = cual === "ventas";
     var p = new Papel(ancho);
     encabezado(p, e, c, "BOLSA " + (ventas ? "1" : "2") + " DE 2");
@@ -236,22 +238,9 @@
     p.separar();
     datosDelCierre(p, c);
     p.separar();
-    if (ventas) {
-      p.par("VENTAS EN EFECTIVO", P.f.pesos(ef.ventas || 0));
-      if (Number(ef.anulaciones)) p.par("ANULACIONES", negativo(ef.anulaciones));
-      if (Number(ef.otros_cobros)) p.par("OTROS COBROS", P.f.pesos(ef.otros_cobros));
-      if (Number(ef.retiros)) p.par("RETIROS DEL DIA", negativo(ef.retiros));
-    } else {
-      p.par("SALDO INICIAL", P.f.pesos(ef.saldo_inicial || 0));
-      if (Number(ef.agregados)) p.par("AGREGADOS EN EL DIA", P.f.pesos(ef.agregados));
-    }
-    var esperado = Number(ventas ? c.esperado_ventas : c.esperado_cambio) || 0;
     var declarado = Number(ventas ? c.efectivo_ventas : c.efectivo_cambio) || 0;
-    p.par("ESPERADO EN LA BOLSA", P.f.pesos(esperado));
-    p.separar();
     p.texto("EN ESTA BOLSA", "centro");
     p.texto(P.f.pesos(declarado), "centro");
-    lineaDiferencia(p, declarado - esperado);
     if (c.estado === "CERRADO") {
       var recibido = ventas ? c.recibido_ventas : c.recibido_cambio;
       p.separar();
@@ -266,26 +255,14 @@
     return p.terminar(corte ? "cierre.corte" : "cierre");
   }
 
-  // Ticket de la bolsa única de un relevo sin cierre: todo el efectivo que esperaba el
-  // sistema, sin contar. Lo guarda quien tomó la caja hasta que Administración lo recibe.
+  // Nadie contó la bolsa de relevo. Se identifica sin imprimir un importe.
   function etiquetaRelevo(datos, ancho, corte) {
-    var c = datos.cierre, e = datos.empresa || {}, ef = datos.efectivo || {};
+    var c = datos.cierre, e = datos.empresa || {};
     var p = new Papel(ancho);
     encabezado(p, e, c, "BOLSA UNICA - SIN CONTAR");
     p.texto("RELEVO SIN CIERRE", "centro");
     p.separar();
     datosDelCierre(p, c);
-    p.separar();
-    p.par("SALDO INICIAL", P.f.pesos(ef.saldo_inicial || 0));
-    if (Number(ef.agregados)) p.par("AGREGADOS EN EL DIA", P.f.pesos(ef.agregados));
-    p.par("VENTAS EN EFECTIVO", P.f.pesos(ef.ventas || 0));
-    if (Number(ef.anulaciones)) p.par("ANULACIONES", negativo(ef.anulaciones));
-    if (Number(ef.otros_cobros)) p.par("OTROS COBROS", P.f.pesos(ef.otros_cobros));
-    if (Number(ef.retiros)) p.par("RETIROS DEL DIA", negativo(ef.retiros));
-    p.separar();
-    p.texto("EFECTIVO ESPERADO EN ESTA BOLSA", "centro");
-    p.texto(P.f.pesos(c.efectivo_ventas), "centro");
-    p.texto("NADIE LO CONTO TODAVIA", "centro");
     p.separar();
     if (c.estado === "CERRADO") {
       p.texto("RECIBIDA POR: " + (c.definitivo_usuario_nombre || ""));
@@ -301,13 +278,17 @@
   function resumenCierre(datos, ancho) {
     var c = datos.cierre, e = datos.empresa || {}, ef = datos.efectivo;
     var temporal = c.tipo === "TEMPORAL";
+    // Aun con los datos completos de gestión, reimprimir un temporal pendiente
+    // genera el mismo papel que recibió quien declaró las bolsas.
+    var control = c.saldo_esperado != null && (!temporal || c.estado === "CERRADO");
     var relevo = esRelevo(c);
     var p = new Papel(ancho);
-    encabezado(p, e, c, relevo ? "*** RELEVO SIN CIERRE ***" : temporal ? "*** CIERRE TEMPORAL ***" : "CIERRE DE CAJA");
+    var marca = relevo ? "*** RELEVO SIN CIERRE ***" : temporal ? "*** CIERRE TEMPORAL ***" : "CIERRE DE CAJA";
+    encabezado(p, e, c, temporal && c.estado === "CERRADO" ? "*** CIERRE DEFINITIVO ***" : marca);
     datosDelCierre(p, c);
     estadoDelCierre(p, c);
     p.separar();
-    if (ef) {
+    if (control && ef) {
       p.texto("EFECTIVO DE CAMBIO");
       p.par("SALDO INICIAL", P.f.pesos(ef.saldo_inicial));
       p.par("AGREGADOS EN EL DIA", P.f.pesos(ef.agregados));
@@ -319,17 +300,18 @@
       if (Number(ef.otros_cobros)) p.par("OTROS COBROS", P.f.pesos(ef.otros_cobros));
       p.par("TOTAL VENTAS Y COBROS", P.f.pesos(ef.cobros));
       if (Number(ef.retiros)) { p.separar(); p.par("RETIROS DEL DIA", negativo(ef.retiros)); }
-    } else {
+    } else if (control) {
       p.par("SALDO INICIAL", P.f.pesos(c.saldo_inicial));
       p.par("INGRESOS", P.f.pesos(c.ingresos));
       p.par("EGRESOS", P.f.pesos(c.egresos));
     }
-    p.separar();
-    p.par("EFECTIVO ESPERADO", P.f.pesos(c.saldo_esperado));
+    if (control) {
+      p.separar();
+      p.par("EFECTIVO ESPERADO", P.f.pesos(c.saldo_esperado));
+    }
     if (relevo) {
-      p.par("BOLSA UNICA SIN CONTAR", P.f.pesos(c.efectivo_ventas));
-      p.par("QUEDA EN CAJA", P.f.pesos(0));
-      if (c.estado === "CERRADO") {
+      p.texto("BOLSA UNICA SIN CONTAR");
+      if (control) {
         p.separar();
         p.texto("RECIBIDO EN EL CIERRE DEFINITIVO");
         p.par("BOLSA UNICA", P.f.pesos(c.recibido_ventas));
@@ -340,9 +322,8 @@
       p.par("BOLSA 1 RECAUDACION", P.f.pesos(c.efectivo_ventas));
       p.par("BOLSA 2 CAMBIO", P.f.pesos(c.efectivo_cambio));
       p.par("TOTAL EN LAS BOLSAS", P.f.pesos(c.efectivo_contado));
-      lineaDiferencia(p, c.diferencia);
-      p.par("QUEDA EN CAJA", P.f.pesos(0));
-      if (c.estado === "CERRADO") {
+      if (control) {
+        lineaDiferencia(p, c.diferencia);
         p.separar();
         p.texto("RECIBIDO EN EL CIERRE DEFINITIVO");
         p.par("BOLSA 1 RECAUDACION", P.f.pesos(c.recibido_ventas));
@@ -350,15 +331,17 @@
         lineaDiferencia(p, c.diferencia_recepcion, "VS. DECLARADO:");
         if (c.observaciones_definitivo) p.texto("OBS.: " + c.observaciones_definitivo);
       }
-    } else {
+    } else if (control) {
       p.par("EFECTIVO CONTADO", P.f.pesos(c.efectivo_contado));
       lineaDiferencia(p, c.diferencia);
       p.par("RETIRO", P.f.pesos(c.retiro));
       p.par("QUEDA EN CAJA", P.f.pesos(c.queda_en_caja));
     }
     p.separar();
-    p.par("VENTAS (" + c.ventas_cantidad + ")", P.f.pesos(c.ventas_total));
+    if (control) p.par("VENTAS (" + c.ventas_cantidad + ")", P.f.pesos(c.ventas_total));
+    else p.texto("VENTAS (" + c.ventas_cantidad + ")");
     (datos.ventas_por_forma || []).forEach(function (v) {
+      if (!control && (v.forma_pago === "EFECTIVO" || v.forma_pago === "MIXTO")) return;
       p.par((P.FORMAS[v.forma_pago] || v.forma_pago) + " (" + v.cantidad + ")", P.f.pesos(v.total));
     });
     if (c.observaciones) { p.separar(); p.texto("OBSERVACIONES: " + c.observaciones); }
@@ -377,6 +360,8 @@
     // Cada bolsa sale en su propio papel; el primero arranca donde está el rollo.
     if (opciones.bolsas && esRelevo(c)) partes.push(etiquetaRelevo(datos, ancho, partes.length > 0));
     else if (opciones.bolsas && c.tipo === "TEMPORAL") partes.push(etiquetaBolsa(datos, "ventas", ancho, partes.length > 0), etiquetaBolsa(datos, "cambio", ancho, true));
-    return imprimir(partes, ancho, (esRelevo(c) ? "Relevo sin cierre " : c.tipo === "TEMPORAL" ? "Cierre temporal " : "Cierre ") + c.id);
+    var titulo = esRelevo(c) ? "Relevo sin cierre " : c.tipo === "TEMPORAL" ? "Cierre temporal " : "Cierre ";
+    if (c.estado === "CERRADO" && opciones.resumen !== false) titulo = "Cierre definitivo ";
+    return imprimir(partes, ancho, titulo + c.id);
   };
 })();

@@ -57,11 +57,30 @@ test("comanda imprime cliente y preparación completos en un único trabajo", as
   assert.match(texto(s.trabajos[0].head), /page-break-before: always/);
 });
 
+for (const ancho of [58, 80]) {
+  test("la comanda deja 20 mm desde la marca de corte en rollo de " + ancho + " mm", async () => {
+    const s = impresora();
+    await s.P.imprimirTicket({ ...ticket, ancho, imprimir_comanda: true });
+    await s.P.imprimirTicket({ ...ticket, ancho, orden_compra: true, venta: { ...ticket.venta, forma_pago: "ORDEN_COMPRA" } },
+      { comanda: true, reimpresion: true });
+    assert.equal(s.trabajos.length, 2);
+    for (const doc of s.trabajos) {
+      assert.match(texto(doc.head), /\/4mm .*white-space: pre/);
+      const copias = partes(doc);
+      const comanda = copias.pop();
+      assert.match(comanda, /^\n{5}AJB-GESTION/);
+      for (const copia of copias) assert.match(copia, /^AJB-GESTION/);
+      verificarPapel([...copias, comanda], ancho === 58 ? 32 : 40);
+    }
+  });
+}
+
 test("con comanda apagada imprime una sola copia del ticket", async () => {
   const s = impresora();
   await s.P.imprimirTicket({ ...ticket, venta: { ...ticket.venta, codigo_pago: "0001" }, imprimir_comanda: false });
   assert.equal(s.trabajos.length, 1);
   const contenido = texto(s.trabajos[0].body);
+  assert.match(contenido, /^AJB-GESTION/);
   assert.doesNotMatch(contenido, /COMANDA/);
   assert.match(contenido, /CODIGO DE PAGO: 0001/);
   assert.equal(contenido.split("MILANESA CON GUARNICION").length - 1, 1);
@@ -95,6 +114,18 @@ const recepcion = {
     { descripcion: "Carbón", cantidad: 1.25, unidad: "KG", precio_unitario: 2000, subtotal: 2500 },
   ],
 };
+
+test("Descuento Turismo se indica en ambos ejemplares sin pedir autorización de haberes", async () => {
+  const s = impresora();
+  await s.P.imprimirTicket({ ...recepcion, venta: { ...recepcion.venta, importe_haberes: null },
+    pagos: [{ forma: "DESCUENTO_TURISMO", importe: 4500 }, { forma: "EFECTIVO", importe: 2000 }] });
+  const copias = partes(s.trabajos[0]);
+  assert.equal(copias.length, 2);
+  for (const copia of copias) {
+    assert.match(copia, /Descuento Turismo \$ 4\.?500,00 · Efectivo \$ 2\.?000,00/);
+    assert.doesNotMatch(copia, /Autorizo|Descuento por planilla|DESCUENTO_TURISMO/);
+  }
+});
 
 test("Recepción imprime en un solo trabajo el original para Recepción y el duplicado para la persona en dos A5 por defecto", async () => {
   const s = impresora();
@@ -305,6 +336,31 @@ test("el papel angosto corta por palabra y conserva los tres valores cuando exce
   assert.match(cliente, /ACONDICIONADOR SEDAL BALANCE\nSACHET\nCANTIDAD +88888\.125\nIMP\.UNIT\. +12\.345\.678,99\nIMP\.TOTAL +1\.097\.380\.353\.935,74/);
 });
 
+test("la hoja A4 de Recepción separa los medios en un renglón por ticket y deja las anuladas en cero", async () => {
+  const { P, trabajos } = impresora();
+  const datos = {
+    empresa: ticket.empresa, cierre: { id: 47, fecha: ticket.venta.fecha, caja: "Caja 1" }, confirmadas: 1, total: 1000,
+    ventas: [
+      { id: 13, nombre: "Lucía Ruiz", fecha: ticket.venta.fecha, legajo: "L-44", total: 1000,
+        pagos: [{ forma: "EFECTIVO", importe: 200 }, { forma: "DESCUENTO_TURISMO", importe: 800 }] },
+      { id: 14, nombre: "José Sol", fecha: ticket.venta.fecha, dni: "30111444", total: 1777, anulada: true,
+        pagos: [{ forma: "QR", importe: 1777 }] },
+    ],
+    por_forma: [{ forma: "EFECTIVO", total: 200 }, { forma: "DESCUENTO_TURISMO", total: 800 }],
+  };
+  await P.imprimirVentasRecepcion(datos);
+  assert.equal(trabajos.length, 1);
+  assert.match(texto(trabajos[0].head), /size: A4 portrait/);
+  const hoja = texto(trabajos[0].body);
+  assert.match(hoja, /Ventas de Recepción Caja 1 · Cierre N° 47/);
+  assert.match(hoja, /000013 .*L-44 Lucía Ruiz Efectivo 200,00 Descuento Turismo 800,00 200,00 800,00 1\.000,00/);
+  assert.match(hoja, /000014 .*30\.111\.444 José Sol ANULADA QR 0,00 0,00 0,00/);
+  assert.match(hoja, /1 confirmada · 1 anulada 200,00 800,00 1\.000,00/);
+  assert.doesNotMatch(hoja, /1\.777|Efectivo esperado/);
+  await P.imprimirVentasRecepcion({ ...datos, cierre: null, desde: "2026-11-05", hasta: "2026-11-05" });
+  assert.match(texto(trabajos[1].body), /Del 05\/11\/2026 al 05\/11\/2026/);
+});
+
 test("el cierre respeta el ancho de la caja y conserva importes, observaciones y firmas", async () => {
   const s = impresora();
   await s.P.imprimirCierre({ ancho: 58, empresa: ticket.empresa,
@@ -339,18 +395,19 @@ test("el cierre temporal imprime el resumen marcado y un ticket por bolsa, en pa
     assert.equal(s.trabajos[0].body.hijos[0].hijos.length, 3);
     assert.match(resumen, /\*\*\* CIERRE TEMPORAL \*\*\*/);
     assert.match(resumen, /FALTA EL CIERRE DEFINITIVO/);
-    assert.match(resumen, /TOTAL CAMBIO +\$ 1\.200,00/);
-    assert.match(resumen, /TOTAL VENTAS Y COBROS +\$ 300,00/);
-    assert.match(resumen, /FALTANTE +\$ 10,00/);
+    assert.match(resumen, /TOTAL EN LAS BOLSAS +\$ 1\.440,00/);
+    assert.match(resumen, /QR \(1\) +\$ 100,00/);
+    for (const papel of [resumen, ventas, cambio]) {
+      assert.doesNotMatch(papel, /ESPERADO|FALTANTE|SOBRANTE|DIFERENCIA|VENTAS EN EFECTIVO|TOTAL CAMBIO|SALDO INICIAL +\$|EFECTIVO \(1\)/);
+      assert.doesNotMatch(papel, /\$ (?:1\.450|250|300|400|1\.000),00/);
+    }
     assert.match(ventas, /BOLSA 1 DE 2/);
     assert.match(ventas, /RECAUDACION/);
     assert.match(ventas, /CERRO: ANA/);
     assert.match(ventas, /TURNO DESDE: 05\/11\/2026 08:00/);
-    assert.match(ventas, /ESPERADO EN LA BOLSA +\$ 250,00/);
     assert.match(ventas, /EN ESTA BOLSA\n +\$ 240,00/);
     assert.match(cambio, /BOLSA 2 DE 2/);
-    assert.match(cambio, /SALDO INICIAL +\$ 1\.000,00/);
-    assert.match(cambio, /SIN DIFERENCIA/);
+    assert.match(cambio, /EN ESTA BOLSA\n +\$ 1\.200,00/);
     // Sólo las bolsas: el primer papel no fuerza un corte antes.
     const s2 = impresora();
     s2.P.f.fechaHora = () => "05/11/2026 08:00";
@@ -358,5 +415,19 @@ test("el cierre temporal imprime el resumen marcado y un ticket por bolsa, en pa
     assert.equal(s2.trabajos[0].body.hijos[0].hijos.length, 2);
     assert.equal(s2.trabajos[0].body.hijos[0].hijos[0].nombre, "pre.cierre");
     assert.equal(s2.trabajos[0].body.hijos[0].hijos[1].nombre, "pre.cierre.corte");
+    const relevo = { ...datos.cierre, autorizacion: "RELEVO", efectivo_ventas: 1450, efectivo_cambio: 0 };
+    await s.P.imprimirCierre({ ...datos, cierre: relevo }, { bolsas: true });
+    const [resumenRelevo, bolsa] = partes(s.trabajos[1]);
+    assert.match(bolsa, /BOLSA UNICA - SIN CONTAR/);
+    assert.doesNotMatch(bolsa, /\$/);
+    assert.doesNotMatch(resumenRelevo, /ESPERADO|DIFERENCIA|1\.450,00/);
+    const recibido = { ...datos.cierre, estado: "CERRADO", recibido_ventas: 240, recibido_cambio: 1200, diferencia_recepcion: 0 };
+    await s.P.imprimirCierre({ ...datos, cierre: recibido });
+    const [definitivo] = partes(s.trabajos[2]);
+    assert.match(definitivo, /\*\*\* CIERRE DEFINITIVO \*\*\*/);
+    assert.equal(s.trabajos[2].title, "Cierre definitivo 7");
+    assert.match(definitivo, /EFECTIVO ESPERADO +\$ 1\.450,00/);
+    assert.match(definitivo, /TOTAL VENTAS Y COBROS +\$ 300,00/);
+    assert.match(definitivo, /FALTANTE +\$ 10,00/);
   }
 });

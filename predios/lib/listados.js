@@ -25,6 +25,7 @@ const FORMAS_PAGO = [
   { valor: "TARJETA_CREDITO", texto: "Tarjeta de crédito" },
   { valor: "TRANSFERENCIA", texto: "Transferencia" },
   { valor: "DESCUENTO", texto: "Descuento por planilla" },
+  { valor: "DESCUENTO_TURISMO", texto: "Descuento Turismo" },
   { valor: "ORDEN_COMPRA", texto: "Orden de compra" },
 ];
 const MOTIVOS_BAJA = [
@@ -728,6 +729,25 @@ const VENTAS_PLANILLA_RECEPCION = {
   resumen: { ...L.ventas.resumen, medidas: [...L.ventas.resumen.medidas, SUMA_PLANILLA] },
 };
 
+// El filtro de Turismo también debe encontrar pagos combinados. Sólo se une
+// la parte elegida (una por venta). El importe del ticket queda para cotejar.
+function ventasConTurismo(def) {
+  const importe = {
+    clave: "importe_turismo", titulo: "Descuento Turismo", tipo: "money", oculta: true,
+    visibleConFiltro: { clave: "forma_pago", valor: "DESCUENTO_TURISMO" },
+    expr: "CASE WHEN v.estado = 'CONFIRMADA' THEN pt.importe ELSE 0 END",
+  };
+  const suma = { ...importe, expr: `SUM(${importe.expr})` };
+  return {
+    ...def,
+    from: def.from + " JOIN predio_venta_pago pt ON pt.predio_id = v.predio_id AND pt.venta_id = v.id",
+    filtros: def.filtros.map(f => f.clave === "forma_pago" ? { ...f, expr: "pt.forma" } : f),
+    columnas: [...def.columnas, importe],
+    totales: [...def.totales, suma],
+    resumen: { ...def.resumen, medidas: [...def.resumen.medidas, suma] },
+  };
+}
+
 // Recibos y notas de crédito de la recepción (lib/comprobantes.js). El importe de una nota de crédito
 // va en negativo para que el total del filtro sea lo cobrado neto.
 const TIPOS_COMPROBANTE = [{ valor: "RECIBO", texto: "Recibo" }, { valor: "NOTA_CREDITO", texto: "Nota de crédito" }];
@@ -936,6 +956,7 @@ L.conteos = {
 };
 
 L.cierres = {
+  roles: ROLES_GESTION,
   titulo: "Cierres de caja",
   from: `predio_cierre ci
     JOIN predio_caja c ON c.predio_id = ci.predio_id AND c.id = ci.caja_id
@@ -1411,6 +1432,24 @@ function convertirValor(col, v) {
   return v;
 }
 
+// En «Mi caja» y «Mis ventas» se puede revisar cada operación. El saldo
+// acumulado, los totales y el CSV resumido permitirían ver el arqueo antes
+// de declarar las bolsas. Usar el mismo alcance al exportar y al mostrar.
+function listadoPorRol(ctx, nombre, def) {
+  if (ROLES_GESTION.includes(ctx.usuario?.rol)) return def;
+  if (nombre === "ventas") return { ...def, totales: def.totales.filter(t => t.clave !== "total"), resumen: null };
+  if (nombre !== "caja") return def;
+  return {
+    ...def,
+    // Las diferencias se asientan como OTROS al cerrar. En el relevo, el
+    // retiro automático no corresponde a una declaración de efectivo.
+    where: `NOT (m.concepto = 'OTROS' AND m.cierre_id IS NOT NULL AND m.fecha = ci.fecha
+        AND (ci.diferencia IS NULL OR ci.diferencia = CASE WHEN m.tipo = 'INGRESO' THEN m.importe ELSE -m.importe END))
+      AND (m.concepto <> 'CIERRE_TEMPORAL' OR COALESCE(ci.autorizacion, '') <> 'RELEVO')`,
+    columnas: def.columnas.filter(c => c.clave !== "saldo"), totales: [], resumen: null,
+  };
+}
+
 async function ejecutar(ctx, nombre, query = {}) {
   let def = L[nombre];
   if (nombre === "ventas" && [PLANILLA_RECEPCION.valor, "planilla_manual"].includes(String(query.f_afiliado))) {
@@ -1419,6 +1458,11 @@ async function ejecutar(ctx, nombre, query = {}) {
     ctx = { ...ctx, bocasRecepcion: await OpcionesBoca.bocasRecepcion(ctx.db, ctx) };
     def = VENTAS_PLANILLA_RECEPCION;
   }
+  if (nombre === "ventas" && query.f_forma_pago === "DESCUENTO_TURISMO") {
+    if (ctx.codigoPredio !== "MIRAMAR") throw error("Descuento Turismo sólo se usa en Recepción de Miramar.", 403);
+    def = ventasConTurismo(def);
+  }
+  def = listadoPorRol(ctx, nombre, def);
   if (!def) throw error("El listado no existe", 404);
   if (def.roles && !def.roles.includes(ctx.usuario?.rol)) throw error("No tenés permiso para ver este listado", 403);
   const db = ctx.db;
@@ -1559,11 +1603,13 @@ function aCsv(titulos, filas) {
 }
 
 function meta(ctx, nombre) {
-  const def = nombre === "ventas" && puedeVerPlanillasRecepcion(ctx) ? VENTAS_PLANILLA_RECEPCION : L[nombre];
+  let def = nombre === "ventas" && puedeVerPlanillasRecepcion(ctx) ? VENTAS_PLANILLA_RECEPCION : L[nombre];
+  if (nombre === "ventas" && ctx.codigoPredio === "MIRAMAR") def = ventasConTurismo(def);
+  def = listadoPorRol(ctx, nombre, def);
   if (!def) throw error("El listado no existe", 404);
   if (def.roles && !def.roles.includes(ctx.usuario?.rol)) throw error("No tenés permiso para ver este listado", 403);
   const admin = esAdmin(ctx);
-  const opciones = lista => lista?.filter(o => o.valor !== "ORDEN_COMPRA" || ctx.codigoPredio === "MIRAMAR")
+  const opciones = lista => lista?.filter(o => !["ORDEN_COMPRA", "DESCUENTO_TURISMO"].includes(o.valor) || ctx.codigoPredio === "MIRAMAR")
     .map(({ valor, texto }) => ({ valor, texto }));
   return {
     nombre,

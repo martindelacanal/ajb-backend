@@ -41,6 +41,10 @@
       if (estado.segunda === "DESCUENTO") estado.segunda = "SALDO";
       estado.huesped = null;
     }
+    if (!recepcion && usaTurismo()) {
+      if (estado.forma === "DESCUENTO_TURISMO") estado.forma = "EFECTIVO";
+      if (estado.segunda === "DESCUENTO_TURISMO") estado.segunda = null;
+    }
     if (!ordenCompra) {
       if (estado.forma === "ORDEN_COMPRA") estado.forma = "EFECTIVO";
       if (estado.segunda === "ORDEN_COMPRA") estado.segunda = null;
@@ -48,7 +52,9 @@
     // En Recepción la planilla se completa a mano. Sólo las órdenes de las
     // demás bocas usan el cupo que Administración asignó en Gestión.
     var formas = FORMAS.filter(function (f) { return f.valor !== "TRANSFERENCIA" || opcionesBoca.transferencia; });
-    if (recepcion) formas.push({ valor: "DESCUENTO", texto: "Descuento por planilla", icono: "planilla" });
+    if (recepcion) formas.push(
+      { valor: "DESCUENTO", texto: "Descuento por planilla", icono: "planilla" },
+      { valor: "DESCUENTO_TURISMO", texto: "Descuento Turismo", icono: "planilla" });
     if (ordenCompra) formas.push({ valor: "ORDEN_COMPRA", texto: "Orden de compra", icono: "planilla" });
     if (vista || (ordenCompra && estado.cliente && !estado.cliente.afiliado_id)) estado.cliente = null;
     if (recepcion && estado.cliente) {
@@ -703,13 +709,14 @@
     }
     function usaSaldo(){return estado.forma === "SALDO" || estado.segunda === "SALDO";}
     function usaPlanilla() { return estado.forma === "DESCUENTO" || estado.segunda === "DESCUENTO"; }
+    function usaTurismo() { return estado.forma === "DESCUENTO_TURISMO" || estado.segunda === "DESCUENTO_TURISMO"; }
     function usaOrden() { return estado.forma === "ORDEN_COMPRA" || estado.segunda === "ORDEN_COMPRA"; }
     function pideCliente() { return !usaSaldo() && (recepcion || (ordenCompra && usaOrden())); }
-    function pideCodigo() { return !estado.segunda && estado.forma !== "EFECTIVO" && !usaSaldo() && !usaPlanilla() && !usaOrden(); }
+    function pideCodigo() { return !estado.segunda && ["QR", "TARJETA_DEBITO", "TARJETA_CREDITO", "TRANSFERENCIA"].includes(estado.forma); }
     function segundaPermitida(valor) {
       if (valor === estado.forma) return false;
-      // El saldo se carga a un huésped y la orden a un afiliado. Sólo la planilla
-      // independiente de Recepción puede combinarse con saldo del mismo huésped.
+      // El saldo se carga a un huésped y la orden a un afiliado. Los descuentos
+      // de Recepción pueden combinarse con saldo del mismo huésped.
       return !((estado.forma === "SALDO" && valor === "ORDEN_COMPRA") ||
         (estado.forma === "ORDEN_COMPRA" && valor === "SALDO"));
     }
@@ -783,6 +790,7 @@
         recibido.value=estado.recibido;zonaPago.appendChild(h("div.cuenta-bloque",P.campo("Efectivo recibido",recibido,{ayuda:"Dejalo vacío si recibís el importe justo."}),h("div#vuelto")));
       }
       if (pideCodigo()) { codigo.value = estado.codigo; zonaPago.appendChild(P.campo("Código de pago (opcional)", codigo)); }
+      if (usaTurismo()) zonaPago.appendChild(h("div.campo-ayuda", "Usá Descuento Turismo sólo por lo ya pagado en otra departamental. Ese importe queda fuera de la planilla de Recepción."));
     }
     function pintarTotales() {
       var t = total();

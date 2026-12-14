@@ -262,8 +262,8 @@ async function inicio(ctx) {
   const hoy = U.hoy();
   if (!puedeGestionarCajas(ctx)) {
     const s = exigirPuesto(ctx);
-    const r = await db.get("SELECT COUNT(*) AS n, COALESCE(SUM(total), 0) AS t FROM predio_venta WHERE predio_id = ? AND turno_id = ? AND estado = 'CONFIRMADA'", [pid, s.turno_id || -1]);
-    return { turno: { ventas: Number(r.n), total: U.redondear(Number(r.t)) } };
+    const r = await db.get("SELECT COUNT(*) AS n FROM predio_venta WHERE predio_id = ? AND turno_id = ? AND estado = 'CONFIRMADA'", [pid, s.turno_id || -1]);
+    return { turno: { ventas: Number(r.n) } };
   }
   const alcance = alcanceCajas(ctx, "v.boca_id");
   const alcanceEfectivo = alcanceCajas(ctx, "m.boca_id");

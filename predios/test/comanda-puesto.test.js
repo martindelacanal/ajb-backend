@@ -135,7 +135,8 @@ test("dos usuarios compiten por una caja, el titular retoma su turno y el relevo
   const estado = await llamar(responsable, "GET", "/caja/estado");
   assert.equal(estado.apertura.fecha, "2026-11-05");
   assert.equal(estado.resumen.ventas_cantidad, 2);
-  assert.equal(estado.resumen.ventas_total, 50);
+  assert.equal(estado.resumen.ventas_total, undefined);
+  assert.deepEqual(estado.resumen.ventas_por_forma, [{ forma_pago: "QR", cantidad: 2, total: 50 }]);
   assert.equal((await llamar(responsable, "GET", "/config")).clave_del_dia, undefined);
   // El cierre definitivo es del administrador, aunque el usuario tenga el permiso anterior.
   await db.run("UPDATE predio_usuario SET puede_cerrar_caja=1 WHERE id=?", [responsable.usuario.id]);

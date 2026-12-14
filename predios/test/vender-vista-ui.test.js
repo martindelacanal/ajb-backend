@@ -166,7 +166,7 @@ test("desde el sistema general «Vender» deja elegir una caja y la muestra sin 
   assert.match(s.textos(), /Cabaña para 4/);
   assert.match(s.textos(), /Escaneá el primer producto.*Alquileres por día/);
   for (const ausente of ["Cerrar caja", "Cierre temporal", "Reimprimir último", "¿No aparece el producto?"]) assert.ok(!s.botones().includes(ausente), ausente);
-  for (const presente of ["Ver otra caja", "Stock", "Caja", "Transferencia", "Saldo", "Descuento por planilla", "Cobrar"]) assert.ok(s.botones().some((b) => b.startsWith(presente)), presente);
+  for (const presente of ["Ver otra caja", "Stock", "Caja", "Transferencia", "Saldo", "Descuento por planilla", "Descuento Turismo", "Cobrar"]) assert.ok(s.botones().some((b) => b.startsWith(presente)), presente);
   assert.equal(s.contenedor().querySelector(".venta-cliente").querySelector("input"), null, "desde la vista no se consulta el padrón del cajero");
   const comanda = s.contenedor().todos().find((n) => n.tag === "label" && /Imprimir comanda/.test(n.textContent)).input;
   assert.equal(comanda.checked, true, "muestra cómo está configurada la caja");
@@ -275,6 +275,37 @@ test("sin cajas para mirar, o sin permiso, la vista lo dice", async () => {
   await cajero.abrir();
   assert.match(cajero.textos(), /Esta pantalla se usa en las PCs del camping/);
   assert.deepEqual(cajero.pedidos, []);
+});
+
+test("desde Vender el cierre temporal permite cotejar QR y planilla y declarar las dos bolsas a ciegas", async () => {
+  const puesto = { caja_id: 3, caja: "Caja 1", boca_id: 5, boca: "Confitería", turno_id: 40, opciones: {} };
+  const s = pantalla({ modo: "local", rol: "CAJERO", puesto });
+  const P = s.P;
+  vm.runInNewContext(fs.readFileSync(path.join(PUBLICO, "pantallas/caja.js"), "utf8"), { window: { P } });
+  await s.abrir();
+  P.FORMAS = { QR: "QR", DESCUENTO: "Descuento por planilla" };
+  P.conteoDeCierre = async () => true;
+  P.repintarMarco = () => {};
+  let impresion;
+  P.imprimirCierre = async (_, opciones) => { impresion = opciones; };
+  P.get = async url => url === "/caja/cierres/9"
+    ? { cierre: { id: 9, boca: puesto.boca, caja: puesto.caja, efectivo_ventas: 240, efectivo_cambio: 50 } }
+    : { puede_temporal: true, caja: { id: 3, nombre: puesto.caja }, turno: { id: 40 }, revision: "corte",
+      resumen: { ventas_cantidad: 3, ventas_por_forma: [{ forma_pago: "QR", cantidad: 1, total: 100 }, { forma_pago: "DESCUENTO", cantidad: 1, total: 200 }] } };
+  s.boton("Cierre temporal").click();
+  await resolver();
+  const { contenido, acciones } = s.ventanas[0];
+  assert.match(contenido.textContent, /QR \(1\).*\$ 100.*Descuento por planilla \(1\).*\$ 200/);
+  const [ventas, cambio] = contenido.querySelectorAll("input");
+  ventas.value = "240"; ventas.disparar("input");
+  cambio.value = "50"; cambio.disparar("input");
+  assert.doesNotMatch(contenido.textContent, /espera|efectivo|diferencia|faltante|sobrante|NaN/i);
+  acciones[1].click();
+  await resolver();
+  assert.equal(s.escrituras[0].url, "/caja/cierre/temporal");
+  assert.deepEqual({ ...s.escrituras[0].cuerpo }, { caja_id: 3, turno_id: 40, ultimo_cierre_id: null, revision: "corte", efectivo_ventas: 240, efectivo_cambio: 50, observaciones: "" });
+  assert.match(s.ventanas[1].contenido.textContent, /Recaudación\$ 240.*Cambio\$ 50/);
+  assert.equal(impresion.bolsas, true);
 });
 
 test("en el camping la venta sigue igual: se trabaja en la caja y se cobra", async () => {
@@ -463,9 +494,36 @@ test("la planilla de Recepción usa los datos del afiliado sin exigirle cupo ni 
   assert.equal(s.escrituras[0].cuerpo.forma_pago, "DESCUENTO");
 });
 
+test("Recepción distingue Turismo de la planilla local y permite dividir el pago", async () => {
+  const s = await abrirRecepcion();
+  s.boton("Descuento Turismo").click();
+  assert.equal(s.boton("Cobrar").disabled, true);
+  await s.identificar("L-77");
+  assert.match(s.textos(), /pagado en otra departamental/);
+  assert.doesNotMatch(s.textos(), /planilla a mano|Código de pago|Efectivo recibido/);
+  assert.equal(s.boton("Cobrar").disabled, false);
+  await s.abrir();
+  assert.match(s.textos(), /pagado en otra departamental/);
+  s.boton("Efectivo").click();
+  assert.doesNotMatch(s.textos(), /pagado en otra departamental/);
+  const dividir = s.contenedor().querySelector("#dividir-pago");
+  dividir.checked = true; dividir.disparar("change");
+  const segundo = s.contenedor().querySelector("#segundo-pago");
+  assert.match(segundo.textContent, /Descuento Turismo/);
+  segundo.value = "DESCUENTO_TURISMO"; segundo.disparar("change");
+  assert.match(s.textos(), /pagado en otra departamental/);
+  const parte = s.contenedor().querySelector("#parte-pago");
+  parte.value = "300"; parte.disparar("input");
+  await s.tecla("F9");
+  const { cliente, pagos } = s.escrituras[0].cuerpo;
+  assert.deepEqual({ ...cliente }, { afiliado_id: 17 });
+  assert.deepEqual(Array.from(pagos, p => [p.forma, p.importe]), [["EFECTIVO", 300], ["DESCUENTO_TURISMO", 1200]]);
+});
+
 test("Comedor exige una ficha y una orden de compra habilitada, sin carga manual", async () => {
   const s = await abrirComedor(false);
   assert.ok(!s.boton("Descuento por planilla"));
+  assert.ok(!s.boton("Descuento Turismo"));
   assert.equal(s.contenedor().querySelector("#dividir-pago"), null);
   s.boton("Orden de compra").click();
   await s.identificar("99999999");

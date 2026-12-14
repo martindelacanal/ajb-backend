@@ -255,7 +255,7 @@
       h("p", { style: { margin: 0 } }, h("strong", "Tomala sólo si " + quien + " ya no la está usando.")),
       P.mensaje(h("div", h("strong", "Si la tomás ahora:"), h("ul", { style: { margin: "6px 0 0", paddingLeft: "18px" } },
         h("li", "El turno de " + quien + " queda cerrado en forma temporal, sin contar."),
-        h("li", "Sale un ticket con el efectivo que el sistema esperaba en la caja: guardá ese dinero aparte, en una bolsa con el ticket, para Administración."),
+        h("li", "Guardá todo el efectivo que haya en la caja en una bolsa con el ticket del relevo. Administración o Supervisión lo cuenta al recibirlo."),
         h("li", "Vos arrancás de cero, con tu propio cambio."))), "aviso")),
     { titulo: "¿Tomar la caja que dejó " + quien + "?", aceptar: "Tomar la caja" });
   }

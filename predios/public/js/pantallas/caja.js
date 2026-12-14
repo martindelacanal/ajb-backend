@@ -29,7 +29,7 @@
       try { if (sessionStorage.getItem(claveCambioInicial(puesto))) return; } catch (e) { /* sin almacenamiento */ }
     }
     cambioInicialEnPantalla = true;
-    var asentado = Number(r.resumen && r.resumen.efectivo ? r.resumen.efectivo.saldo_inicial : 0) || 0;
+    var asentado = Number(r.cambio_inicial) || 0;
     var importe = P.dinero({ autofocus: true });
     var nota = P.input({ max: 120, placeholder: "Opcional: quién te lo dio" });
     var guardar = P.btn("Guardar", { tipo: "primario", icono: "check", onclick: function () {
@@ -73,7 +73,7 @@
       P.ejecutar(registrar, function () {
         return P.post("/caja/ingreso", { importe: n, observaciones: detalle.value }).then(function (x) {
           m.cerrar();
-          P.aviso(x.mensaje + (x.saldo !== undefined ? ". Efectivo en la caja: " + P.f.pesos(x.saldo) : ""), "ok", 8000);
+          P.aviso(x.mensaje + (P.puedeGestionarCajas() && x.saldo !== undefined ? ". Efectivo en la caja: " + P.f.pesos(x.saldo) : ""), "ok", 8000);
           if (alTerminar) alTerminar(x);
         });
       }).catch(function () {});
@@ -99,21 +99,16 @@
       return;
     }
     P.get("/caja/cierres/" + relevo.cierre_id).then(function (d) {
-      var esperado = Number(relevo.esperado) || 0;
       function imprimir() { return P.imprimirCierre(d, { resumen: false, bolsas: true }).catch(P.error); }
-      if (esperado > 0) imprimir();
+      imprimir();
       var m = P.modal({
         titulo: "Tomaste la caja",
         subtitulo: "Relevo sin cierre N° " + relevo.cierre_id + " · " + d.cierre.boca + " · " + d.cierre.caja,
         modalFijo: true,
         alCerrar: seguir,
-        contenido: h("div.columna",
-          esperado > 0 ? h("div.cierre-bolsas.cierre-bolsas-una", h("div.cierre-bolsa", h("span", "Efectivo del turno de " + relevo.anterior + " · sin contar"), h("strong.dinero", P.f.pesos(esperado)))) : null,
-          P.mensaje(esperado > 0
-            ? "Sacá ese efectivo de la caja y guardalo aparte, en una bolsa con el ticket que se está imprimiendo. Administración o Supervisión lo cuenta y hace el cierre definitivo. Tu caja arranca en $ 0."
-            : "El turno de " + relevo.anterior + " no tenía efectivo para guardar. Quedó cerrado en forma temporal para que Administración lo revise. Tu caja arranca en $ 0.", "ok")),
+        contenido: P.mensaje("Guardá todo el efectivo del turno de " + relevo.anterior + " en una bolsa con el ticket del relevo. Administración o Supervisión lo cuenta y hace el cierre definitivo. Tu caja arranca en $ 0.", "ok"),
         acciones: [
-          esperado > 0 ? P.btn("Reimprimir ticket", { tipo: "suave", icono: "imprimir", onclick: imprimir }) : null,
+          P.btn("Reimprimir ticket", { tipo: "suave", icono: "imprimir", onclick: imprimir }),
           P.btn("Entendido", { tipo: "primario", icono: "check", onclick: function () { m.cerrar(); } }),
         ],
       });
@@ -127,7 +122,7 @@
       var a = r.apertura;
       if (!a && r.puede_declarar_apertura) { declararCambioInicial(puesto, r, forzar); return; }
       if (!a) {
-        var sinCambio = !(Number(r.resumen.saldo_esperado) > 0);
+        var sinCambio = !(Number(r.cambio_inicial) > 0);
         var texto = sinCambio
           ? puesto.caja + " arranca sin cambio. Si lo necesitás, pedile al administrador que cargue el saldo de apertura: puede hacerlo a distancia y te va a aparecer acá para confirmarlo."
           : "El administrador todavía no cargó el saldo de apertura de esta jornada para " + puesto.caja + ". Podés empezar a vender igual.";
@@ -177,6 +172,44 @@
   };
 
   // ------------------------------------------------------------------ cierre de caja
+  function imprimirVentasRecepcion(filtros, automatico) {
+    return P.get("/caja/ventas-recepcion" + P.qs(filtros)).then(function (datos) {
+      if (!datos.ventas.length) {
+        if (!automatico) P.aviso("No hay ventas de Recepción para este período.", "info");
+        return;
+      }
+      return P.imprimirVentasRecepcion(datos);
+    });
+  }
+
+  // Dos trabajos independientes para poder elegir la impresora de hojas A4
+  // después del resumen. Reimprimir uno no vuelve a emitir el otro.
+  function imprimirDefinitivo(id) {
+    return P.get("/caja/cierres/" + id).then(function (d) {
+      return P.imprimirCierre(d).then(function () {
+        if (d.listado_recepcion) return imprimirVentasRecepcion({ cierre_id: id }, true);
+      });
+    }).catch(P.error);
+  }
+
+  function ventasRecepcionPorFecha() {
+    var desde = P.input({ tipo: "date", valor: P.hoy(), requerido: true });
+    var hasta = P.input({ tipo: "date", valor: P.hoy(), requerido: true });
+    var m = P.modal({
+      titulo: "Ventas de Recepción",
+      subtitulo: "Listado por fecha de venta, con los importes por medio de pago. Las ventas anuladas se muestran sin sumar.",
+      contenido: h("div.grilla.grilla-2", P.campo("Desde", desde), P.campo("Hasta", hasta)),
+      acciones: [
+        P.btn("Cancelar", { onclick: function () { m.cerrar(); } }),
+        P.btn("Imprimir listado", { tipo: "primario", icono: "imprimir", onclick: function (ev) {
+          P.ejecutar(ev.currentTarget, function () {
+            return imprimirVentasRecepcion({ desde: desde.value, hasta: hasta.value });
+          }).catch(function () {});
+        } }),
+      ],
+    });
+  }
+
   // El efectivo esperado se separa en dos: el cambio (saldo inicial y lo que se agregó
   // durante la jornada) y lo cobrado (ventas y demás cobros en efectivo).
   function filaImporte(texto, importe, clase) {
@@ -201,11 +234,13 @@
       Number(ef.retiros) ? h("div.cierre-grupo", filaImporte("Retiros durante la jornada", -ef.retiros)) : null);
   };
 
-  function resumenVentas(s, ventasPorForma) {
+  function resumenVentas(s, ventasPorForma, control) {
+    var medios = (ventasPorForma || []).filter(function (v) { return control || (v.forma_pago !== "EFECTIVO" && v.forma_pago !== "MIXTO"); });
     return [
-      h("hr.cierre-separador"),
-      h("div", h("span", "Ventas"), h("strong", s.ventas_cantidad + " · " + P.f.pesos(s.ventas_total))),
-      (ventasPorForma || []).map(function (v) { return h("div.texto-3.chico", h("span", (P.FORMAS[v.forma_pago] || v.forma_pago) + " (" + v.cantidad + ")"), h("span.dinero", P.f.pesos(v.total))); }),
+      control ? h("hr.cierre-separador") : null,
+      h("div", h("span", "Ventas"), h("strong", s.ventas_cantidad + (control ? " · " + P.f.pesos(s.ventas_total) : ""))),
+      !control ? h("strong", medios.length ? "Cobros por otros medios" : "Sin cobros por otros medios") : null,
+      medios.map(function (v) { return h("div.texto-3.chico", h("span", (P.FORMAS[v.forma_pago] || v.forma_pago) + " (" + v.cantidad + ")"), h("span.dinero", P.f.pesos(v.total))); }),
       s.ventas_anuladas ? h("div.texto-3.chico", h("span", "Ventas anuladas"), h("span", String(s.ventas_anuladas))) : null,
     ];
   }
@@ -288,7 +323,7 @@
               m.cerrar();
               if (x.encolado) return;
               P.aviso(x.mensaje, x.diferencia === 0 ? "ok" : "error", 8000);
-              if (x.id) P.get("/caja/cierres/" + x.id).then(function (d) { return P.imprimirCierre(d); }).catch(P.error);
+              if (x.id) imprimirDefinitivo(x.id);
               liberarPuesto(r.caja.id);
               if (alTerminar) alTerminar(x);
             });
@@ -297,25 +332,12 @@
       } else {
         var bolsaVentas = P.dinero({ placeholder: "Contá la bolsa" });
         var bolsaCambio = P.dinero({ placeholder: "Contá la bolsa" });
-        var difVentas = h("div"), difCambio = h("div"), difTotal = h("div");
-        var calcularTemporal = function () {
-          var v = P.numeroDe(bolsaVentas.value), c = P.numeroDe(bolsaCambio.value);
-          pintarDiferencia(difVentas, v, ef.esperado_ventas);
-          pintarDiferencia(difCambio, c, ef.esperado_cambio);
-          pintarDiferencia(difTotal, isNaN(v) || isNaN(c) ? NaN : v + c, s.saldo_esperado, "En total");
-        };
-        bolsaVentas.addEventListener("input", calcularTemporal);
-        bolsaCambio.addEventListener("input", calcularTemporal);
         formulario = h("div.columna",
-          P.mensaje("Separá lo cobrado y el cambio en dos bolsas. Se imprime un ticket para cada bolsa y el resumen del cierre. Administración o Supervisión hace el cierre definitivo cuando las recibe.", "info"),
-          P.campo("Bolsa 1 · Recaudación (ventas y cobros)", h("div.campo-con-prefijo.campo-grande", h("span", "$"), bolsaVentas),
-            { requerido: true, ayuda: "El sistema espera " + P.f.pesos(ef.esperado_ventas) + (Number(ef.retiros) ? ", ya descontados los retiros." : ".") }),
-          difVentas,
-          P.campo("Bolsa 2 · Cambio (saldo inicial y agregados)", h("div.campo-con-prefijo.campo-grande", h("span", "$"), bolsaCambio),
-            { requerido: true, ayuda: "El sistema espera " + P.f.pesos(ef.esperado_cambio) + "." }),
-          difCambio, difTotal);
+          P.mensaje("Contá cada bolsa y anotá lo que encontraste. Si está vacía, poné 0. Se imprime un ticket por bolsa y el resumen del cierre.", "info"),
+          P.campo("Bolsa 1 · Recaudación (ventas y cobros)", h("div.campo-con-prefijo.campo-grande", h("span", "$"), bolsaVentas), { requerido: true }),
+          P.campo("Bolsa 2 · Cambio (saldo inicial y agregados)", h("div.campo-con-prefijo.campo-grande", h("span", "$"), bolsaCambio), { requerido: true }));
         botonCierre = P.btn("Cerrar temporalmente e imprimir", { tipo: "primario", icono: "imprimir", onclick: function (ev) {
-          var v = P.numeroDe(bolsaVentas.value), c = P.numeroDe(bolsaCambio.value);
+          var v = P.importeDe(bolsaVentas.value), c = P.importeDe(bolsaCambio.value);
           if (isNaN(v)) { bolsaVentas.classList.add("invalido"); bolsaVentas.focus(); return; }
           if (isNaN(c)) { bolsaCambio.classList.add("invalido"); bolsaCambio.focus(); return; }
           P.ejecutar(ev.currentTarget, function () {
@@ -338,9 +360,9 @@
         ancho: "ancha",
         contenido: h("div.grilla.grilla-2",
           h("div.resumen-cuentas.cierre-resumen",
-            P.resumenEfectivoCierre(ef),
-            h("div.fuerte", h("span", "Efectivo esperado en la caja"), h("span.dinero", P.f.pesos(s.saldo_esperado))),
-            resumenVentas(s, s.ventas_por_forma)),
+            definitivo ? P.resumenEfectivoCierre(ef) : null,
+            definitivo ? h("div.fuerte", h("span", "Efectivo esperado en la caja"), h("span.dinero", P.f.pesos(s.saldo_esperado))) : null,
+            resumenVentas(s, s.ventas_por_forma, definitivo)),
           h("div.columna", formulario, P.campo("Observaciones", obs))),
         acciones: [P.btn("Cancelar", { onclick: function () { m.cerrar(); } }), botonCierre],
       });
@@ -414,7 +436,7 @@
               if (alTerminar) alTerminar(x);
               if (x.encolado) return;
               P.aviso(x.mensaje, x.diferencia_recepcion === 0 ? "ok" : "error", 8000);
-              imprimir();
+              imprimirDefinitivo(c.id);
             });
           }).catch(function () {});
         } }),
@@ -452,7 +474,8 @@
   // El mismo detalle se abre desde el puesto o desde el panel, sin cambiar de turno.
   function detalleCaja(c, cajaId, desdePanel) {
     var rutaEstado = "/caja/estado" + P.qs({ caja_id: cajaId });
-    var cifras = h("div.grilla.grilla-4");
+    var control = P.puedeGestionarCajas();
+    var cifras = h(control ? "div.grilla.grilla-4" : "div.grilla.grilla-2");
     var tabla;
     function refrescar() {
       P.get(rutaEstado).then(mostrarCifras).catch(P.error);
@@ -461,9 +484,9 @@
     function mostrarCifras(r) {
       var a = r.apertura;
       P.reemplazar(cifras,
-        P.cifra("Efectivo en la caja", P.f.pesos(r.resumen.saldo_esperado)),
+        control ? P.cifra("Efectivo en la caja", P.f.pesos(r.resumen.saldo_esperado)) : null,
         P.cifra("Ventas desde el último cierre", P.f.entero(r.resumen.ventas_cantidad)),
-        desdePanel ? P.cifra("Ventas en efectivo", P.f.pesos(r.resumen.ventas_efectivo)) :
+        !control ? null : desdePanel ? P.cifra("Ventas en efectivo", P.f.pesos(r.resumen.ventas_efectivo)) :
           P.cifra("Tu turno", r.turno ? P.f.pesos(r.turno.total) : "—"),
         P.cifra("Saldo de apertura", a ? P.f.pesos(a.importe) : "Sin cargar"));
     }
@@ -584,6 +607,7 @@
       var temporal = ci.tipo === "TEMPORAL";
       var relevo = temporal && ci.autorizacion === "RELEVO";
       var pendiente = temporal && ci.estado === "PENDIENTE";
+      var control = P.puedeGestionarCajas() && !pendiente;
       var estado = pendiente ? P.chip((relevo ? "Relevo sin cierre" : "Temporal") + " · falta el cierre definitivo", "PENDIENTE")
         : temporal ? P.chip((relevo ? "Relevo sin cierre" : "Temporal") + " · cerrado por " + (ci.definitivo_usuario_nombre || "un administrador"), "CORRECTO")
           : P.chip("Definitivo" + (ci.definitivo_usuario_nombre && ci.definitivo_usuario_nombre !== ci.usuario_nombre ? " · autorizó " + ci.definitivo_usuario_nombre : ""), "CORRECTO");
@@ -595,19 +619,19 @@
           h("div.resumen-cuentas.cierre-resumen",
             relevo && ci.turno_usuario_nombre ? h("div.texto-3.chico", h("span", "Turno de"), h("span", ci.turno_usuario_nombre)) : null,
             ci.turno_inicio ? h("div.texto-3.chico", h("span", "Turno desde"), h("span", P.f.fechaHora(ci.turno_inicio))) : null,
-            d.efectivo ? P.resumenEfectivoCierre(d.efectivo) : [
+            !control ? null : d.efectivo ? P.resumenEfectivoCierre(d.efectivo) : [
               h("div", h("span", "Saldo inicial"), h("strong", P.f.pesos(ci.saldo_inicial))),
               h("div", h("span", "Ingresos"), h("strong", P.f.pesos(ci.ingresos))),
               h("div", h("span", "Egresos"), h("strong", P.f.pesos(ci.egresos)))],
-            h("div.fuerte", h("span", "Efectivo esperado"), h("span", P.f.pesos(ci.saldo_esperado))),
-            relevo ? filaImporte("Bolsa única · sin contar", ci.efectivo_ventas) : temporal ? [
+            control ? h("div.fuerte", h("span", "Efectivo esperado"), h("span", P.f.pesos(ci.saldo_esperado))) : null,
+            relevo ? h("strong", "Bolsa única · sin contar") : temporal ? [
               filaImporte("Bolsa 1 · Recaudación (declarado)", ci.efectivo_ventas),
               filaImporte("Bolsa 2 · Cambio (declarado)", ci.efectivo_cambio),
-            ] : h("div", h("span", "Contado"), h("strong", P.f.pesos(ci.efectivo_contado))),
-            relevo ? null : h("div", h("span", "Diferencia"), h("strong" + (Number(ci.diferencia) < 0 ? ".negativo" : ""), P.f.pesos(ci.diferencia))),
-            temporal ? null : h("div", h("span", "Retiro"), h("strong", P.f.pesos(ci.retiro))),
-            h("div", h("span", "Queda en caja"), h("strong", P.f.pesos(ci.queda_en_caja))),
-            temporal && !pendiente ? [
+            ] : control ? h("div", h("span", "Contado"), h("strong", P.f.pesos(ci.efectivo_contado))) : null,
+            control && !relevo ? h("div", h("span", "Diferencia"), h("strong" + (Number(ci.diferencia) < 0 ? ".negativo" : ""), P.f.pesos(ci.diferencia))) : null,
+            control && !temporal ? h("div", h("span", "Retiro"), h("strong", P.f.pesos(ci.retiro))) : null,
+            control ? h("div", h("span", "Queda en caja"), h("strong", P.f.pesos(ci.queda_en_caja))) : null,
+            control && temporal ? [
               h("hr.cierre-separador"),
               h("div.texto-3.chico", h("span", "Cierre definitivo"), h("span", (ci.definitivo_usuario_nombre || "") + " · " + P.f.fechaHora(ci.definitivo_fecha))),
               relevo ? filaImporte("Bolsa única (recibido)", ci.recibido_ventas) : [
@@ -616,10 +640,13 @@
               filaImporte(relevo ? "Diferencia frente a lo esperado" : "Diferencia frente a lo declarado", ci.diferencia_recepcion),
               ci.observaciones_definitivo ? h("div.texto-3", ci.observaciones_definitivo) : null,
             ] : null,
-            resumenVentas(ci, d.ventas_por_forma),
+            resumenVentas(ci, d.ventas_por_forma, control),
             ci.observaciones ? h("div.texto-3", ci.observaciones) : null)),
         acciones: [
           temporal ? P.btn(relevo ? "Ticket de la bolsa" : "Tickets de las bolsas", { tipo: "suave", icono: "imprimir", onclick: function () { P.imprimirCierre(d, { resumen: false, bolsas: true }).catch(P.error); } }) : null,
+          d.listado_recepcion ? P.btn("Imprimir ventas", { tipo: "suave", icono: "imprimir", onclick: function (ev) {
+            P.ejecutar(ev.currentTarget, function () { return imprimirVentasRecepcion({ cierre_id: ci.id }); }).catch(function () {});
+          } }) : null,
           P.btn("Imprimir resumen", { tipo: pendiente && P.puedeGestionarCajas() ? "secundario" : "primario", icono: "imprimir", onclick: function () { P.imprimirCierre(d).catch(P.error); } }),
           pendiente && P.puedeGestionarCajas() ? P.btn("Hacer el cierre definitivo", { tipo: "primario", icono: "check", onclick: function () {
             m.cerrar();
@@ -632,8 +659,11 @@
 
   P.ruta.registrar(/^\/caja$/, function (c) {
     var cajasOp = [];
+    var ventasRecepcion = P.btn("Ventas de Recepción", { icono: "imprimir", onclick: ventasRecepcionPorFecha });
+    ventasRecepcion.hidden = true;
     var vista = P.cache["caja:vista"] || "movimientos";
     c.appendChild(P.cabeceraConAcciones("Caja", null, [
+      ventasRecepcion,
       P.btn("Saldo de apertura", { tipo: "secundario", icono: "efectivo", onclick: function () { modalApertura(cajasOp, null, refrescar); } }),
       P.btn("Ajuste de caja", { tipo: "primario", icono: "transferencia", onclick: function () { modalAjuste(cajasOp, null, refrescar); } }),
     ]));
@@ -656,6 +686,7 @@
       return Promise.all([P.get("/caja/panel"), P.opciones("cajas", true)]).then(function (r) {
         if (!c.isConnected) return;
         cajasOp = r[1];
+        ventasRecepcion.hidden = !r[0].listado_recepcion;
         registrarFormulariosCaja(function () { return cajasOp; }, refrescar);
         P.reemplazar(zonaTemporales, seccionTemporales(r[0].temporales || [], refrescar));
         if (!r[0].cajas.length) {

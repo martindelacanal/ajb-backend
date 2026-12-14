@@ -161,8 +161,11 @@ function clienteManual(cliente) {
 async function identificarCliente(t, ctx, pagos, recepcion) {
   const pagoSaldo = pagos.find(p => p.forma === "SALDO");
   const planilla = pagos.find(p => p.forma === "DESCUENTO");
+  // Turismo ya se pagó en otra departamental. Comparte la identificación
+  // de Recepción, pero sólo la planilla local genera importe de haberes.
+  const descuentoRecepcion = !!planilla || pagos.some(p => p.forma === "DESCUENTO_TURISMO");
   const orden = pagos.find(p => p.forma === "ORDEN_COMPRA");
-  const descuento = orden || planilla;
+  const haberes = orden || planilla;
   const { cliente } = ctx.body;
   let id = ctx.body.afiliado_id;
   let persona = null;
@@ -177,7 +180,7 @@ async function identificarCliente(t, ctx, pagos, recepcion) {
     if (orden && !id) throw U.error("Para usar una orden de compra elegí una ficha de Gestión > Afiliados.");
     if (!id) {
       persona = clienteManual(cliente);
-      if (planilla) {
+      if (descuentoRecepcion) {
         // Si la ficha apareció después de la búsqueda, usar la identidad vigente.
         const filtro = identificacionAfiliado(t, persona.dni || persona.legajo);
         const existe = await t.get(`SELECT a.id FROM predio_afiliado a WHERE a.predio_id = ? AND ${filtro.sql} LIMIT 1${t.forUpdate}`,
@@ -202,12 +205,11 @@ async function identificarCliente(t, ctx, pagos, recepcion) {
   }
   if ((recepcion || orden) && ![persona.dni, persona.legajo].some(n => /\d/.test(n || ""))) throw U.error("El cliente necesita DNI o legajo.");
   return {
-    // En Recepción el padrón sólo completa el ticket. No vincular la planilla
-    // al crédito ni a la liquidación de consumos de Gestión.
-    afiliado_id: planilla ? null : persona?.id || null, afiliado_dni: persona?.dni || null, afiliado_legajo: persona?.legajo || null,
+    // En ambos descuentos el padrón sólo completa el ticket.
+    afiliado_id: descuentoRecepcion ? null : persona?.id || null, afiliado_dni: persona?.dni || null, afiliado_legajo: persona?.legajo || null,
     afiliado_nombre: persona?.nombre || null, afiliado_departamental: departamental?.nombre || null, saldo_disponible: disponible,
-    importe_haberes: descuento?.importe ?? null,
-    autorizacion_descuento: descuento ? autorizacionDescuento(await N.leerConfig(t, ctx), descuento.importe) : null,
+    importe_haberes: haberes?.importe ?? null,
+    autorizacion_descuento: haberes ? autorizacionDescuento(await N.leerConfig(t, ctx), haberes.importe) : null,
   };
 }
 
@@ -272,6 +274,9 @@ async function crearVenta(ctx) {
     const formasPedidas = [forma, ...(Array.isArray(b.pagos) ? b.pagos.map(p => p?.forma) : [])];
     if (U.bool(b.devolucion) || (!opcionesBoca.recepcion && formasPedidas.includes("DESCUENTO"))) {
       throw U.error("Elegí Saldo y seleccioná al huésped. El descuento de haberes se liquida al salir.");
+    }
+    if (!opcionesBoca.recepcion && formasPedidas.includes("DESCUENTO_TURISMO")) {
+      throw U.error("Descuento Turismo sólo se usa en Recepción de Miramar.", 409, { codigo: "FORMA_NO_HABILITADA", forma: "DESCUENTO_TURISMO" });
     }
     if (formasPedidas.includes("ORDEN_COMPRA")) {
       if (!opcionesBoca.orden_compra) throw U.error("En esta boca no se cobra con orden de compra.", 409, { codigo: "FORMA_NO_HABILITADA" });

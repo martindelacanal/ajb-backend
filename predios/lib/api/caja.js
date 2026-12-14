@@ -21,7 +21,7 @@ const { emitirAviso } = require("../avisos");
 const { turnoAbierto, verificarOperador, liberarTurnoVacio } = require("../turnos-caja");
 
 const CONCEPTOS_AJUSTE = ["CIERRE_CAJA", "INGRESO_DINERO", "RETIRO_DINERO", "OTROS"];
-const ACCIONES_CIERRE = ["Cierre de caja", "Cierre temporal de caja"];
+const { ACCIONES_CIERRE, bocasPermitidas: recepciones } = require("./ventas-recepcion");
 
 // Un saldo de apertura deja de describir la caja cuando hay un cierre posterior: el
 // cajero que sigue no hereda lo que cargó o confirmó el anterior. Las fechas tienen
@@ -148,6 +148,21 @@ async function resumenAbierto(t, ctx, caja) {
   };
 }
 
+// Los importes se concilian al hacer el cierre definitivo. El total vendido
+// también revelaría el efectivo por resta. En ventas divididas, cada parte está
+// en su medio de pago. Un MIXTO histórico sin desglose no se puede separar.
+function mediosSinEfectivo(ventas) {
+  return ventas.filter(v => v.forma_pago !== "EFECTIVO" && v.forma_pago !== "MIXTO");
+}
+
+function resumenVisible(ctx, r) {
+  if (puedeGestionarCajas(ctx)) return r;
+  return {
+    ultimo_cierre: r.ultimo_cierre, ventas_cantidad: r.ventas_cantidad, ventas_anuladas: r.ventas_anuladas,
+    ventas_por_forma: mediosSinEfectivo(r.ventas_por_forma),
+  };
+}
+
 async function estado(ctx) {
   const db = ctx.db;
   const cajaId = cajaDelPedido(ctx, ctx.query.caja_id);
@@ -163,12 +178,13 @@ async function estado(ctx) {
     turno = await db.get(
       `SELECT COUNT(*) AS cantidad, COALESCE(SUM(total), 0) AS total FROM predio_venta
        WHERE predio_id = ? AND turno_id = ? AND estado = 'CONFIRMADA'`, [ctx.pid, turnoId]);
-    turno = { cantidad: Number(turno.cantidad), total: U.redondear(Number(turno.total), 2) };
+    turno = { cantidad: Number(turno.cantidad), ...(puedeGestionarCajas(ctx) ? { total: U.redondear(Number(turno.total), 2) } : {}) };
   }
   // Quien atiende la caja puede declarar su cambio inicial mientras nadie lo haya cargado.
   const operador = esOperador(ctx, cajaId, responsable);
   return {
-    caja, jornada, responsable, boca: boca ? { id: boca.id, nombre: boca.nombre } : null, apertura: apertura || null, resumen, turno,
+    caja, jornada, responsable, boca: boca ? { id: boca.id, nombre: boca.nombre } : null, apertura: apertura || null,
+    resumen: resumenVisible(ctx, resumen), turno, cambio_inicial: resumen.efectivo.saldo_inicial,
     operador, puede_declarar_apertura: operador && !apertura,
   };
 }
@@ -301,7 +317,8 @@ async function registrarIngreso(ctx) {
       turno_id: turno.id, usuario_id: ctx.usuario.id, usuario_nombre: quien,
     });
     await N.auditar(t, ctx, "Dinero recibido en la caja", "caja", cajaId, { importe, observaciones, turno_id: turno.id, saldo_anterior: saldo });
-    return { id, saldo: U.redondear(saldo + importe, 2), mensaje: `Quedaron registrados ${U.pesos(importe)} recibidos en ${caja.nombre}` };
+    return { id, ...(puedeGestionarCajas(ctx) ? { saldo: U.redondear(saldo + importe, 2) } : {}),
+      mensaje: `Quedaron registrados ${U.pesos(importe)} recibidos en ${caja.nombre}` };
   });
 }
 
@@ -368,7 +385,7 @@ async function previaCierre(ctx) {
   const turno = await turnoAbierto(ctx.db, ctx.pid, cajaId);
   const resumen = await resumenAbierto(ctx.db, ctx, caja);
   return {
-    caja, turno, resumen, revision: revisionResumen(resumen),
+    caja, turno, resumen: resumenVisible(ctx, resumen), revision: revisionResumen(resumen),
     // El cierre temporal lo hace quien atiende la caja desde su turno.
     puede_temporal: esOperador(ctx, cajaId, turno),
   };
@@ -527,8 +544,8 @@ async function cerrarTemporal(ctx) {
       detalle: { cierre_id: c.cierreId, caja_id: cajaId, efectivo_ventas: enVentas, efectivo_cambio: enCambio },
     });
     return {
-      id: c.cierreId, tipo: "TEMPORAL", diferencia: c.diferencia, retiro: c.retiro,
-      mensaje: `Cierre temporal N° ${c.cierreId} registrado ${textoDiferencia(c.diferencia)}. Guardá cada bolsa con su ticket.`,
+      id: c.cierreId, tipo: "TEMPORAL", retiro: c.retiro,
+      mensaje: `Cierre temporal N° ${c.cierreId} registrado. Guardá cada bolsa con su ticket.`,
     };
   });
 }
@@ -563,7 +580,7 @@ async function relevar(t, ctx, caja, turno) {
     mensaje: `${quien} tomó la caja que ${turno.usuario_nombre} había dejado abierta desde el ${turno.inicio}. El turno anterior quedó cerrado en forma temporal sin contar: el sistema esperaba ${U.pesos(contado)} en efectivo, que ${quien} tiene que guardar aparte en una bolsa con su ticket. Falta que Administración o Supervisión reciba esa bolsa, la cuente y haga el cierre definitivo. La caja siguió trabajando desde $ 0 con el cambio que declare ${quien}.`,
     detalle: { cierre_id: c.cierreId, caja_id: cajaId, relevo: true, anterior: turno.usuario_nombre, efectivo_ventas: contado, efectivo_cambio: 0 },
   });
-  return { cierre_id: c.cierreId, esperado: contado, anterior: turno.usuario_nombre, desde: turno.inicio };
+  return { cierre_id: c.cierreId, anterior: turno.usuario_nombre, desde: turno.inicio };
 }
 
 // Recibe las bolsas de un cierre temporal y lo cierra en forma definitiva.
@@ -615,8 +632,27 @@ async function detalleCierre(ctx) {
   if (!c) throw U.error("No encontramos el cierre", 404);
   if (!esAdmin(ctx) && !bocasDe(ctx).includes(Number(c.boca_id))) throw U.error("No tenés acceso a este cierre", 403);
   const config = await N.leerConfig(ctx.db, ctx);
+  if (!puedeGestionarCajas(ctx)) {
+    // No enviar los JSON crudos: incluyen efectivo y totales. En un relevo la
+    // bolsa única no fue contada y efectivo_ventas guarda el importe esperado.
+    const declarado = c.tipo === "TEMPORAL" && c.autorizacion !== "RELEVO";
+    return {
+      cierre: {
+        id: c.id, caja: c.caja, boca: c.boca, fecha: c.fecha, usuario_nombre: c.usuario_nombre,
+        tipo: c.tipo || "DEFINITIVO", estado: c.estado || "CERRADO", autorizacion: c.autorizacion,
+        turno_inicio: c.turno_inicio, turno_usuario_nombre: c.turno_usuario_nombre, ventas_cantidad: c.ventas_cantidad,
+        definitivo_usuario_nombre: c.definitivo_usuario_nombre, definitivo_fecha: c.definitivo_fecha,
+        ...(declarado ? { efectivo_ventas: c.efectivo_ventas, efectivo_cambio: c.efectivo_cambio,
+          efectivo_contado: c.efectivo_contado, observaciones: c.observaciones } : {}),
+      },
+      ancho: Number(c.ancho_ticket) === 58 ? 58 : 80,
+      ventas_por_forma: mediosSinEfectivo(leerJson(c.ventas_detalle, [])),
+      empresa: { nombre_predio: config.nombre_predio, razon_social: config.razon_social },
+    };
+  }
   return {
     cierre: { ...c, tipo: c.tipo || "DEFINITIVO", estado: c.estado || "CERRADO" },
+    listado_recepcion: c.estado !== "PENDIENTE" && (await recepciones(ctx)).includes(Number(c.boca_id)),
     ancho: Number(c.ancho_ticket) === 58 ? 58 : 80, ventas_por_forma: leerJson(c.ventas_detalle, []), efectivo: leerJson(c.efectivo_detalle, null),
     empresa: { nombre_predio: config.nombre_predio, razon_social: config.razon_social },
   };
@@ -649,7 +685,7 @@ async function panelCajas(ctx) {
       temporales_pendientes: temporales.filter((x) => Number(x.caja_id) === Number(c.id)).length,
     });
   }
-  return { cajas: salida, temporales };
+  return { cajas: salida, temporales, listado_recepcion: (await recepciones(ctx)).length > 0 };
 }
 
 async function configurarComanda(ctx) {

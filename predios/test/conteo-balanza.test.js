@@ -49,7 +49,7 @@ async function escenario(t) {
 async function cerrarTemporal(post, get, actor) {
   const previa = await get(actor, "/caja/cierre/previa");
   return post(actor, "/caja/cierre/temporal", {
-    efectivo_ventas: previa.resumen.efectivo.esperado_ventas, efectivo_cambio: previa.resumen.efectivo.esperado_cambio,
+    efectivo_ventas: 0, efectivo_cambio: 0,
     revision: previa.revision, turno_id: previa.turno.id, ultimo_cierre_id: previa.resumen.ultimo_cierre?.id ?? null,
   });
 }

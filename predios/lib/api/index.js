@@ -16,6 +16,7 @@ const modulos = [
   require("./stock"),
   require("./compras"),
   require("./ventas"),
+  require("./ventas-recepcion"),
   require("./recepcion"),
   require("./recepcion-articulos"),
   require("./contable"),

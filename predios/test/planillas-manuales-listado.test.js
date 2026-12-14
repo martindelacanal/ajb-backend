@@ -79,7 +79,10 @@ test("el listado y los dos CSV de planillas de Recepción separan las partes de 
     assert.equal(muestraOrden(campos.filtros), ctx.codigoPredio === "MIRAMAR");
     assert.equal(muestraOrden(campos.columnas), ctx.codigoPredio === "MIRAMAR");
     assert.ok(!opciones(campos).includes(filtro.f_afiliado));
-    assert.ok(!campos.columnas.some(c => c.clave === "importe_haberes" || c.visibleConFiltro));
+    assert.ok(!campos.columnas.some(c => c.clave === "importe_haberes" || c.visibleConFiltro?.clave === "afiliado"));
+    const turismo = campos.columnas.find(c => c.clave === "importe_turismo");
+    if (ctx.codigoPredio === "MIRAMAR") assert.deepEqual(turismo.visibleConFiltro, { clave: "forma_pago", valor: "DESCUENTO_TURISMO" });
+    else assert.ok(!turismo);
     for (const consulta of [{}, { formato: "csv" }, { formato: "csv", modo: "resumen" }, { f_afiliado: "planilla_manual" }]) {
       await assert.rejects(ventas(ctx, consulta), { status: 403 });
     }

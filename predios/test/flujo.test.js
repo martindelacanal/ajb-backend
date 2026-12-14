@@ -152,7 +152,8 @@ test("flujo completo del camping", async () => {
   assert.equal(venta.total, 1600);
   assert.equal(venta.vuelto, 400);
   const estado = await ok("GET", "/caja/estado", { token: cajero });
-  assert.equal(estado.resumen.saldo_esperado, 6600);
+  assert.equal(estado.resumen.saldo_esperado, undefined);
+  assert.equal((await ok("GET", "/caja/estado?caja_id=" + cajaProv, { token: admin })).resumen.saldo_esperado, 6600);
 
   // Los tickets anteriores se siguen liquidando e imprimiendo. La caja nueva
   // sólo acepta saldo autorizado en la estadía.
@@ -192,7 +193,8 @@ test("flujo completo del camping", async () => {
   // Ajuste y cierre
   await ok("POST", "/caja/ajuste", { token: admin, cuerpo: { caja_id: cajaProv, concepto: "RETIRO_DINERO", tipo: "EGRESO", importe: 1000, recibo: "R-9" } });
   const previa = await ok("GET", "/caja/cierre/previa", { token: cajero });
-  assert.equal(previa.resumen.saldo_esperado, 5600);
+  assert.equal(previa.resumen.saldo_esperado, undefined);
+  assert.equal((await ok("GET", "/caja/cierre/previa?caja_id=" + cajaProv, { token: admin })).resumen.saldo_esperado, 5600);
   // El cierre definitivo solo se admite desde una sesión de administrador.
   const soloCajero = await api("POST", "/caja/cierre", { token: cajero, cuerpo: { efectivo_contado: 5500 } });
   assert.equal(soloCajero.status, 403);
@@ -207,7 +209,7 @@ test("flujo completo del camping", async () => {
   const ticketCierre = await ok("GET", `/caja/cierres/${cierre.id}`, { token: cajero });
   assert.equal(ticketCierre.ancho, 58);
   const estado2 = await ok("GET", "/caja/estado?caja_id=" + cajaProv, { token: cajero });
-  assert.equal(estado2.resumen.saldo_esperado, 500);
+  assert.equal(estado2.cambio_inicial, 500);
 
   // Liquidación y modificación masiva
   const liq = await ok("POST", `/afiliados/${af.id}/liquidaciones`, { token: admin, cuerpo: { forma_pago: "DESCUENTO_HABERES", porcentaje_descuento: 10, cuotas: 3 } });
