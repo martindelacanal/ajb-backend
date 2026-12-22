@@ -469,6 +469,58 @@ test("Recepción cobra los alquileres por día sin depender del stock y lo demá
   assert.deepEqual(await get(nacho, "/ventas/alquileres"), { habilitado: false, fecha: U.hoy(), productos: [] });
 });
 
+test("Recepción conserva cada acampe en su renglón al cobrar, reintentar y reimprimir un único ticket", async (t) => {
+  const e = await escenario(t);
+  const caja = await e.turnoDe(e.cajaRecepcion, "Mica");
+  const acampe = await e.producto({ nombre: "Acampe afiliado", destino: "ALQUILER", precio_venta_manual: 6300 });
+  const item = (dias) => ({ producto_id: acampe.id, cantidad: 1, dias, precio_unitario: 6300 });
+  const pedido = { operacion: U.uuid(), cliente, forma_pago: "EFECTIVO", items: [item(4), item(10), item(4)] };
+  const venta = await e.post(caja, "/ventas", pedido);
+  const repetida = await e.post(caja, "/ventas", pedido);
+  assert.equal(repetida.id, venta.id);
+  const imprimir = () => e.post(caja, "/ventas/" + venta.id + "/impresion");
+  for (const ticket of [venta.ticket, repetida.ticket, await imprimir(), await imprimir()]) {
+    assert.deepEqual(ticket.items.map(i => [i.producto_id, i.unidades, i.dias, i.subtotal]),
+      [[acampe.id, 1, 4, 25200], [acampe.id, 1, 10, 63000], [acampe.id, 1, 4, 25200]]);
+    assert.equal(ticket.venta.total, 113400);
+  }
+  assert.deepEqual(await e.db.all("SELECT importe FROM predio_caja_movimiento WHERE venta_id=?", [venta.id]), [{ importe: 113400 }]);
+  const panel = async () => (await e.get(caja, "/ventas/alquileres")).productos[0];
+  assert.equal((await panel()).ocupados, 3);
+  await e.db.run("UPDATE predio_venta SET fecha=? WHERE id=?", [U.sumarDias(U.hoy(), -4) + " 09:00:00", venta.id]);
+  assert.equal((await panel()).ocupados, 1, "sólo queda vigente el acampe de diez días");
+});
+
+test("los productos repetidos de Recepción comparten el control de stock y conservan el peso de cada etiqueta", async (t) => {
+  const e = await escenario(t);
+  const caja = await e.turnoDe(e.cajaRecepcion, "Mica");
+  const p = await e.producto({ nombre: "Carbón", destino: "VENTA_DIRECTA", codigo: "2000140", unidad: "KG",
+    precio_venta_manual: 2000, cantidad_almacen: 2, boca_stock_id: e.recepcion.id });
+  const items = [{ producto_id: p.id, cantidad: 0.485, etiqueta: "2000140004850" },
+    { producto_id: p.id, cantidad: 0.2 }, { producto_id: p.id, cantidad: 1.065, etiqueta: "2000140010653" }];
+  const vender = (lista) => e.post(caja, "/ventas", { cliente, items: lista, forma_pago: "QR" });
+  await assert.rejects(vender([...items, items[0]]), { codigo: "SIN_STOCK" });
+  assert.equal(await e.stock(e.recepcion, p.id), 2);
+  const venta = await vender(items);
+  assert.equal(venta.total, 3500);
+  assert.deepEqual(venta.ticket.items.map(i => [i.cantidad, JSON.parse(i.etiquetas)]), [
+    [0.485, [{ codigo: "2000140004850", kg: 0.485 }]], [0.2, null], [1.065, [{ codigo: "2000140010653", kg: 1.065 }]],
+  ]);
+  assert.equal(await e.stock(e.recepcion, p.id), 0.25);
+  await e.post(e.admin, "/ventas/" + venta.id + "/anular", { motivo: "Se arrepintió" });
+  assert.equal(await e.stock(e.recepcion, p.id), 2);
+});
+
+test("otras bocas que alquilan siguen agrupando el mismo producto por duración", async (t) => {
+  const e = await escenario(t);
+  await e.put(e.admin, "/bocas/" + e.proveeduria.id, { opciones: { alquileres: true } });
+  const caja = await e.turnoDe(e.cajaProveeduria, "Nacho");
+  const silla = await e.producto({ nombre: "Silla", destino: "ALQUILER", precio_venta_manual: 2000 });
+  const items = [4, 10, 4].map(dias => ({ producto_id: silla.id, cantidad: 1, dias }));
+  const venta = await e.post(caja, "/ventas", { items, forma_pago: "QR" });
+  assert.deepEqual(venta.ticket.items.map(i => [i.unidades, i.dias]), [[2, 4], [1, 10]]);
+});
+
 test("el panel de alquileres informa cuántas unidades quedan libres hoy", async (t) => {
   const e = await escenario(t);
   const { db, admin, post, get } = e;

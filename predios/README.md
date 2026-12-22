@@ -305,6 +305,12 @@ pendiente. El descuento de haberes siempre queda pendiente de la departamental.
   guardan en `predio_config` con la clave `boca.opciones.<id>` (JSON con 1/0): viajan en
   la réplica y en los respaldos sin cambiar el modelo de datos, y `leerConfig` no las
   mezcla con la configuración general.
+- **Artículos repetidos en Recepción de Miramar.** Cada vez que se elige o escanea un
+  artículo se agrega un renglón independiente. Para cobrar un acampe de 4 días y otro de
+  10 en el mismo ticket, elegí el acampe dos veces e ingresá los días en cada renglón.
+  Si coinciden los días, ambos renglones se conservan igualmente en el original, el
+  duplicado y las reimpresiones. Para varias unidades en un renglón, editá la cantidad.
+  La disponibilidad y el control de stock tienen en cuenta la suma de las unidades.
 - **Alquileres por día**: en una boca con esa opción, los productos de destino «Alquiler»
   (cabaña, dormi, acampe, silla…) se cobran por *cantidad × días* al precio por día, sin
   exigir ni mover stock. El renglón guarda `cantidad = unidades × días`, `unidad = "DIA"`

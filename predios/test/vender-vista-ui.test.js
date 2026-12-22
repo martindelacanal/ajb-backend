@@ -425,6 +425,78 @@ test("en Recepción los alquileres quedan debajo del detalle de la venta", async
   assert.match(s.textos(), /Cabaña para 4.*Alquileres por día/);
 });
 
+test("en Recepción se pueden editar, quitar y cobrar por separado dos alquileres del mismo artículo", async () => {
+  const s = await abrirRecepcion();
+  s.boton("Quitar").click();
+  const elegir = () => s.contenedor().querySelector(".alquiler").click();
+  const filas = () => s.contenedor().querySelectorAll(".item-por-dia");
+  function cambiar(i, campo, valor) {
+    const input = filas()[i].querySelectorAll("input")[campo];
+    input.value = String(valor);
+    input.disparar("change");
+  }
+  elegir();
+  cambiar(0, 1, 4);
+  elegir();
+  assert.equal(filas().length, 2);
+  assert.deepEqual(filas().map(f => f.querySelectorAll("input").map(i => i.value)), [["1", "4"], ["1", "1"]]);
+  cambiar(1, 1, 10);
+  cambiar(1, 0, 2);
+  assert.match(s.textos(), /Hoy quedan 2 libres/, "compara las unidades de todos los renglones con las libres");
+  elegir();
+  s.boton("Quitar", filas()[1]).click();
+  cambiar(1, 1, 10);
+  await s.abrir();
+  assert.deepEqual(filas().map(f => f.querySelectorAll("input").map(i => i.value)), [["1", "4"], ["1", "10"]]);
+  assert.doesNotMatch(s.textos(), /Hoy quedan 2 libres/);
+  await s.identificar("L-77");
+  await s.tecla("F9");
+  const ventas = s.escrituras.filter(e => e.url === "/ventas");
+  assert.equal(ventas.length, 1);
+  assert.deepEqual(JSON.parse(JSON.stringify(ventas[0].cuerpo.items)), [
+    { producto_id: 21, cantidad: 1, dias: 4, precio_unitario: 30000 },
+    { producto_id: 21, cantidad: 1, dias: 10, precio_unitario: 30000 },
+  ]);
+  assert.equal(ventas[0].cuerpo.pagos[0].importe, 420000);
+});
+
+test("F9 valida y toma los días que se están escribiendo en el segundo renglón de Recepción", async () => {
+  const s = await abrirRecepcion();
+  s.boton("Quitar").click();
+  let guardar;
+  s.P.continuidad.guardarPantalla = fn => { guardar = fn; };
+  await s.abrir();
+  await s.identificar("L-77");
+  const elegir = () => s.contenedor().querySelector(".alquiler").click();
+  const dias = i => s.contenedor().querySelectorAll(".item-por-dia")[i].querySelectorAll("input")[1];
+  elegir();
+  dias(0).value = "4";
+  dias(0).disparar("change");
+  elegir();
+  dias(1).focus();
+  dias(1).value = "366";
+  await s.tecla("F9");
+  assert.equal(s.escrituras.length, 0);
+  assert.match(s.avisos.at(-1), /1 a 365/);
+  dias(1).value = "10";
+  assert.deepEqual(Array.from(guardar().venta.items, it => it.dias), [4, 10]);
+  await s.tecla("F9");
+  const ventas = s.escrituras.filter(e => e.url === "/ventas");
+  assert.equal(ventas.length, 1);
+  assert.deepEqual(Array.from(ventas[0].cuerpo.items, it => it.dias), [4, 10]);
+  assert.equal(ventas[0].cuerpo.pagos[0].importe, 420000);
+});
+
+test("escanear dos veces crea dos renglones en Recepción y suma las unidades en Comedor", async () => {
+  for (const [abrir, cantidades] of [[abrirRecepcion, [1, 1]], [abrirComedor, [2]]]) {
+    const s = await abrir();
+    await s.escanear(GASEOSA.codigo);
+    const detalle = s.contenedor().querySelector(".vender-items");
+    assert.deepEqual(detalle.querySelectorAll("input").map(n => Number(n.value)), cantidades);
+    assert.equal(detalle.querySelectorAll(".nuevo").length, 1);
+  }
+});
+
 test("Recepción exige identificación y admite un cliente fuera del padrón. Imprime las dos copias al cobrar", async () => {
   const s = await abrirRecepcion();
   const cobrar = s.boton("Cobrar");

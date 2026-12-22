@@ -213,6 +213,22 @@ async function identificarCliente(t, ctx, pagos, recepcion) {
   };
 }
 
+// Fuera de Recepción se suma el mismo artículo cuando también coinciden los días.
+function agruparRenglones(renglones) {
+  const grupos = new Map();
+  for (const r of renglones) {
+    const clave = `${r.productoId}|${r.dias || 0}`;
+    const grupo = grupos.get(clave);
+    if (grupo) {
+      grupo.cantidad = U.redondear(grupo.cantidad + r.cantidad, 3);
+      grupo.etiquetas.push(...r.etiquetas);
+    } else {
+      grupos.set(clave, { ...r, etiquetas: [...r.etiquetas] });
+    }
+  }
+  return grupos.values();
+}
+
 async function crearVenta(ctx) {
   const puesto = exigirPuesto(ctx);
   exigirBoca(ctx, puesto.boca_id);
@@ -222,11 +238,8 @@ async function crearVenta(ctx) {
   if (!items.length) throw U.error("Agregá al menos un producto a la venta");
   if (items.length > 200) throw U.error("Una venta puede tener hasta 200 renglones");
 
-  const agrupados = new Map();
   const preciosEsperados = new Map();
-  // Etiquetas de balanza por producto: el peso de cada una es la cantidad de su renglón.
-  const etiquetas = new Map();
-  for (const it of items) {
+  const renglones = items.map(it => {
     if (!it || typeof it !== "object") throw U.error("Revisá los productos de la venta.");
     const productoId = U.id(it.producto_id, "El producto");
     if (it.precio_unitario != null) {
@@ -239,15 +252,15 @@ async function crearVenta(ctx) {
     // Un alquiler (cabaña, acampe, silla…) lleva unidades enteras y la cantidad de días.
     const dias = leerDias(it.dias);
     if (dias && !Number.isInteger(cantidad)) throw U.error("En los alquileres ingresá una cantidad entera: cuántas unidades se llevan.");
-    const clave = `${productoId}|${dias || 0}`;
-    agrupados.set(clave, { productoId, dias, cantidad: U.redondear((agrupados.get(clave)?.cantidad || 0) + cantidad, 3) });
+    const etiquetas = [];
     if (it.etiqueta !== undefined && it.etiqueta !== null && it.etiqueta !== "") {
       if (dias) throw U.error("Un renglón que se cobra por día no lleva etiqueta de balanza.");
       const codigo = String(it.etiqueta).trim();
       if (!/^\d{13}$/.test(codigo)) throw U.error("La etiqueta de balanza no es válida. Volvé a escanearla.", 400, { codigo: "ETIQUETA_INVALIDA" });
-      etiquetas.set(productoId, [...(etiquetas.get(productoId) || []), { codigo, kg: cantidad }]);
+      etiquetas.push({ codigo, kg: cantidad });
     }
-  }
+    return { productoId, dias, cantidad, etiquetas };
+  });
 
   return ctx.db.tx(async (t) => {
     if (recibo) {
@@ -295,17 +308,19 @@ async function crearVenta(ctx) {
     const requeridos = new Map();
     // Todas las cajas bloquean los productos en el mismo orden. Se conserva el
     // orden del carrito para el ticket y se evitan bloqueos cruzados entre cajas.
-    for (const productoId of [...new Set([...agrupados.values()].map(g => g.productoId))].sort((a, b) => a - b)) {
+    for (const productoId of [...new Set(renglones.map(r => r.productoId))].sort((a, b) => a - b)) {
       const p = await productoEnBoca(t, ctx, productoId, caja.boca_id, { bloquear: true });
       if (!p) throw U.error("Uno de los productos no existe", 404);
       productos.set(productoId, p);
+      if (preciosEsperados.has(productoId) && preciosEsperados.get(productoId) !== Number(p.precio_caja))
+        preciosCambiaron.push({ producto_id: productoId, precio_venta: Number(p.precio_caja) });
     }
-    if (etiquetas.size) {
+    if (renglones.some(r => r.etiquetas.length)) {
       // La etiqueta tiene que ser de ese producto (mismo código) y traer exactamente ese peso.
       const config = await N.leerConfig(t, ctx);
-      for (const [productoId, lista] of etiquetas) {
+      for (const { productoId, etiquetas } of renglones) {
         const p = productos.get(productoId);
-        for (const e of lista) {
+        for (const e of etiquetas) {
           const leida = Balanza.leer(e.codigo, config);
           if (!leida || p.unidad !== "KG" || leida.codigo !== String(p.codigo || "") || Math.abs(leida.kg - e.kg) > 0.0005) {
             throw U.error(`La etiqueta ${e.codigo} no corresponde a «${p.nombre}» o a ese peso. Sacá el renglón y volvé a escanearla.`, 409, { codigo: "ETIQUETA_INVALIDA" });
@@ -313,7 +328,10 @@ async function crearVenta(ctx) {
         }
       }
     }
-    for (const { productoId, dias, cantidad: pedida } of agrupados.values()) {
+    // En Recepción cada renglón puede corresponder a una persona distinta. El
+    // control de stock más abajo sigue sumando todo lo pedido por insumo.
+    const detalle = opcionesBoca.recepcion ? renglones : agruparRenglones(renglones);
+    for (const { productoId, dias, cantidad: pedida, etiquetas } of detalle) {
       const p = productos.get(productoId);
       if (!Number(p.activo)) throw U.error(`«${p.nombre}» está dado de baja`);
       if (p.destino === "USO_INTERNO") throw U.error(`«${p.nombre}» es de uso interno y no se vende`);
@@ -328,14 +346,12 @@ async function crearVenta(ctx) {
       const cantidad = porDia ? pedida * diasLinea : pedida;
       if (cantidad > 99999) throw U.error(`Revisá la cantidad y los días de «${p.nombre}»: son demasiados para un solo renglón.`);
       const precio = Number(p.precio_caja);
-      if (preciosEsperados.has(productoId) && preciosEsperados.get(productoId) !== precio)
-        preciosCambiaron.push({ producto_id: productoId, precio_venta: precio });
       if (precio <= 0) throw U.error(`«${p.nombre}» no tiene precio de venta: pedile al administrador que lo cargue`, 409, { codigo: "SIN_PRECIO" });
       const receta = p.destino === "VENTA_COMPUESTA" ? await Porciones.leer(t, ctx, productoId) : null;
       if (receta && !Number.isInteger(cantidad)) throw U.error(`Ingresá una cantidad entera de porciones para «${p.nombre}».`);
       const stockId = Number(receta?.insumo_id || productoId);
       const linea = { producto: p, cantidad, precio, stockId, rendimiento: receta?.rendimiento, subtotal: U.redondear(precio * cantidad, 2),
-        dias: diasLinea, unidades: porDia ? pedida : null };
+        dias: diasLinea, unidades: porDia ? pedida : null, etiquetas };
       lineas.push(linea);
       if (porDia) continue;
       const grupo = requeridos.get(stockId) || { producto: receta?.nombre || p.nombre, lineas: [] };
@@ -400,7 +416,7 @@ async function crearVenta(ctx) {
         cantidad: l.cantidad, precio_unitario: l.precio, subtotal: l.subtotal, destino: l.producto.destino,
         unidad: l.dias ? "DIA" : (l.producto.unidad === "KG" ? "KG" : null),
         etiquetas: l.dias ? JSON.stringify({ dias: l.dias, unidades: l.unidades })
-          : (etiquetas.has(Number(l.producto.id)) ? JSON.stringify(etiquetas.get(Number(l.producto.id))) : null),
+          : (l.etiquetas.length ? JSON.stringify(l.etiquetas) : null),
       });
       if (l.producto.destino !== "ALQUILER") {
         await N.moverStock(t, ctx, {

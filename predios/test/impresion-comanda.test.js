@@ -152,6 +152,22 @@ test("Recepción imprime en un solo trabajo el original para Recepción y el dup
   }
 });
 
+test("el original y el duplicado de Recepción detallan los dos acampes del mismo ticket", async () => {
+  const s = impresora();
+  await s.P.imprimirTicket({ ...recepcion,
+    venta: { ...recepcion.venta, forma_pago: "EFECTIVO", total: 88200, importe_haberes: null },
+    pagos: [{ forma: "EFECTIVO", importe: 88200 }],
+    items: [4, 10].map(dias => ({ descripcion: "Acampe afiliado", cantidad: dias, unidades: 1, dias,
+      unidad: "DIA", precio_unitario: 6300, subtotal: dias * 6300 })),
+  });
+  const copias = partes(s.trabajos[0]);
+  assert.equal(copias.length, 2);
+  for (const copia of copias) {
+    assert.match(copia, /Acampe afiliado 1 × 4 días .*25\.200,00 Acampe afiliado 1 × 10 días .*63\.000,00/);
+    assert.match(copia, /Total \$ 88\.200,00/);
+  }
+});
+
 test("Recepción reimprime el descuento por planilla como un medio de pago, sin formulario ni firma", async () => {
   const venta = { ...recepcion.venta, forma_pago: "DESCUENTO", importe_haberes: 6500, recibido: null, vuelto: null };
   for (const [dni, legajo, identificacion] of [["32111222", null, "DNI 32.111.222"], [null, "M-313", "Legajo M-313"]]) {

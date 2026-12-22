@@ -1,6 +1,6 @@
 /* Vender: punto de venta de cada caja. Pensado para el teclado y el escáner de códigos:
-   el escáner "escribe" el código y presiona Enter; el producto se agrega solo y, si se
-   repite, se suma a la misma fila. En las bocas que alquilan (Recepción) los alquileres se
+   el escáner "escribe" el código y presiona Enter. En Recepción cada selección agrega
+   una fila, aunque se repita el producto. En las bocas que alquilan los alquileres se
    cobran por día: cantidad × días, sin depender del stock, con una nota para completar después.
    Desde el sistema general (Mi AJB) la misma pantalla se abre como vista de cualquier caja:
    muestra lo que ve quien cobra y deja armar una venta, pero no registra cobros. */
@@ -116,6 +116,7 @@
     var detalleVenta = h("div.hoja", tablaItems);
     var camposCantidad = [];
     var camposDias = [];
+    var resaltar = null;
     // Alquileres por día de la boca: cuántos hay y cuántos quedan libres hoy.
     var zonaAlquileres = h("div", { hidden: true });
     var disponibilidad = {};
@@ -129,7 +130,8 @@
       zonaAlquileres.hidden = false;
       P.reemplazar(zonaAlquileres, h("section.hoja.alquileres", { "aria-label": "Alquileres por día" },
         h("div.alquileres-cabecera", h("h2", "Alquileres por día"),
-          h("span.texto-3.chico", "Tocá uno para sumarlo y después ajustá la cantidad y los días.")),
+          h("span.texto-3.chico", recepcion ? "Cada toque agrega un renglón. Ajustá la cantidad y los días en cada uno."
+            : "Tocá uno para sumarlo y después ajustá la cantidad y los días.")),
         productos.length ? h("div.alquileres-lista", productos.map(function (p) {
           var sinPrecio = !(Number(p.precio_venta) > 0);
           var completo = p.existentes != null && p.libres === 0;
@@ -272,19 +274,30 @@
       if (datos.caja === puesto.caja_id) return buscarProductoAusente(datos.texto, datos);
     });
 
+    function sumarRenglon(item) {
+      var anterior = !recepcion && !item.etiqueta && estado.items.find(function (i) {
+        return i.producto.id === item.producto.id && !i.etiqueta && !!i.dias === !!item.dias;
+      });
+      if (anterior) anterior.cantidad = P.redondear(anterior.cantidad + item.cantidad, 3);
+      else estado.items.push(item);
+      resaltar = anterior || item;
+      pintarTodo();
+      if (item.dias && !anterior) {
+        var campoDias = camposDias[estado.items.length - 1];
+        // El buscador recupera el foco al terminar de procesar el escaneo.
+        Promise.resolve().then(function () {
+          if (campoDias.isConnected) { campoDias.focus(); campoDias.select(); }
+        });
+      } else combo.foco();
+    }
+
     function agregar(p) {
       if (!p) return;
       if (p.destino === "USO_INTERNO") { P.aviso("«" + p.nombre + "» es de uso interno y no se vende", "error"); return; }
       if (!(Number(p.precio_venta) > 0)) { P.aviso("«" + p.nombre + "» no tiene precio de venta: pedile al administrador que lo cargue", "error"); combo.foco(); return; }
       // Alquiler por día: un renglón con cantidad y días. El cursor queda en los días.
       if (p.por_dia) {
-        var alquiler = estado.items.filter(function (i) { return i.producto.id === p.id && i.dias; })[0];
-        if (alquiler) alquiler.cantidad = Math.round(alquiler.cantidad) + 1;
-        else estado.items.push({ producto: p, cantidad: 1, dias: 1 });
-        estado.resaltar = p.id;
-        pintarTodo();
-        var campoDias = alquiler ? null : camposDias[estado.items.length - 1];
-        if (campoDias) { campoDias.focus(); campoDias.select(); } else combo.foco();
+        sumarRenglon({ producto: p, cantidad: 1, dias: 1 });
         return;
       }
       var pesable = p.unidad === "KG";
@@ -292,10 +305,7 @@
       if (p.etiqueta && pesable) {
         var repetida = estado.items.some(function (i) { return i.etiqueta === p.etiqueta; });
         var sumarEtiqueta = function () {
-          estado.items.push({ producto: p, cantidad: P.redondear(p.peso, 3), etiqueta: p.etiqueta });
-          estado.resaltar = p.id;
-          pintarTodo();
-          combo.foco();
+          sumarRenglon({ producto: p, cantidad: P.redondear(p.peso, 3), etiqueta: p.etiqueta });
         };
         if (!repetida) { sumarEtiqueta(); return; }
         P.confirmar("Esta etiqueta (" + P.f.kilos(p.peso) + " de «" + p.nombre + "») ya está en la venta. ¿Es otro paquete con el mismo peso?", { titulo: "Etiqueta repetida", aceptar: "Sí, es otro paquete" })
@@ -306,23 +316,12 @@
       // Pesable sin etiqueta (no se pudo leer o se pesó en otra balanza): se escribe el peso.
       if (pesable) {
         pedirPeso(p).then(function (kg) {
-          if (kg) {
-            var manual = estado.items.filter(function (i) { return i.producto.id === p.id && !i.etiqueta; })[0];
-            if (manual) manual.cantidad = P.redondear(manual.cantidad + kg, 3);
-            else estado.items.push({ producto: p, cantidad: kg });
-            estado.resaltar = p.id;
-            pintarTodo();
-          }
-          combo.foco();
+          if (kg) sumarRenglon({ producto: p, cantidad: kg });
+          else combo.foco();
         });
         return;
       }
-      var existente = estado.items.filter(function (i) { return i.producto.id === p.id && !i.etiqueta && !i.dias; })[0];
-      if (existente) existente.cantidad = P.redondear(existente.cantidad + 1, 3);
-      else { existente = { producto: p, cantidad: 1 }; estado.items.push(existente); }
-      estado.resaltar = p.id;
-      pintarTodo();
-      combo.foco();
+      sumarRenglon({ producto: p, cantidad: 1 });
     }
 
     // Peso de un producto que se vende por kilo, en kilos o en gramos, con el importe a la vista.
@@ -365,6 +364,39 @@
       });
     }
 
+    // F9 y la recuperación de pantalla pueden ocurrir antes de que se dispare
+    // «change». Leer también el campo en edición, sin alterar el borrador al guardarlo.
+    function leerRenglon(it, i) {
+      var cant = camposCantidad[i], dias = camposDias[i];
+      if (!cant) return it;
+      var cantidad = it.cantidad, duracion = it.dias;
+      if (cant.value !== P.f.numero(cantidad)) {
+        cantidad = P.numeroDe(cant.value);
+        if (dias && (!Number.isInteger(cantidad) || cantidad < 1 || cantidad > 9999))
+          throw new Error("Ingresá una cantidad entera de 1 a 9999.");
+        cantidad = P.redondear(cantidad, 3);
+        if (!(cantidad > 0) || !Number.isFinite(cantidad)) throw new Error("Ingresá una cantidad mayor que cero.");
+      }
+      if (dias && dias.value !== P.f.numero(duracion)) {
+        duracion = P.numeroDe(dias.value);
+        if (!Number.isInteger(duracion) || duracion < 1 || duracion > 365)
+          throw new Error("Ingresá una cantidad entera de días de 1 a 365.");
+      }
+      if (cantidad === it.cantidad && duracion === it.dias) return it;
+      return Object.assign({}, it, { cantidad: cantidad, dias: duracion });
+    }
+
+    function aplicarEdiciones() {
+      var items;
+      try { items = estado.items.map(leerRenglon); }
+      catch (e) { P.aviso(e.message, "error"); return false; }
+      if (items.some(function (it, i) { return it !== estado.items[i]; })) {
+        estado.items = items;
+        pintarTodo();
+      }
+      return true;
+    }
+
     function pintarItems() {
       P.vaciar(tablaItems);
       camposCantidad = [];
@@ -389,26 +421,15 @@
           var dias = h("input.campo-control", { value: P.f.numero(it.dias), inputmode: "numeric", "aria-label": "Días de " + it.producto.nombre });
           camposCantidad[i] = unidades;
           camposDias[i] = dias;
-          unidades.addEventListener("change", function () {
-            var n = Math.round(P.numeroDe(unidades.value));
-            if (!(n >= 1) || n > 9999) { unidades.value = P.f.numero(it.cantidad); return; }
-            it.cantidad = n;
-            pintarTodo();
-          });
-          dias.addEventListener("change", function () {
-            var n = Math.round(P.numeroDe(dias.value));
-            if (!(n >= 1) || n > 365) { dias.value = P.f.numero(it.dias); P.aviso("Los días van de 1 a 365.", "error"); return; }
-            it.dias = n;
-            pintarTodo();
-          });
           [unidades, dias].forEach(function (campo) {
+            campo.addEventListener("change", aplicarEdiciones);
             campo.addEventListener("focus", function () { campo.select(); });
             campo.addEventListener("keydown", function (ev) { if (ev.key === "Enter") { ev.preventDefault(); campo.blur(); combo.foco(); } });
           });
           var libres = disponibilidad[it.producto.id];
-          var faltan = libres && libres.libres != null && it.cantidad > libres.libres
+          var faltan = libres && libres.libres != null && pedidoPorProducto[it.producto.id] > libres.libres
             ? (libres.libres === 0 ? "Hoy no quedan libres" : "Hoy quedan " + P.f.numero(libres.libres) + (libres.libres === 1 ? " libre" : " libres")) : null;
-          return h("tr.item-por-dia" + (estado.resaltar === it.producto.id ? ".nuevo" : ""),
+          return h("tr.item-por-dia" + (resaltar === it ? ".nuevo" : ""),
             h("td", h("div.cant-dias",
               h("div.cant", unidades, h("span.cant-unidad", "×")),
               h("div.cant", dias, h("span.cant-unidad", it.dias === 1 ? "día" : "días")))),
@@ -424,34 +445,22 @@
         if (it.etiqueta) {
           // El peso de la etiqueta no se edita: si está mal, se quita el renglón y se vuelve a pesar.
           camposCantidad[i] = null;
-          return h("tr" + (estado.resaltar === it.producto.id ? ".nuevo" : ""),
+          return h("tr" + (resaltar === it ? ".nuevo" : ""),
             h("td", h("div.cant.cant-balanza", { title: "Peso de la etiqueta de balanza" }, P.icono("candado"), h("strong.numero", P.f.kilos(it.cantidad)))),
             h("td", h("strong", it.producto.nombre), detalle), importe,
             h("td.der.dinero.fuerte", P.f.pesos(subtotal(it))), quitar);
         }
         var cant = h("input.campo-control", { value: P.f.numero(it.cantidad), inputmode: "decimal", "aria-label": (pesable ? "Kilos de " : "Cantidad de ") + it.producto.nombre });
         camposCantidad[i] = cant;
+        cant.addEventListener("change", aplicarEdiciones);
+        cant.addEventListener("keydown", function (ev) { if (ev.key === "Enter") { ev.preventDefault(); cant.blur(); combo.foco(); } });
         if (pesable) {
-          cant.addEventListener("change", function () {
-            var n = P.numeroDe(cant.value);
-            if (!(n > 0)) { cant.value = P.f.numero(it.cantidad); return; }
-            it.cantidad = P.redondear(n, 3);
-            pintarTodo();
-          });
-          cant.addEventListener("keydown", function (ev) { if (ev.key === "Enter") { ev.preventDefault(); cant.blur(); combo.foco(); } });
-          return h("tr" + (estado.resaltar === it.producto.id ? ".nuevo" : ""),
+          return h("tr" + (resaltar === it ? ".nuevo" : ""),
             h("td", h("div.cant.cant-peso", cant, h("span.cant-unidad", "kg"))),
             h("td", h("strong", it.producto.nombre), detalle), importe,
             h("td.der.dinero.fuerte", P.f.pesos(subtotal(it))), quitar);
         }
-        cant.addEventListener("change", function () {
-          var n = P.numeroDe(cant.value);
-          if (!(n > 0)) { cant.value = P.f.numero(it.cantidad); return; }
-          it.cantidad = P.redondear(n, 3);
-          pintarTodo();
-        });
-        cant.addEventListener("keydown", function (ev) { if (ev.key === "Enter") { ev.preventDefault(); cant.blur(); combo.foco(); } });
-        return h("tr" + (estado.resaltar === it.producto.id ? ".nuevo" : ""),
+        return h("tr" + (resaltar === it ? ".nuevo" : ""),
           h("td", h("div.cant",
             P.btn("", { tipo: "texto", chico: true, icono: "menos", etiqueta: "Restar uno", onclick: function () { if (it.cantidad > 1) { it.cantidad = P.redondear(it.cantidad - 1, 3); pintarTodo(); } } }),
             cant,
@@ -472,7 +481,7 @@
         h("thead", h("tr", h("th", "Cantidad"), h("th", "Producto"), h("th.der", "Importe"), h("th.der", "Subtotal"),
           h("th.acciones", { scope: "col" }, vaciarItems))),
         h("tbody", filas))));
-      estado.resaltar = null;
+      resaltar = null;
     }
 
     function subtotal(it) {
@@ -869,14 +878,7 @@
       if (usaSaldo() && !estado.huesped) buscarHuesped.input.value = datosPrevios.huesped;
     }
     P.continuidad.guardarPantalla(function () {
-      var items = estado.items.map(function (it, i) {
-        if (!camposCantidad[i]) return it;
-        var valor = camposCantidad[i].value;
-        if (valor === P.f.numero(it.cantidad)) return it;
-        var cantidad = P.redondear(P.numeroDe(valor), 3);
-        if (!(cantidad > 0)) throw new Error("Cantidad en edición");
-        return Object.assign({}, it, { cantidad: cantidad });
-      });
+      var items = estado.items.map(leerRenglon);
       return { caja: puesto.caja_id, producto: combo.input.value, huesped: buscarHuesped.input.value,
         venta: Object.assign({}, estado, { items: items }), ultimaVenta: ultimaVenta };
     });
@@ -897,7 +899,7 @@
     }
     function cobrar() {
       // La vista desde el sistema general nunca registra una venta.
-      if (vista || cobrando || botonCobrar.disabled || !estado.items.length) return;
+      if (vista || cobrando || !estado.items.length || !aplicarEdiciones() || botonCobrar.disabled) return;
       cobrando = true;
       var cuerpo = {
         items: estado.items.map(function (it) { return { producto_id: it.producto.id, cantidad: it.cantidad, dias: it.dias || undefined, precio_unitario: it.producto.precio_venta, etiqueta: it.etiqueta || undefined }; }),
