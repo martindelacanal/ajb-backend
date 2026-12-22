@@ -477,7 +477,7 @@ test("F9 valida y toma los días que se están escribiendo en el segundo rengló
   dias(1).value = "366";
   await s.tecla("F9");
   assert.equal(s.escrituras.length, 0);
-  assert.match(s.avisos.at(-1), /1 a 365/);
+  assert.match(s.textos(), /1 a 365/);
   dias(1).value = "10";
   assert.deepEqual(Array.from(guardar().venta.items, it => it.dias), [4, 10]);
   await s.tecla("F9");
@@ -485,6 +485,31 @@ test("F9 valida y toma los días que se están escribiendo en el segundo rengló
   assert.equal(ventas.length, 1);
   assert.deepEqual(Array.from(ventas[0].cuerpo.items, it => it.dias), [4, 10]);
   assert.equal(ventas[0].cuerpo.pagos[0].importe, 420000);
+});
+
+test("un dato inválido queda en su renglón sin agregar otro alquiler ni tapar el botón Cobrar", async () => {
+  const s = await abrirRecepcion();
+  s.boton("Quitar").click();
+  await s.identificar("L-77");
+  const elegir = () => s.contenedor().querySelector(".alquiler").click();
+  const filas = () => s.contenedor().querySelectorAll(".item-por-dia");
+  const dias = () => filas()[0].querySelectorAll("input")[1];
+  elegir();
+  dias().value = "0";
+  dias().disparar("change");
+  s.boton("Cobrar").click();
+  elegir();
+  await resolver();
+  assert.equal(s.escrituras.length, 0);
+  assert.equal(filas().length, 1);
+  assert.equal(dias().value, "0");
+  assert.equal(s.avisos.length, 0);
+  assert.equal((filas()[0].textContent.match(/1 a 365/g) || []).length, 1);
+  dias().value = "4";
+  elegir();
+  assert.equal(filas().length, 2);
+  assert.equal(dias().value, "4");
+  assert.doesNotMatch(s.textos(), /1 a 365/);
 });
 
 test("escanear dos veces crea dos renglones en Recepción y suma las unidades en Comedor", async () => {
