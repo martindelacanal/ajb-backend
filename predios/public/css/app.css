@@ -451,9 +451,10 @@ table.tabla { width: 100%; border-collapse: separate; border-spacing: 0; font-si
 .medallon .icono { width: 26px; height: 26px; }
 
 /* ---------------------------------------------------------------- tarjetas de cifras */
-.cifra { padding: 18px 20px; }
+.cifra { padding: 18px 20px; container-type: inline-size; }
 .cifra-etiqueta { color: var(--texto-3); font-size: 13px; font-weight: 700; }
-.cifra-valor { margin-top: 4px; color: var(--azul); font-size: 28px; font-weight: 800; letter-spacing: -.01em; font-variant-numeric: tabular-nums; }
+/* En una tarjeta angosta el importe se achica: así no se parte y deja el «$» solo en un renglón. */
+.cifra-valor { margin-top: 4px; color: var(--azul); font-size: 28px; font-size: clamp(18px, 13.3cqi, 28px); font-weight: 800; letter-spacing: -.01em; font-variant-numeric: tabular-nums; }
 .cifra-pie { margin-top: 4px; color: var(--texto-3); font-size: 13px; }
 
 /* ---------------------------------------------------------------- gráficos */

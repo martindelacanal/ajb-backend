@@ -146,7 +146,7 @@
       accion ? h("div", { style: { marginTop: "14px" } }, accion) : null);
   };
   P.cifra = function (etiqueta, valor, pie) {
-    return h("div.hoja.cifra", h("div.cifra-etiqueta", etiqueta), h("div.cifra-valor", valor), pie ? h("div.cifra-pie", pie) : null);
+    return h("div.hoja.cifra", h("div.cifra-etiqueta", etiqueta), h("div.cifra-valor", valor), pie ? h("div.cifra-pie", P.f.sinCorte(pie)) : null);
   };
   P.dato = function (etiqueta, valor) { return h("div.dato", h("span", etiqueta), h("strong", valor === null || valor === undefined || valor === "" ? "—" : valor)); };
 
