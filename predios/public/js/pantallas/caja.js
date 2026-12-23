@@ -154,8 +154,10 @@
         acciones: [
           P.btn("No coincide", { tipo: "peligro", onclick: function (ev) {
             if (zonaNo.hidden) { zonaNo.hidden = false; encontrado.focus(); return; }
+            var hay = P.leerImporte(encontrado, "");
+            if (hay === null) return;
             P.ejecutar(ev.currentTarget, function () {
-              return P.post("/caja/apertura/" + a.id + "/verificar", { correcto: false, efectivo_encontrado: encontrado.value ? P.numeroDe(encontrado.value) : null, observacion: nota.value }).then(function (x) {
+              return P.post("/caja/apertura/" + a.id + "/verificar", { correcto: false, efectivo_encontrado: hay === "" ? null : hay, observacion: nota.value }).then(function (x) {
                 m.cerrar();
                 P.modal({ titulo: "Comunicate con el administrador", contenido: P.mensaje(x.mensaje, "error") });
               });
@@ -366,17 +368,19 @@
         var contado = P.dinero({ placeholder: "Contá el efectivo" });
         var queda = P.dinero({ valor: "0", placeholder: "0" });
         var diferencia = h("div");
-        contado.addEventListener("input", function () { pintarDiferencia(diferencia, P.numeroDe(contado.value), s.saldo_esperado); });
+        contado.addEventListener("input", function () { pintarDiferencia(diferencia, P.importeDe(contado.value), s.saldo_esperado); });
         formulario = h("div.columna",
           P.campo("Efectivo contado", h("div.campo-con-prefijo.campo-grande", h("span", "$"), contado), { requerido: true }),
           diferencia,
           P.campo("Queda en caja para el próximo turno", h("div.campo-con-prefijo", h("span", "$"), queda), { ayuda: "Lo demás se registra como retiro de la recaudación." }),
           Number(ef.esperado_cambio) > 0 ? h("div", P.btn("Dejar el cambio en la caja (" + P.f.pesos(ef.esperado_cambio) + ")", { tipo: "texto", chico: true, onclick: function () { queda.value = aEntrada(ef.esperado_cambio); } })) : null);
         botonCierre = P.btn("Cerrar definitivamente e imprimir", { tipo: "primario", icono: "imprimir", onclick: function (ev) {
-          var c = P.numeroDe(contado.value);
-          if (isNaN(c)) { contado.classList.add("invalido"); contado.focus(); return; }
+          var c = P.leerImporte(contado);
+          if (c === null) return;
+          var quedan = P.leerImporte(queda, 0);
+          if (quedan === null) return;
           P.ejecutar(ev.currentTarget, function () {
-            return P.post("/caja/cierre", Object.assign({ efectivo_contado: c, queda_en_caja: P.numeroDe(queda.value) || 0, observaciones: obs.value }, corte)).then(function (x) {
+            return P.post("/caja/cierre", Object.assign({ efectivo_contado: c, queda_en_caja: quedan, observaciones: obs.value }, corte)).then(function (x) {
               m.cerrar();
               if (x.encolado) return;
               P.aviso(x.mensaje, x.diferencia === 0 ? "ok" : "error", 8000);
@@ -435,8 +439,8 @@
     var difVentas = h("div"), difCambio = h("div");
     var obs = P.input({ max: 250, placeholder: "Opcional" });
     function calcular() {
-      pintarDiferencia(difVentas, P.numeroDe(recVentas.value), Number(c.efectivo_ventas), relevo ? "Frente a lo esperado" : "Frente a lo declarado");
-      if (!relevo) pintarDiferencia(difCambio, P.numeroDe(recCambio.value), Number(c.efectivo_cambio), "Frente a lo declarado");
+      pintarDiferencia(difVentas, P.importeDe(recVentas.value), Number(c.efectivo_ventas), relevo ? "Frente a lo esperado" : "Frente a lo declarado");
+      if (!relevo) pintarDiferencia(difCambio, P.importeDe(recCambio.value), Number(c.efectivo_cambio), "Frente a lo declarado");
     }
     recVentas.addEventListener("input", calcular);
     recCambio.addEventListener("input", calcular);
@@ -484,9 +488,10 @@
         P.btn("Cancelar", { onclick: function () { m.cerrar(); } }),
         P.btn("Reimprimir tickets", { tipo: "suave", icono: "imprimir", onclick: function () { imprimir({ bolsas: true }); } }),
         P.btn("Cerrar definitivamente e imprimir", { tipo: "primario", icono: "check", onclick: function (ev) {
-          var v = P.numeroDe(recVentas.value), k = relevo ? 0 : P.numeroDe(recCambio.value);
-          if (isNaN(v)) { recVentas.classList.add("invalido"); recVentas.focus(); return; }
-          if (isNaN(k)) { recCambio.classList.add("invalido"); recCambio.focus(); return; }
+          var v = P.leerImporte(recVentas);
+          if (v === null) return;
+          var k = relevo ? 0 : P.leerImporte(recCambio);
+          if (k === null) return;
           P.ejecutar(ev.currentTarget, function () {
             return P.post("/caja/cierres/" + c.id + "/definitivo", { recibido_ventas: v, recibido_cambio: k, observaciones: obs.value }).then(function (x) {
               m.cerrar();
@@ -612,8 +617,10 @@
       subtitulo: "El efectivo de cambio con el que arranca la caja. No cambia lo que ya se cobró: si alguien está atendiendo, lo ve y lo confirma al momento.",
       contenido: h("div.columna", P.campo("Caja", caja), P.campo("Día", fecha), P.campo("Importe", h("div.campo-con-prefijo.campo-grande", h("span", "$"), importe), { requerido: true }), P.campo("Observación", obs)),
       acciones: [P.btn("Cancelar", { onclick: function () { m.cerrar(); } }), P.btn("Guardar", { tipo: "primario", onclick: function (ev) {
+        var n = P.leerImporte(importe);
+        if (n === null) return;
         P.ejecutar(ev.currentTarget, function () {
-          return P.post("/caja/apertura", { caja_id: caja.value, fecha: fecha.value, importe: P.numeroDe(importe.value), observacion: obs.value }).then(function (r) {
+          return P.post("/caja/apertura", { caja_id: caja.value, fecha: fecha.value, importe: n, observacion: obs.value }).then(function (r) {
             if (!r.encolado) P.aviso(r.mensaje, "ok");
             m.cerrar(); if (alTerminar) alTerminar();
           });
@@ -640,7 +647,9 @@
         P.campo("Importe", h("div.campo-con-prefijo.campo-grande", h("span", "$"), importe), { requerido: true }),
         h("div.grilla.grilla-2", P.campo("Recibo", recibo), P.campo("Observaciones", obs))),
       acciones: [P.btn("Cancelar", { onclick: function () { m.cerrar(); } }), P.btn("Registrar", { tipo: "primario", onclick: function (ev) {
-        var cuerpo = { caja_id: caja.value, concepto: concepto.value, tipo: tipo.valor(), importe: P.numeroDe(importe.value), recibo: recibo.value, observaciones: obs.value };
+        var n = P.leerImporte(importe);
+        if (n === null) return;
+        var cuerpo = { caja_id: caja.value, concepto: concepto.value, tipo: tipo.valor(), importe: n, recibo: recibo.value, observaciones: obs.value };
         P.ejecutar(ev.currentTarget, function () {
           return P.post("/caja/ajuste", cuerpo).catch(function (e) {
             if (e.codigo !== "SALDO_NEGATIVO") throw e;

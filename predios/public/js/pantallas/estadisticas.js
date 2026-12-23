@@ -16,12 +16,11 @@
     { valor: "bajas", texto: "Bajas" },
   ];
 
+  // La temporada empieza el 1 de diciembre. Hasta que llegue la próxima, se muestra la última.
   function temporadaActual() {
     var hoy = P.hoy();
     var anio = Number(hoy.slice(0, 4));
-    var mes = Number(hoy.slice(5, 7));
-    var inicio = mes >= 7 ? anio + "-12-01" : (anio - 1) + "-12-01";
-    return { desde: inicio, hasta: hoy < inicio ? hoy : hoy };
+    return { desde: (hoy >= anio + "-12-01" ? anio : anio - 1) + "-12-01", hasta: hoy };
   }
 
   function panelEstadias(desde, hasta, estado) {

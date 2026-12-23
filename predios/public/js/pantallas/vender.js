@@ -338,7 +338,7 @@
           valor.focus();
         });
         function kilos() {
-          var n = P.numeroDe(valor.value);
+          var n = P.cantidadDe(valor.value, unidad === "kg" ? "KG" : null);
           if (!(n > 0)) return null;
           return P.redondear(unidad === "g" ? n / 1000 : n, 3);
         }
@@ -371,7 +371,7 @@
       var cant = camposItems[i].cantidad, dias = camposItems[i].dias;
       var cantidad = it.cantidad, duracion = it.dias;
       if (cant.value !== P.f.numero(cantidad)) {
-        cantidad = P.numeroDe(cant.value);
+        cantidad = P.cantidadDe(cant.value, it.producto.unidad);
         if (dias && (!Number.isInteger(cantidad) || cantidad < 1 || cantidad > 9999))
           throw new Error("Ingresá una cantidad entera de 1 a 9999.");
         cantidad = P.redondear(cantidad, 3);
@@ -954,7 +954,7 @@
       if (e.codigo !== "SIN_STOCK" || !faltantes.length) throw e;
       return P.confirmar(h("div.columna",
         P.mensaje(h("div", "La venta sigue pendiente. Revisá las cantidades o pedí una reposición.", h("ul", faltantes.map(function (f) {
-          return h("li", h("strong", f.producto), " · se necesitan " + P.f.numero(f.pedido) + " · disponible " + P.f.numero(f.disponible));
+          return h("li", h("strong", f.producto), " · se necesitan " + P.f.cantidad(f.pedido, f.unidad) + " · disponible " + P.f.cantidad(f.disponible, f.unidad));
         }))), "aviso")), {
         titulo: "Stock insuficiente en esta boca", aceptar: "Avisar al administrador",
       }).then(function (aceptado) {

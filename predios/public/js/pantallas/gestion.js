@@ -381,11 +381,19 @@
             (compra.value.trim() && !Number.isFinite(compraIngresada) ? compra : venta).focus();
             P.aviso("Revisá el precio ingresado. Usá un importe con hasta dos decimales.", "error"); return;
           }
+          var medida = unidad.valor() === "KG" ? "KG" : null;
+          var minimoIngresado = minimo.value.trim() ? P.cantidadDe(minimo.value, medida) : 0;
+          var stockIngresado = cantidad.value.trim() ? P.cantidadDe(cantidad.value, medida) : 0;
+          var cantidadInvalida = !Number.isFinite(minimoIngresado) ? minimo : !Number.isFinite(stockIngresado) ? cantidad : null;
+          if (cantidadInvalida) {
+            mostrarPanel("datos"); cantidadInvalida.classList.add("invalido"); cantidadInvalida.focus();
+            P.aviso("Revisá la cantidad ingresada.", "error"); return;
+          }
           var cuerpo = {
             nombre: nombre.value, codigo: codigo.value.trim() || null, precio_compra: compraIngresada || 0, margen: porcentajeOpcional(margen) || 0,
             destino: destino.value, perecedero: perecedero.input.checked, fecha_caducidad: perecedero.input.checked ? vence.value || null : null,
             dias_aviso_vencimiento: perecedero.input.checked ? diasAviso.value || null : null,
-            stock_minimo: P.numeroDe(minimo.value) || 0, cantidad_almacen: P.numeroDe(cantidad.value) || 0,
+            stock_minimo: minimoIngresado, cantidad_almacen: stockIngresado,
             precio_venta_manual: manual.input.checked ? P.precioDeVenta(manualIngresado) : null,
           };
           // La unidad viaja sólo si cambió: así una edición común no espera a una notebook sin actualizar.
@@ -406,7 +414,7 @@
           });
           if (editar) {
             cuerpo.activo = activo.input.checked;
-            if (P.numeroDe(cantidad.value) === stockAlmacenDe(detalle)) delete cuerpo.cantidad_almacen;
+            if (stockIngresado === stockAlmacenDe(detalle)) delete cuerpo.cantidad_almacen;
             // Guardar nombre, stock u otros datos no debe cambiar un precio ya fijado.
             if (!precioIntervenido) { delete cuerpo.precio_compra; delete cuerpo.margen; delete cuerpo.precio_venta_manual; }
           }
@@ -446,7 +454,7 @@
       placeholderBuscar: "Nombre o código",
       seleccion: P.esAdmin() ? seleccionEliminar("productos") : null,
       celdas: {
-        stock: function (v, f) { return h("span.numero" + (Number(v) < 0 ? ".negativo" : ""), P.f.numero(v)); },
+        stock: function (v, f) { return h("span.numero" + (Number(v) < 0 ? ".negativo" : ""), P.f.cantidad(v, f.unidad)); },
         revision_precio: function (v) { return /^Revisar/.test(v || "") ? P.chip(v, "PENDIENTE") : (v || ""); },
         fecha_caducidad: function (v, f) {
           if (!v) return "";

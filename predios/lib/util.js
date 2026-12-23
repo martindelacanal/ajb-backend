@@ -62,7 +62,7 @@ function redondear(valor, decimales = 2) {
 function numero(valor, { min = -Infinity, max = Infinity, decimales = 2, campo = "El valor", requerido = true } = {}) {
   if (valor === null || valor === undefined || valor === "") {
     if (!requerido) return null;
-    throw error(`${campo} es obligatorio`);
+    throw error(`${campo} es ${/^la /i.test(campo) ? "obligatoria" : "obligatorio"}`);
   }
   const n = typeof valor === "number" ? valor : Number(String(valor).replace(",", "."));
   if (!Number.isFinite(n)) throw error(`${campo} tiene que ser un número`);
@@ -86,7 +86,7 @@ function id(valor, campo = "El identificador", requerido = true) {
 function texto(valor, { max = 255, min = 0, campo = "El texto", requerido = false } = {}) {
   const t = valor === null || valor === undefined ? "" : String(valor).replace(/\s+/g, " ").trim();
   if (!t) {
-    if (requerido) throw error(`${campo} es obligatorio`);
+    if (requerido) throw error(`${campo} es ${/^la /i.test(campo) ? "obligatoria" : "obligatorio"}`);
     return null;
   }
   if (t.length < min) throw error(`${campo} tiene que tener al menos ${min} caracteres`);

@@ -59,7 +59,7 @@
     function valorDe(f) {
       var t = f.input.value.trim();
       if (!t) return null;
-      var n = P.numeroDe(t);
+      var n = P.cantidadDe(t, f.unidad() === "kg" ? "KG" : null);
       if (!Number.isFinite(n) || n < 0) return NaN;
       if (f.item.unidad === "KG" && f.unidad() === "g") n = n / 1000;
       return P.redondear(n, 3);

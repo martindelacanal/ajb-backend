@@ -84,7 +84,7 @@ async function verificarDisponibles(t, ctx, bocaId, lineas, { mover = false } = 
     const p = await N.exigir(t, ctx, "predio_producto", l.producto_id, "Uno de los productos no existe");
     const disponible = mover ? await N.bloquearSaldoStock(t, ctx, bocaId, l.producto_id) : await N.stockActual(t, ctx, bocaId, l.producto_id);
     l.nombre = p.nombre;
-    if (l.cantidad > disponible) faltantes.push({ producto_id: l.producto_id, producto: p.nombre, destino: p.destino, pedido: l.cantidad, disponible });
+    if (l.cantidad > disponible) faltantes.push({ producto_id: l.producto_id, producto: p.nombre, destino: p.destino, unidad: p.unidad || null, pedido: l.cantidad, disponible });
   }
   return faltantes;
 }

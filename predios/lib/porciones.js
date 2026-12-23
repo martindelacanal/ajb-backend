@@ -30,7 +30,7 @@ function consumo(saldo, rendimiento, cantidad) {
 }
 
 async function leer(t, ctx, id) {
-  const fila = await t.get(`SELECT ri.valor + 0 AS insumo_id, rr.valor + 0 AS rendimiento, ins.nombre, ins.activo
+  const fila = await t.get(`SELECT ri.valor + 0 AS insumo_id, rr.valor + 0 AS rendimiento, ins.nombre, ins.activo, ins.unidad
     FROM predio_producto p ${joinReceta} WHERE p.predio_id = ? AND p.id = ?`, [ctx.pid, id]);
   return fila?.insumo_id ? fila : null;
 }

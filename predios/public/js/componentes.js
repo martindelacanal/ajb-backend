@@ -765,7 +765,7 @@
           monto.style.width = "110px";
           monto.style.flex = "1 1 80px";
           monto.style.minWidth = "0";
-          var aplicar = function () { estado.filtros[f.clave] = monto.value.trim() ? op.value + ":" + P.numeroDe(monto.value) : ""; estado.pagina = 1; cargar(); };
+          var aplicar = function () { estado.filtros[f.clave] = monto.value.trim() ? op.value + ":" + P.importeDe(monto.value) : ""; estado.pagina = 1; cargar(); };
           op.addEventListener("change", aplicar);
           var tm = null;
           monto.addEventListener("input", function () { clearTimeout(tm); tm = setTimeout(aplicar, 400); });
