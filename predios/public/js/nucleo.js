@@ -152,6 +152,8 @@
   var fmtKilos = new Intl.NumberFormat("es-AR", { minimumFractionDigits: 3, maximumFractionDigits: 3 });
   P.f = {
     pesos: function (v) { return fmtPesos.format(Number(v) || 0).replace(/ /g, " "); },
+    // Para los textos que pueden ocupar dos renglones: el «$» no se separa de su importe.
+    sinCorte: function (t) { return typeof t === "string" ? t.replace(/\$ (?=[\d-])/g, "$\u00a0") : t; },
     numero: function (v) { return fmtNumero.format(Number(v) || 0); },
     entero: function (v) { return fmtEntero.format(Number(v) || 0); },
     pct: function (v) { return fmtNumero.format(Number(v) || 0) + " %"; },
@@ -505,7 +507,7 @@
   P.aviso = function (texto, tipo, duracion) {
     var cont = document.getElementById("avisos");
     var icono = tipo === "ok" ? "check" : tipo === "error" ? "alerta" : tipo === "cola" ? "reloj" : "info";
-    var el = P.h("div.aviso" + (tipo ? ".aviso-" + tipo : ""), P.icono(icono), P.h("div", texto),
+    var el = P.h("div.aviso" + (tipo ? ".aviso-" + tipo : ""), P.icono(icono), P.h("div", P.f.sinCorte(texto)),
       P.h("button.aviso-cerrar", { type: "button", "aria-label": "Cerrar", onclick: function () { cerrar(); } }, "×"));
     function cerrar() { el.classList.add("saliendo"); setTimeout(function () { el.remove(); }, 220); }
     cont.appendChild(el);
