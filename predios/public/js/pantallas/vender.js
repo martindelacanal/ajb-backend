@@ -118,6 +118,7 @@
     var tablaItems = h("div.vender-items");
     var detalleVenta = h("div.hoja", tablaItems);
     var camposItems = [];
+    var actualizarRenglon = [];
     var resaltar = null;
     // Alquileres por día de la boca: cuántos hay y cuántos quedan libres hoy.
     var zonaAlquileres = h("div", { hidden: true });
@@ -392,10 +393,10 @@
     }
 
     function aplicarEdiciones() {
-      var items = [];
+      var leidos = [], cambio = false;
       for (var i = 0; i < estado.items.length; i++) {
         var campos = camposItems[i];
-        try { items.push(leerRenglon(estado.items[i], i)); }
+        try { leidos.push(leerRenglon(estado.items[i], i)); }
         catch (e) {
           // «change» y el clic en Cobrar pueden llegar seguidos. El aviso se
           // muestra una sola vez junto al dato que hay que corregir.
@@ -408,16 +409,35 @@
           campos.error.textContent = "";
         }
       }
-      if (items.some(function (it, i) { return it !== estado.items[i]; })) {
-        estado.items = items;
-        pintarTodo();
-      }
+      estado.items.forEach(function (it, i) {
+        if (leidos[i] === it) return;
+        Object.assign(it, leidos[i]);
+        cambio = true;
+      });
+      if (cambio) actualizarItems();
       return true;
+    }
+
+    // Cuánto se pide de cada producto entre todos sus renglones (varias etiquetas del mismo fiambre).
+    function pedidoPorProducto() {
+      var pedido = {};
+      estado.items.forEach(function (it) { pedido[it.producto.id] = P.redondear((pedido[it.producto.id] || 0) + it.cantidad, 3); });
+      return pedido;
+    }
+
+    // Corregir un número cambia los importes, no los renglones. Si la lista se dibujara de nuevo, el
+    // casillero al que se acaba de pasar perdería el cursor y lo que se escribe ahí no entraría.
+    function actualizarItems() {
+      var pedido = pedidoPorProducto();
+      actualizarRenglon.forEach(function (actualizar) { actualizar(pedido); });
+      pintarTotales();
+      guardarBorrador();
     }
 
     function pintarItems() {
       P.vaciar(tablaItems);
       camposItems = [];
+      actualizarRenglon = [];
       if (!estado.items.length) {
         tablaItems.appendChild(h("div.items-vacio",
           ilustracionVacia(),
@@ -425,65 +445,77 @@
           h("span.chico", "También podés buscarlo por nombre y elegirlo en la lista. Un código completo que coincide se carga con Enter.")));
         return;
       }
-      // Cuánto se pide de cada producto entre todos sus renglones (varias etiquetas del mismo fiambre).
-      var pedidoPorProducto = {};
-      estado.items.forEach(function (it) { pedidoPorProducto[it.producto.id] = P.redondear((pedidoPorProducto[it.producto.id] || 0) + it.cantidad, 3); });
       var filas = estado.items.map(function (it, i) {
         var error = h("div.campo-error", { hidden: true, role: "alert" });
         var pesable = it.producto.unidad === "KG";
-        var sinStock = !it.dias && !it.producto.stock_oculto && it.producto.stock_boca < pedidoPorProducto[it.producto.id];
+        var importeRenglon = h("td.der.dinero.fuerte");
         var quitar = h("td.acciones", P.btn("", { tipo: "texto", chico: true, icono: "cerrar", etiqueta: "Quitar", onclick: function () { estado.items.splice(i, 1); pintarTodo(); combo.foco(); } }));
         if (it.dias) {
           // Alquiler por día: cantidad × días. El stock no limita; sólo se avisa si hoy quedan menos libres.
-          var unidades = h("input.campo-control", { value: P.f.numero(it.cantidad), inputmode: "numeric", "aria-label": "Cantidad de " + it.producto.nombre });
-          var dias = h("input.campo-control", { value: P.f.numero(it.dias), inputmode: "numeric", "aria-label": "Días de " + it.producto.nombre });
+          var unidades = h("input.campo-control", { inputmode: "numeric", "aria-label": "Cantidad de " + it.producto.nombre });
+          var dias = h("input.campo-control", { inputmode: "numeric", "aria-label": "Días de " + it.producto.nombre });
+          var textoDias = h("span.cant-unidad");
+          var avisoLibres = h("div.aviso-libres.chico");
           camposItems[i] = { cantidad: unidades, dias: dias, error: error };
           [unidades, dias].forEach(function (campo) {
             campo.addEventListener("change", aplicarEdiciones);
-            campo.addEventListener("focus", function () { campo.select(); });
+            P.marcarAlEntrar(campo);
             campo.addEventListener("keydown", function (ev) { if (ev.key === "Enter") { ev.preventDefault(); campo.blur(); combo.foco(); } });
           });
-          var libres = disponibilidad[it.producto.id];
-          var faltan = libres && libres.libres != null && pedidoPorProducto[it.producto.id] > libres.libres
-            ? (libres.libres === 0 ? "Hoy no quedan libres" : "Hoy quedan " + P.f.numero(libres.libres) + (libres.libres === 1 ? " libre" : " libres")) : null;
+          actualizarRenglon.push(function (pedido) {
+            unidades.value = P.f.numero(it.cantidad);
+            dias.value = P.f.numero(it.dias);
+            textoDias.textContent = it.dias === 1 ? "día" : "días";
+            var libres = disponibilidad[it.producto.id];
+            avisoLibres.hidden = !(libres && libres.libres != null && pedido[it.producto.id] > libres.libres);
+            avisoLibres.textContent = avisoLibres.hidden ? "" : libres.libres === 0 ? "Hoy no quedan libres"
+              : "Hoy quedan " + P.f.numero(libres.libres) + (libres.libres === 1 ? " libre" : " libres");
+            importeRenglon.textContent = P.f.pesos(subtotal(it));
+          });
           return h("tr.item-por-dia" + (resaltar === it ? ".nuevo" : ""),
             h("td", h("div.cant-dias",
               h("div.cant", unidades, h("span.cant-unidad", "×")),
-              h("div.cant", dias, h("span.cant-unidad", it.dias === 1 ? "día" : "días"))), error),
+              h("div.cant", dias, textoDias)), error),
             h("td", h("strong", it.producto.nombre),
               h("div.texto-3.chico", [it.producto.codigo, "Alquiler"].filter(Boolean).join(" · ")),
-              faltan ? h("div.aviso-libres.chico", faltan) : null),
+              avisoLibres),
             h("td.der.dinero", P.f.pesos(it.producto.precio_venta) + "/día"),
-            h("td.der.dinero.fuerte", P.f.pesos(subtotal(it))), quitar);
+            importeRenglon, quitar);
         }
-        var detalle = h("div.texto-3.chico", [it.producto.codigo, it.etiqueta ? "Etiqueta " + it.etiqueta : (pesable ? "Peso cargado a mano" : null),
-          sinStock ? "Stock en la boca: " + P.f.cantidad(it.producto.stock_boca, it.producto.unidad) : null].filter(Boolean).join(" · "));
+        var cant = null;
+        var detalle = h("div.texto-3.chico");
+        actualizarRenglon.push(function (pedido) {
+          var sinStock = !it.producto.stock_oculto && it.producto.stock_boca < pedido[it.producto.id];
+          if (cant) cant.value = P.f.numero(it.cantidad);
+          detalle.textContent = [it.producto.codigo, it.etiqueta ? "Etiqueta " + it.etiqueta : (pesable ? "Peso cargado a mano" : null),
+            sinStock ? "Stock en la boca: " + P.f.cantidad(it.producto.stock_boca, it.producto.unidad) : null].filter(Boolean).join(" · ");
+          importeRenglon.textContent = P.f.pesos(subtotal(it));
+        });
         var importe = h("td.der.dinero", P.f.pesos(it.producto.precio_venta) + (pesable ? "/kg" : ""));
         if (it.etiqueta) {
           // El peso de la etiqueta no se edita: si está mal, se quita el renglón y se vuelve a pesar.
           return h("tr" + (resaltar === it ? ".nuevo" : ""),
             h("td", h("div.cant.cant-balanza", { title: "Peso de la etiqueta de balanza" }, P.icono("candado"), h("strong.numero", P.f.kilos(it.cantidad)))),
-            h("td", h("strong", it.producto.nombre), detalle), importe,
-            h("td.der.dinero.fuerte", P.f.pesos(subtotal(it))), quitar);
+            h("td", h("strong", it.producto.nombre), detalle), importe, importeRenglon, quitar);
         }
-        var cant = h("input.campo-control", { value: P.f.numero(it.cantidad), inputmode: "decimal", "aria-label": (pesable ? "Kilos de " : "Cantidad de ") + it.producto.nombre });
+        cant = P.marcarAlEntrar(h("input.campo-control", { inputmode: "decimal", "aria-label": (pesable ? "Kilos de " : "Cantidad de ") + it.producto.nombre }));
         camposItems[i] = { cantidad: cant, error: error };
         cant.addEventListener("change", aplicarEdiciones);
         cant.addEventListener("keydown", function (ev) { if (ev.key === "Enter") { ev.preventDefault(); cant.blur(); combo.foco(); } });
         if (pesable) {
           return h("tr" + (resaltar === it ? ".nuevo" : ""),
             h("td", h("div.cant.cant-peso", cant, h("span.cant-unidad", "kg")), error),
-            h("td", h("strong", it.producto.nombre), detalle), importe,
-            h("td.der.dinero.fuerte", P.f.pesos(subtotal(it))), quitar);
+            h("td", h("strong", it.producto.nombre), detalle), importe, importeRenglon, quitar);
         }
         return h("tr" + (resaltar === it ? ".nuevo" : ""),
           h("td", h("div.cant",
             P.btn("", { tipo: "texto", chico: true, icono: "menos", etiqueta: "Restar uno", onclick: function () { if (it.cantidad > 1) { it.cantidad = P.redondear(it.cantidad - 1, 3); pintarTodo(); } } }),
             cant,
             P.btn("", { tipo: "texto", chico: true, icono: "mas", etiqueta: "Sumar uno", onclick: function () { it.cantidad = P.redondear(it.cantidad + 1, 3); pintarTodo(); } })), error),
-          h("td", h("strong", it.producto.nombre), detalle), importe,
-          h("td.der.dinero.fuerte", P.f.pesos(subtotal(it))), quitar);
+          h("td", h("strong", it.producto.nombre), detalle), importe, importeRenglon, quitar);
       });
+      var pedido = pedidoPorProducto();
+      actualizarRenglon.forEach(function (actualizar) { actualizar(pedido); });
       var vaciarItems = P.btn("", { tipo: "texto", chico: true, icono: "borrar", etiqueta: "Vaciar lista de productos", onclick: function () {
         P.confirmar("¿Sacar todos los productos de la venta en curso?", { aceptar: "Vaciar", peligro: true }).then(function (ok) {
           if (!ok) return;

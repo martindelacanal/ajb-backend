@@ -52,6 +52,19 @@
     input.style.textAlign = "right";
     return input;
   };
+  // Al entrar a un número de una lista queda marcado entero: lo que se escribe lo reemplaza (2, y no 12).
+  P.marcarAlEntrar = function (campo) {
+    var entrando = false;
+    campo.addEventListener("focus", function () { campo.select(); });
+    campo.addEventListener("mousedown", function () { entrando = document.activeElement !== campo; });
+    campo.addEventListener("mouseup", function (ev) {
+      if (!entrando) return;
+      entrando = false;
+      ev.preventDefault();
+      campo.select();
+    });
+    return campo;
+  };
   P.select = function (opciones, valor, extra) {
     extra = extra || {};
     var el = h("select.campo-control", { name: extra.nombre, id: extra.id });

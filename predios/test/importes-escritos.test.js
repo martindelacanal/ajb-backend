@@ -33,7 +33,7 @@ function pantalla({ gestor = true, respuestas = {} } = {}) {
   const h = (tag, ...hijos) => nodo({ tag, campo: hijos.flat(Infinity).map(x => x && (x.campo || (x.esCampo ? x : null))).find(Boolean) });
   const input = o => nodo({ esCampo: true, value: o?.valor ?? "" });
   Object.assign(P, {
-    h, input, dinero: input, icono: nodo, chip: nodo, mensaje: nodo, cifra: nodo, check: () => ({ input: { checked: false } }), resumenEfectivoCierre: nodo,
+    h, input, dinero: input, marcarAlEntrar: n => n, icono: nodo, chip: nodo, mensaje: nodo, cifra: nodo, check: () => ({ input: { checked: false } }), resumenEfectivoCierre: nodo,
     vaciar(n) { n.hijos = []; }, reemplazar() {}, ejecutar: (_b, fn) => Promise.resolve(fn()),
     select: (ops, valor) => nodo({ value: valor ?? ops[0]?.valor ?? "", options: ops, selectedIndex: 0 }),
     segmentado(_ops, valor, cambio) { let v = valor; return Object.assign(nodo(), { valor: () => v, fijar(x) { v = x; }, elegir(x) { v = x; cambio?.(x); } }); },
@@ -241,4 +241,31 @@ test("al cargar una compra, leer el siguiente no cambia la cantidad ni el precio
   assert.match(s.avisos.at(-1).texto, /Cargá el precio unitario/);
   const lineas = JSON.parse(s.guardado["predio.compra-borrador"]).lineas.map(l => [l.producto.id, l.cantidad, l.precio_unitario]);
   assert.deepEqual(lineas, [[7, 24, 900], [8, 1, 4100]]);
+});
+
+test("al corregir la cantidad de una compra, el costo del mismo renglón conserva el cursor", async () => {
+  const s = pantalla();
+  const { lector } = conLector(s);
+  const rutas = [];
+  s.P.ruta = { registrar: (_patron, fn, o) => rutas.push({ fn, titulo: o?.titulo }), ir() {} };
+  s.P.hoy = () => "2026-12-23";
+  s.P.combo = () => ({ el: s.nodo(), fijar() {}, limpiar() {}, foco() {} });
+  s.P.continuidad = { registrarVentana() {}, datosPantalla: () => null, guardarPantalla() {} };
+  const numeros = [];
+  s.P.marcarAlEntrar = n => { numeros.push(n); return n; };
+  s.cargar("pantallas/compras.js");
+  rutas.find(r => r.titulo === "Cargar compra").fn(s.nodo());
+  lector.elegir({ id: 7, nombre: "Agua", codigo: "1", precio_compra: 900, precio_venta: 1600 });
+  s.campos.Cantidad.value = "24";
+  assert.equal(lector.en(s.campos.Cantidad, "7790001000029"), true);
+  const [cantidad, costo] = numeros.slice(-2), dibujados = numeros.length;
+  const cambiar = (n, texto) => { n.value = texto; for (const fn of n.eventos.change) fn({}); };
+  cambiar(cantidad, "1.200");
+  assert.equal(numeros.length, dibujados, "la lista no se vuelve a dibujar");
+  assert.equal(cantidad.value, "1200", "queda el número que se entendió");
+  cambiar(costo, "850,50");
+  cambiar(cantidad, "nada");
+  assert.equal(cantidad.value, "1200", "un texto que no se entiende no cambia lo cargado");
+  const lineas = JSON.parse(s.guardado["predio.compra-borrador"]).lineas.map(l => [l.producto.id, l.cantidad, l.precio_unitario]);
+  assert.deepEqual(lineas, [[7, 1200, 850.5]]);
 });

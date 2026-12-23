@@ -492,6 +492,45 @@ test("en Recepción se pueden editar, quitar y cobrar por separado dos alquilere
   assert.equal(ventas[0].cuerpo.pagos[0].importe, 420000);
 });
 
+test("al corregir un número se conservan los otros casilleros de la lista y sus botones", async () => {
+  const s = await abrirRecepcion();
+  s.boton("Quitar").click();
+  s.contenedor().querySelector(".alquiler").click();
+  const casilleros = () => s.contenedor().querySelector(".item-por-dia").querySelectorAll("input");
+  const [cantidad, dias] = casilleros();
+  const cambiar = (n, valor) => { n.value = valor; n.disparar("change"); };
+  // Escribir los días y pasar a la cantidad con un clic: lo que se escribe después entra.
+  cambiar(dias, "3");
+  assert.equal(casilleros()[0], cantidad, "es el mismo casillero, no uno nuevo sin cursor");
+  cambiar(cantidad, "2");
+  assert.equal(casilleros()[1], dias);
+  assert.match(s.contenedor().querySelector(".item-por-dia").textContent, /días.*\$ 180000/);
+  assert.match(s.textos(), /Total\$ 180000/);
+  cambiar(dias, "1");
+  assert.match(s.contenedor().querySelector(".item-por-dia").textContent, /×día(?!s).*\$ 60000/);
+  // Con cantidades comunes, el clic en «+» que sigue a lo escrito suma sobre eso.
+  await s.escanear(GASEOSA.codigo);
+  const gaseosa = s.contenedor().querySelectorAll("tr").find(f => /Gaseosa/.test(f.textContent));
+  const mas = s.boton("Sumar uno", gaseosa);
+  cambiar(gaseosa.querySelectorAll("input")[0], "7");
+  assert.match(gaseosa.textContent, /Stock en la boca: 6.*\$ 10500/, "avisa que no alcanza y corrige el importe");
+  assert.equal(s.boton("Sumar uno", gaseosa), mas, "el botón sigue siendo el mismo entre que se aprieta y se suelta");
+  mas.click();
+  assert.match(s.textos(), /Total\$ 72000/);
+});
+
+test("al entrar a un número con un clic queda marcado entero, y un segundo clic permite corregir una cifra", async () => {
+  const s = await abrirCaja(BOCAS[0]);
+  const campo = s.contenedor().querySelector(".vender-items").querySelector("input");
+  let marcas = 0;
+  campo.select = () => { marcas++; };
+  const clic = () => { campo.disparar("mousedown"); if (s.documento.activeElement !== campo) campo.focus(); campo.disparar("mouseup"); };
+  clic();
+  assert.equal(marcas, 2, "al recibir el cursor y al soltar el botón");
+  clic();
+  assert.equal(marcas, 2);
+});
+
 test("F9 valida y toma los días que se están escribiendo en el segundo renglón de Recepción", async () => {
   const s = await abrirRecepcion();
   s.boton("Quitar").click();
