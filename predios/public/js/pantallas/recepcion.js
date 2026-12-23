@@ -248,9 +248,9 @@
         h("h3", salida.presentes.length ? "Salida de " + salida.personas.length + (salida.personas.length === 1 ? " persona" : " personas") : "Cobro de la salida"),
         h("ul.vehiculo-detalle", salida.personas.map(function (p) {
           return h("li", h("div", h("strong", p.nombre),
-            h("div.chico.texto-2", "Alojamiento " + pesos(p.alojamiento) + " · Consumos " + pesos(p.consumos)),
+            h("div.chico.texto-2", "Alojamiento " + P.f.saldo(p.alojamiento) + " · Consumos " + P.f.saldo(p.consumos)),
             Number(p.trasladado) ? h("div.chico.texto-2", "Incluye " + pesos(p.trasladado) + " de salidas anteriores") : null),
-          h("strong.sin-corte", pesos(p.total)));
+          h("strong.sin-corte", P.f.saldo(p.total)));
         })),
         h("p.fuerte", total < 0 ? "Total a devolver: " + pesos(-total) : total > 0 ? "Total a cobrar: " + pesos(total) : "Sin diferencia de dinero"),
         puedeTrasladar ? P.campo("Qué hacer con la deuda", resolver) : null,

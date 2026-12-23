@@ -152,6 +152,8 @@
   var fmtKilos = new Intl.NumberFormat("es-AR", { minimumFractionDigits: 3, maximumFractionDigits: 3 });
   P.f = {
     pesos: function (v) { return fmtPesos.format(Number(v) || 0).replace(/ /g, " "); },
+    // Una cuenta con plata a favor se guarda en negativo, y «-$ 30.000» se lee como una deuda.
+    saldo: function (v) { return Number(v) < 0 ? P.f.pesos(-v) + " a favor" : P.f.pesos(v); },
     // Para los textos que pueden ocupar dos renglones: el «$» no se separa de su importe.
     sinCorte: function (t) { return typeof t === "string" ? t.replace(/\$ (?=[\d-])/g, "$\u00a0") : t; },
     numero: function (v) { return fmtNumero.format(Number(v) || 0); },
