@@ -228,7 +228,16 @@
       guardar();
       pintarLineas();
       combo.foco();
+      return true;
     }
+    // Escanear el siguiente con el cursor en la cantidad o el precio: suma el que estaba con lo que
+    // tiene cargado y sigue con el nuevo.
+    P.alSalir(P.lectorCodigos(function (leido, lectura) {
+      if (P.hayVentana() || lectura.admiteTexto) return false;
+      lectura.deshacer();
+      if (!elegido || agregarLinea()) combo.leer(leido);
+      return true;
+    }));
     [cantidad, unitario].forEach(function (i) { i.addEventListener("keydown", function (ev) { if (ev.key === "Enter") { ev.preventDefault(); if (i === cantidad) unitario.focus(); else agregarLinea(); } }); });
 
     var tablaLineas = h("div");

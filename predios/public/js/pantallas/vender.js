@@ -99,6 +99,7 @@
       P.btn("Caja", { tipo: "suave", chico: true, icono: "caja", onclick: function () { P.ruta.ir(vista ? "/caja/" + puesto.caja_id : "/mi-caja"); } })));
 
     // ---------------------------------------------------------------- productos
+    var lecturaPegada = null;
     var combo = P.comboProducto({
       venta: true, mostrarStock: true, limpiarAlElegir: true, autofocus: true, abrirAlEnfocar: false,
       bocaId: function () { return puesto.boca_id; },
@@ -107,6 +108,8 @@
       alElegir: function (o) { agregar(o.dato); },
       alEnterSinCoincidencia: function (texto) {
         if (!texto) return;
+        // El lector escribió a continuación de algo a medio buscar: vale el código solo.
+        if (lecturaPegada && lecturaPegada.texto === texto) { combo.leer(lecturaPegada.codigo); return; }
         // El aviso de producto ausente es de quien cobra para Administración: en la vista sólo se informa.
         if (vista) { P.aviso("«" + texto + "» no está entre lo que esta boca puede vender ahora: puede faltarle precio o stock, o ser de uso interno. Revisalo en Gestión > Productos.", "info", 8000); return; }
         buscarProductoAusente(texto);
@@ -325,6 +328,7 @@
     }
 
     // Peso de un producto que se vende por kilo, en kilos o en gramos, con el importe a la vista.
+    var pesando = null;
     function pedirPeso(p) {
       return new Promise(function (resolver) {
         var unidad = "kg";
@@ -359,8 +363,9 @@
           contenido: h("div.columna", P.campo("Peso", h("div.fila", valor, selector)), importe,
             h("p.texto-3.chico", { style: { margin: 0 } }, "Si tenés la etiqueta de la balanza, escaneala: carga el peso sola y queda registrada.")),
           acciones: [P.btn("Cancelar", { onclick: function () { m.cerrar(); } }), aceptar],
-          alCerrar: function () { resolver(listo); },
+          alCerrar: function () { pesando = null; resolver(listo); },
         });
+        pesando = { ventana: m, producto: p };
       });
     }
 
@@ -972,8 +977,9 @@
       if (auto) P.imprimirVenta(r.id).catch(P.error);
       mostrarVentaHecha({ caja: puesto.caja_id, id: r.id, total: r.total, vuelto: r.vuelto, auto: auto });
     }
+    var ventanaVenta = null;
     function mostrarVentaHecha(r) {
-      var m = P.modal({
+      var m = ventanaVenta = P.modal({
         titulo: "Venta N° " + r.id + " registrada",
         reanudar: { id: "venta-registrada", datos: r },
         contenido: h("div.columna",
@@ -984,13 +990,71 @@
           P.btn(r.auto ? (recepcion ? "Reimprimir ambos" : "Imprimir otra copia") : "Imprimir ticket", { tipo: "secundario", icono: "imprimir", onclick: function () { P.imprimirVenta(r.id).catch(P.error); } }),
           P.btn("Nueva venta", { tipo: "primario", tecla: "Enter", onclick: function () { m.cerrar(); } }),
         ],
-        alCerrar: function () { setTimeout(function () { combo.foco(); }, 50); },
+        alCerrar: function (motivo) {
+          ventanaVenta = null;
+          if (motivo !== "lector") setTimeout(function () { combo.foco(); }, 50);
+        },
       });
       return m;
     }
     P.continuidad.registrarVentana("venta-registrada", function (datos) {
       if (datos.caja === puesto.caja_id && datos.id === ultimaVenta) return mostrarVentaHecha(datos);
     });
+
+    // ---------------------------------------------------------------- lector de códigos
+    // El lector escribe donde haya quedado el cursor. El producto se carga igual, el campo vuelve a
+    // lo que tenía, y una lectura nunca cobra ni contesta una ventana.
+    function leerCodigo(leido, lectura) {
+      var campo = lectura.campo;
+      var ventana = P.ventanasAbiertas().pop();
+      if (ventana && ventana === ventanaVenta) {
+        // El primer producto del cliente siguiente.
+        ventana.cerrar("lector");
+        combo.leer(leido);
+        return true;
+      }
+      if (ventana && pesando && ventana === pesando.ventana) {
+        // La etiqueta de la balanza trae el peso que esta ventana está pidiendo.
+        var producto = pesando.producto;
+        lectura.deshacer();
+        combo.coincidencia(leido).then(function (o) {
+          if (!pesando || pesando.ventana !== ventana) return;
+          if (o && o.dato.etiqueta && o.dato.id === producto.id) { ventana.cerrar(); combo.elegir(o); }
+          else P.aviso("Primero escribí el peso de «" + producto.nombre + "» o tocá Cancelar. Después volvé a escanear.", "error");
+        }).catch(P.error);
+        return true;
+      }
+      if (ventana) {
+        if (lectura.admiteTexto && ventana.ventana.contains(campo)) return false;
+        lectura.deshacer();
+        P.aviso("Ese producto no se cargó. Primero respondé la ventana que está abierta y después volvé a escanearlo.", "error");
+        return true;
+      }
+      if (cobrando) {
+        lectura.deshacer();
+        P.aviso("Ese producto no se cargó: todavía se está registrando la venta anterior. Volvé a escanearlo.", "error");
+        return true;
+      }
+      if (campo === combo.input && document.activeElement === campo) {
+        var escrito = campo.value.trim();
+        lecturaPegada = escrito !== leido ? { texto: escrito, codigo: leido } : null;
+        return false;
+      }
+      // Un código de barras de 12 a 14 números no es un DNI ni un legajo.
+      if (!lectura.admiteTexto || /^\d{12,14}$/.test(leido)) {
+        lectura.deshacer();
+        combo.leer(leido);
+        return true;
+      }
+      // DNI, legajo, nombre, código de pago o nota: es un producto sólo si el código coincide completo.
+      var persona = [buscarCliente, buscarHuesped].find(function (b) { return b.input === campo; });
+      combo.coincidencia(leido).then(function (o) {
+        if (o) { lectura.deshacer(); combo.elegir(o); }
+        else if (persona) persona.leer(leido);
+      }).catch(P.error);
+      return true;
+    }
+    P.alSalir(P.lectorCodigos(leerCodigo));
 
     // ---------------------------------------------------------------- teclado
     function teclas(ev) {

@@ -10,8 +10,9 @@ const path = require("node:path");
 const vm = require("node:vm");
 
 function pantalla({ gestor = true, respuestas = {} } = {}) {
+  const guardado = {};
   const entorno = {
-    window: {}, setTimeout, clearTimeout, sessionStorage: { getItem: () => null, setItem() {} },
+    window: {}, setTimeout, clearTimeout, sessionStorage: { getItem: () => null, setItem(k, v) { guardado[k] = v; } },
     document: { documentElement: { getAttribute: () => null }, addEventListener() {} },
   };
   const cargar = archivo => vm.runInNewContext(fs.readFileSync(path.join(__dirname, "../public/js", archivo), "utf8"), entorno);
@@ -47,7 +48,7 @@ function pantalla({ gestor = true, respuestas = {} } = {}) {
   });
   P.estado = { sesion: { usuario: { bocas: [] } }, avisos: {} };
   P.cache = {};
-  return { P, campos, botones, envios, avisos, filas, cargar, nodo };
+  return { P, campos, botones, envios, avisos, filas, cargar, nodo, guardado };
 }
 
 const esperar = () => new Promise(r => setTimeout(r, 5));
@@ -157,4 +158,87 @@ test("despachar un pedido de 1.500 unidades manda 1.500, y en kilos conserva los
   assert.deepEqual(await despachar(queso), ["1,5", 1.5]);
   assert.deepEqual(await despachar(queso, "1.250"), ["1,5", 1.25]);
   assert.equal(celdas.cantidad(1.5, queso), "1,500 kg");
+});
+
+// Un lector escribe donde está el cursor: el código del producto siguiente no puede quedar como
+// cantidad ni como precio del anterior.
+function conLector(s) {
+  const leidos = [], lector = {};
+  let ventana = null;
+  Object.assign(s.P, {
+    lectorCodigos: fn => { lector.leer = fn; return () => { lector.leer = null; }; },
+    comboProducto: o => { lector.elegir = producto => o.alElegir({ dato: producto }); return { el: s.nodo(), limpiar() {}, foco() {}, leer: c => leidos.push(c) }; },
+    modal: o => (ventana = { cerrar() { ventana = null; o.alCerrar?.(); } }),
+    ventanasAbiertas: () => (ventana ? [ventana] : []), hayVentana: () => !!ventana,
+  });
+  // Lo que escribió el lector ya está en el campo; deshacer lo devuelve a lo que tenía.
+  lector.en = (campo, codigo, admiteTexto = false) => {
+    const antes = campo?.value;
+    if (campo) campo.value += codigo;
+    return lector.leer(codigo, { campo, admiteTexto, deshacer() { if (campo) campo.value = antes; } });
+  };
+  return { leidos, lector, cerrarVentana: () => ventana.cerrar() };
+}
+
+test("en «Pedir productos», leer el siguiente suma el que estaba con la cantidad escrita", async () => {
+  const s = pantalla();
+  const { leidos, lector, cerrarVentana } = conLector(s);
+  s.cargar("pantallas/stock.js");
+  s.P.formSolicitud("pedido");
+  await esperar();
+  const cantidad = s.campos.Cantidad;
+  assert.equal(lector.en(null, "7790001000012"), true);
+  assert.deepEqual(leidos, ["7790001000012"], "sin un producto a medio cargar, la lectura busca el producto");
+  lector.elegir({ id: 7, nombre: "Agua", unidad: null });
+  cantidad.value = "6";
+  assert.equal(lector.en(cantidad, "7790001000029"), true);
+  assert.deepEqual(leidos.slice(1), ["7790001000029"]);
+  lector.elegir({ id: 8, nombre: "Yerba", unidad: null });
+  assert.equal(cantidad.value, "1", "el siguiente empieza en uno");
+  cantidad.value = "";
+  assert.equal(lector.en(cantidad, "7790001000036"), true);
+  assert.equal(leidos.length, 2, "con la cantidad vacía no sigue: pide revisarla");
+  assert.match(s.avisos.at(-1).texto, /Revisá la cantidad/);
+  cantidad.value = "2";
+  assert.equal(lector.en(s.nodo({ value: "" }), "PEDIDO-12", true), false, "en Observaciones el Enter sigue su camino");
+  s.botones["Enviar solicitud"]();
+  await esperar();
+  assert.deepEqual(s.envios.at(-1).datos.lineas, [{ producto_id: 7, cantidad: 6 }, { producto_id: 8, cantidad: 2 }]);
+  assert.equal(lector.leer, null, "al cerrar la ventana deja de escuchar");
+  s.P.formAjusteStock(false);
+  await esperar();
+  lector.elegir({ id: 9, nombre: "Pan", unidad: null, stock_boca: 4 });
+  s.campos.Cantidad.value = "3";
+  assert.equal(lector.en(s.campos.Cantidad, "7790001000043"), true);
+  assert.equal(s.campos.Cantidad.value, "3");
+  assert.equal(leidos.at(-1), "7790001000043");
+  cerrarVentana();
+  assert.equal(lector.leer, null);
+});
+
+test("al cargar una compra, leer el siguiente no cambia la cantidad ni el precio del anterior", async () => {
+  const s = pantalla();
+  const { leidos, lector } = conLector(s);
+  const rutas = [];
+  s.P.ruta = { registrar: (_patron, fn, o) => rutas.push({ fn, titulo: o?.titulo }), ir() {} };
+  s.P.hoy = () => "2026-12-23";
+  s.P.combo = () => ({ el: s.nodo(), fijar() {}, limpiar() {}, foco() {} });
+  s.P.continuidad = { registrarVentana() {}, datosPantalla: () => null, guardarPantalla() {} };
+  s.cargar("pantallas/compras.js");
+  rutas.find(r => r.titulo === "Cargar compra").fn(s.nodo());
+  lector.elegir({ id: 7, nombre: "Agua", codigo: "1", precio_compra: 900, precio_venta: 1600 });
+  const cantidad = s.campos.Cantidad, precio = s.campos["Precio unitario"];
+  cantidad.value = "24";
+  assert.equal(lector.en(cantidad, "7790001000029"), true);
+  assert.deepEqual(leidos, ["7790001000029"]);
+  lector.elegir({ id: 8, nombre: "Yerba", codigo: "2", precio_compra: 3900, precio_venta: 5800 });
+  precio.value = "4.100";
+  assert.equal(lector.en(precio, "7790001000036"), true);
+  lector.elegir({ id: 9, nombre: "Pan", codigo: "3", precio_compra: 2100, precio_venta: 3200 });
+  precio.value = "";
+  assert.equal(lector.en(precio, "7790001000043"), true);
+  assert.equal(leidos.length, 2, "sin precio no sigue");
+  assert.match(s.avisos.at(-1).texto, /Cargá el precio unitario/);
+  const lineas = JSON.parse(s.guardado["predio.compra-borrador"]).lineas.map(l => [l.producto.id, l.cantidad, l.precio_unitario]);
+  assert.deepEqual(lineas, [[7, 24, 900], [8, 1, 4100]]);
 });

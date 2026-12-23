@@ -6,7 +6,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 
-function impresora() {
+function impresora({ lenta = false } = {}) {
   const trabajos = [];
   let documento;
   class Nodo {
@@ -21,7 +21,8 @@ function impresora() {
     for (const x of hijos.flat(Infinity)) if (x !== null && x !== undefined) n.appendChild(x);
     if (nombre === "iframe") {
       const doc = { open() {}, write() {}, close() {}, head: new Nodo("head"), body: new Nodo("body"), createElement: nombre => new Nodo(nombre), importNode: x => x.cloneNode(true) };
-      n.contentWindow = { document: doc, focus() {}, print() { trabajos.push(doc); n.contentWindow.onafterprint(); } };
+      n.contentWindow = { document: doc, focus() { documento.activeElement = n; }, print() { trabajos.push(doc); if (!lenta) n.contentWindow.onafterprint(); } };
+      n.blur = () => { documento.activeElement = documento.body; };
     }
     return n;
   }
@@ -30,13 +31,13 @@ function impresora() {
   P.f.fechaHora = () => "05/11/2026 16:00";
   P.f.cantidad = (n, unidad) => unidad === "KG" ? n.toFixed(3).replace(".", ",") + " kg" : String(n);
   const contexto = vm.createContext({
-    window: { P, print() { throw new Error("No debe abrir un segundo diálogo"); } }, document: documento,
+    window: { P, focus() {}, print() { throw new Error("No debe abrir un segundo diálogo"); } }, document: documento,
     setTimeout: fn => queueMicrotask(fn),
   });
   for (const archivo of ["impresion.js", "ticketera.js"]) {
     vm.runInContext(fs.readFileSync(path.join(__dirname, "../public/js", archivo), "utf8"), contexto);
   }
-  return { P, trabajos };
+  return { P, trabajos, documento };
 }
 function texto(n) { return typeof n === "object" ? (n.textContent || "") + (n.hijos || []).map(texto).join(" ") : String(n); }
 const ticket = {
@@ -463,5 +464,28 @@ test("el cierre temporal imprime el resumen marcado y un ticket por bolsa, en pa
     assert.match(definitivo, /EFECTIVO ESPERADO +\$ 1\.450,00/);
     assert.match(definitivo, /TOTAL VENTAS Y COBROS +\$ 300,00/);
     assert.match(definitivo, /FALTANTE +\$ 10,00/);
+  }
+});
+
+test("al imprimir, el foco vuelve al botón o al campo donde estaba", async () => {
+  for (const lenta of [false, true]) {
+    const s = impresora({ lenta });
+    const nuevaVenta = { isConnected: true, focus() { s.documento.activeElement = this; } };
+    s.documento.activeElement = nuevaVenta;
+    s.P.imprimirTicket(ticket);
+    await new Promise((r) => setImmediate(r));
+    assert.equal(s.trabajos.length, 1);
+    assert.equal(s.documento.activeElement, nuevaVenta, lenta ? "aunque el navegador no avise que terminó" : "");
+
+    // Un desplegable recupera el foco sin abrir la lista, y si el botón ya no está no se fuerza nada.
+    const combo = { isConnected: true, restaurarFocoCombo(abierto) { assert.equal(abierto, false); s.documento.activeElement = this; } };
+    s.documento.activeElement = combo;
+    s.P.imprimirTicket(ticket);
+    await new Promise((r) => setImmediate(r));
+    assert.equal(s.documento.activeElement, combo);
+    s.documento.activeElement = { isConnected: false, focus() { assert.fail("ya no está en la pantalla"); } };
+    s.P.imprimirTicket(ticket);
+    await new Promise((r) => setImmediate(r));
+    assert.equal(s.documento.activeElement, s.documento.body);
   }
 });

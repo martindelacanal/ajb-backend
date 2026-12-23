@@ -204,6 +204,59 @@
     return { cerrar: cerrar };
   };
 
+  // ------------------------------------------------------------------ lector de códigos
+  // Un lector «escribe» el código en milésimas de segundo y termina con Enter, haya quedado donde
+  // haya quedado el cursor: en un importe, en un botón o en ningún lado. Se lo reconoce por la
+  // velocidad (nadie escribe cinco teclas y Enter así de rápido) y la pantalla decide qué hacer.
+  // alLeer(codigo, lectura) devuelve true si se ocupó; si no, el Enter sigue su camino.
+  //   lectura.campo: dónde estaba el cursor. lectura.admiteTexto: si ahí se puede escribir un código
+  //   a propósito (en un importe o una cantidad, no). lectura.deshacer(): el campo vuelve a lo que tenía.
+  // Devuelve la función para dejar de escuchar.
+  var LECTOR = { minimo: 5, pausa: 100, promedio: 50, silencio: 600 };
+  P.lectorCodigos = function (alLeer) {
+    var codigo = "", valido = false, desde = 0, ultima = -Infinity, lectura = null;
+    function empezar() {
+      var campo = document.activeElement;
+      var antes = !campo ? null : campo.capturarCombo ? campo.capturarCombo() : typeof campo.value === "string" ? campo.value : null;
+      return {
+        campo: campo,
+        admiteTexto: !!campo && /^(INPUT|TEXTAREA)$/.test(campo.tagName) && /^(text|search|tel|email|url|password|textarea)?$/.test(campo.type || "") &&
+          !/^(decimal|numeric)$/.test(campo.getAttribute("inputmode") || ""),
+        deshacer: function () {
+          if (antes === null) return;
+          if (campo.deshacerCombo) campo.deshacerCombo(antes);
+          else if (campo.value !== antes) {
+            campo.value = antes;
+            campo.dispatchEvent(new Event("input", { bubbles: true }));
+          }
+        },
+      };
+    }
+    function tecla(ev) {
+      if (!ev.key || ev.key === "Shift") return; // Shift: mayúsculas dentro del código.
+      var ahora = Number(ev.timeStamp);
+      var seguida = ahora - ultima <= LECTOR.pausa;
+      var simple = !ev.repeat && !ev.ctrlKey && !ev.altKey && !ev.metaKey;
+      if (ev.key === "Enter") {
+        var leido = codigo.trim();
+        var esLector = seguida && simple && valido && leido.length >= LECTOR.minimo && (ahora - desde) / codigo.length <= LECTOR.promedio;
+        ultima = -Infinity;
+        if (esLector && alLeer(leido, lectura) === true) { ev.preventDefault(); ev.stopPropagation(); }
+        return;
+      }
+      if (!seguida) {
+        // Si hace un instante venía otra ráfaga, es un código que llegó cortado: no se toma la mitad.
+        valido = !(codigo.length >= 3 && (ultima - desde) / (codigo.length - 1) <= LECTOR.promedio && ahora - ultima < LECTOR.silencio);
+        codigo = ""; desde = ahora; lectura = empezar();
+      }
+      ultima = ahora;
+      if (simple && ev.key.length === 1) codigo += ev.key;
+      else valido = false;
+    }
+    document.addEventListener("keydown", tecla, true);
+    return function () { document.removeEventListener("keydown", tecla, true); };
+  };
+
   // ------------------------------------------------------------------ desplegable con buscador (y escáner de códigos)
   // Se puede escribir para filtrar. Si el texto coincide exacto con un código (lo que manda
   // el escáner, que "tipea" y presiona Enter), se elige solo.
@@ -342,6 +395,25 @@
       }).catch(P.error).finally(function () { seleccionando = false; });
     }
 
+    function exactas(r, texto) {
+      return (r || []).filter(function (o) { return !o.requiereEleccion && (o.exacto || (o.codigo && String(o.codigo) === texto)); });
+    }
+    // Enter o escáner: se resuelve con el texto completo, sin esperar la búsqueda en curso.
+    function confirmar() {
+      var texto = input.value.trim();
+      clearTimeout(temporizador);
+      var intento = ++enterPendiente;
+      buscar(texto).then(function (r) {
+        if (intento !== enterPendiente || texto !== input.value.trim() || seleccionando) return;
+        r = r || [];
+        var exactos = exactas(r, texto);
+        if (exactos.length === 1) elegir(exactos[0]);
+        else if (r.length === 1 && texto && opciones.elegirUnico !== false && !r[0].requiereEleccion) elegir(r[0]);
+        else if (r.length && opciones.alEnterConResultados) opciones.alEnterConResultados(texto, r);
+        else if (!r.length && opciones.alEnterSinCoincidencia) { cerrarLista(); opciones.alEnterSinCoincidencia(texto); }
+      }).catch(P.error);
+    }
+
     var temporizador = null;
     input.addEventListener("input", function () {
       actual = null;
@@ -372,20 +444,8 @@
       else if (ev.key === "Escape") { if (lista) { ev.stopPropagation(); cerrarLista(); } }
       else if (ev.key === "Enter") {
         ev.preventDefault();
-        var texto = input.value.trim();
         if (lista && indice >= 0 && resultados[indice] && !resultados[indice].requiereEleccion) { elegir(resultados[indice]); return; }
-        clearTimeout(temporizador);
-        var intento = ++enterPendiente;
-        // Escáner: se resuelve con el texto completo, sin esperar la búsqueda en curso.
-        buscar(texto).then(function (r) {
-          if (intento !== enterPendiente || texto !== input.value.trim() || seleccionando) return;
-          r = r || [];
-          var exactos = r.filter(function (o) { return !o.requiereEleccion && (o.exacto || (o.codigo && String(o.codigo) === texto)); });
-          if (exactos.length === 1) elegir(exactos[0]);
-          else if (r.length === 1 && texto && opciones.elegirUnico !== false && !r[0].requiereEleccion) elegir(r[0]);
-          else if (r.length && opciones.alEnterConResultados) opciones.alEnterConResultados(texto, r);
-          else if (!r.length && opciones.alEnterSinCoincidencia) { cerrarLista(); opciones.alEnterSinCoincidencia(texto); }
-        }).catch(P.error);
+        confirmar();
       }
     });
 
@@ -398,6 +458,12 @@
         actual = dato.valor === null ? null : { valor: dato.valor, texto: dato.texto };
       }
       input.value = actual ? actual.texto : dato.texto;
+    };
+    // Lo que escribió un lector no era para este campo: vuelve a lo que tenía, sin buscar.
+    input.deshacerCombo = function (dato) {
+      clearTimeout(temporizador);
+      input.restaurarCombo(dato);
+      if (opciones.alCambiarTexto) opciones.alCambiarTexto(input.value);
     };
     input.restaurarFocoCombo = function (abierto) {
       restaurandoFoco = true;
@@ -414,6 +480,24 @@
       limpiar: function () { clearTimeout(temporizador); actual = null; input.value = ""; cerrarLista(); },
       foco: function () { input.focus(); },
       recargar: function (ops) { opciones.opciones = ops; },
+      elegir: elegir,
+      // Lo leído con el cursor en otro lado entra por el mismo camino que si hubiera estado acá.
+      leer: function (codigo) {
+        if (seleccionando) return;
+        cerrarLista();
+        actual = null;
+        input.value = codigo;
+        if (opciones.alCambiarTexto) opciones.alCambiarTexto(codigo);
+        input.focus();
+        confirmar();
+      },
+      // La única opción con ese código completo, o null. No toca lo que hay escrito.
+      coincidencia: function (codigo) {
+        return (opciones.buscar ? opciones.buscar(codigo) : fuenteLocal(codigo)).then(function (r) {
+          var exactos = exactas(r, codigo);
+          return exactos.length === 1 ? exactos[0] : null;
+        });
+      },
     };
   };
 

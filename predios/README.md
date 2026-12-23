@@ -163,6 +163,13 @@ solicitudes, bajas o movimientos se da de baja para no romper el historial (`lib
   próximo se muestra como sugerencia y exige elegir el producto explícitamente.
   El diálogo permite cotejar nombre, presentación y códigos y elegir «Corregir y usar
   producto» o «Continuar sin modificar»; cerrarlo cancela la selección.
+- En Vender no importa dónde haya quedado el cursor. El lector «escribe» el código y Enter; la
+  pantalla lo reconoce por la velocidad (`P.lectorCodigos`), carga el producto y devuelve el campo
+  a lo que tenía. Una lectura nunca cobra ni contesta una ventana: si hay otra abierta, avisa que
+  el producto no se cargó. Con «Venta N° … registrada» a la vista empieza la venta siguiente, y en
+  «¿Cuánto pesa?» la etiqueta de la balanza completa el peso. En DNI, legajo, código de pago o nota
+  sólo se toma como producto un código completo del catálogo o de 12 a 14 números. En «Pedir
+  productos» y en Compras, leer el siguiente agrega el anterior con la cantidad que tenía escrita.
 - La corrección valida el dígito de control de los GTIN, impide duplicados y rechaza
   códigos que hayan cambiado mientras se revisaban. Queda auditada y se sincroniza.
   El mismo selector se usa en compras y movimientos de stock.
