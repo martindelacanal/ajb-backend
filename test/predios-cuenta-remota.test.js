@@ -238,6 +238,28 @@ test("cuando CENTRAL es dueño ejecuta con el usuario local real y audita sin co
   assert.equal(s.db.conexion.prepare("SELECT COUNT(*) n FROM predio_usuario WHERE es_admin_general=1").get().n, 0);
 });
 
+test("cuando CENTRAL es dueño, cerrar una caja y anular ese cierre la bloquean antes de la primera lectura", async t => {
+  const s = await escenario(t, { escritor: "CENTRAL" }), { token } = await ingresar(s), base = "/app/MIRAMAR/api/caja/";
+  s.db.exec(`INSERT INTO predio_caja(predio_id,id,boca_id,nombre,activo) VALUES(1,4,1,'Caja 1',1);
+    INSERT INTO predio_caja_movimiento(predio_id,id,caja_id,boca_id,fecha,concepto,tipo,importe) VALUES(1,1,4,1,'2026-12-23 10:00:00','INGRESO_DINERO','INGRESO',500);`);
+  // Con una lectura común antes del bloqueo, InnoDB seguiría mostrando la caja de ese momento.
+  const pedirConLaCajaTomada = async (ruta, cuerpo) => {
+    s.consultas.length = 0;
+    const r = await pedir(s, token, base + ruta, cuerpo), datos = await r.json();
+    assert.equal(r.status, 200, JSON.stringify(datos));
+    const pedido = s.consultas.slice(s.consultas.findIndex(q => /SELECT \* FROM predio WHERE id = \? FOR UPDATE/.test(q)) + 1).filter(q => /^\s*SELECT/i.test(q));
+    const bloqueo = pedido.findIndex(q => /predio_caja\b[\s\S]*FOR UPDATE/.test(q)), lectura = pedido.findIndex(q => !/FOR UPDATE/.test(q));
+    assert.ok(bloqueo >= 0 && bloqueo < lectura, `${ruta}: la caja se bloquea en ${bloqueo} y la primera lectura es ${lectura}`);
+    return datos;
+  };
+  const previa = await (await pedir(s, token, base + "cierre/previa?caja_id=4")).json();
+  const cierre = await pedirConLaCajaTomada("cierre", { caja_id: 4, revision: previa.revision, turno_id: null, ultimo_cierre_id: null, efectivo_contado: 50, queda_en_caja: 0 });
+  const { anulacion } = await (await pedir(s, token, base + "cierres/" + cierre.id)).json();
+  await pedirConLaCajaTomada(`cierres/${cierre.id}/anular`, { modo: "REABRIR", motivo: "Faltaba un cero", revision: anulacion.revision });
+  assert.equal(s.db.conexion.prepare("SELECT estado FROM predio_cierre WHERE id=?").get(cierre.id).estado, "ANULADO");
+  assert.equal((await (await pedir(s, token, base + "cierre/previa?caja_id=4")).json()).resumen.saldo_esperado, 500);
+});
+
 test("el paquete de pendrive nunca lleva actores PREDIO, incluso si incluye una actualización de código", async t => {
   const s = await escenario(t), C = require("../api/services/predios-central");
   s.db.exec("CREATE TABLE rol(id INTEGER PRIMARY KEY,nombre TEXT); INSERT INTO rol VALUES(1,'admin')");
