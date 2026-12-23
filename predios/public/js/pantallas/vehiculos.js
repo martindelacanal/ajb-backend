@@ -68,8 +68,10 @@
     svg.appendChild(forma);
     return svg;
   }
+  // Dónde está la reserva: «Parcela 14 · Al lado del quincho» o, si no tiene parcela, «Cabaña 3».
   function lugar(r) {
-    return [r.numero_parcela ? "Parcela " + r.numero_parcela : null, r.ubicacion].filter(Boolean).join(" · ");
+    var nombre = (r.recursos || []).map(function (x) { return x.nombre; }).join(", ") || r.recurso;
+    return [r.numero_parcela ? "Parcela " + r.numero_parcela : nombre, r.ubicacion].filter(Boolean).join(" · ");
   }
   function recursoYParcela(nombre, numero) { return P.recepcion.recursoYParcela(nombre, numero); }
 
@@ -325,7 +327,7 @@
     var palabras = normalizar(p.q).split(/\s+/).filter(Boolean);
     var coincidencias = filasActuales.filter(function (f) {
       var buscable = normalizar([f.vehiculo.patente, f.vehiculo.marca, f.vehiculo.color, f.vehiculo.sector, "T-" + f.id, f.titular,
-        f.ubicacion, f.numero_parcela ? "parcela " + f.numero_parcela : "", f.personas.map(function (x) { return x.nombre; }).join(" ")].join(" "));
+        lugar(f), f.personas.map(function (x) { return x.nombre; }).join(" ")].join(" "));
       return (!p.f_deuda || situacion(f.deuda) === p.f_deuda) && (!p.f_sector || (f.vehiculo.sector || "Sin sector") === p.f_sector) &&
         palabras.every(function (x) { return buscable.indexOf(x) >= 0; });
     });
@@ -349,7 +351,7 @@
     P.alSalir(function () { if (abierta) abierta.cerrar(); });
     function abrir(fila, patente) { abierta = ficha(fila, t.recargar, patente || (fila.vehiculo && fila.vehiculo.patente)); }
     var t = P.tabla({
-      listado: "vehiculos", exportar: false, placeholderBuscar: "Patente, persona, reserva o parcela…",
+      listado: "vehiculos", exportar: false, placeholderBuscar: "Patente, persona, reserva, parcela o cabaña…",
       tituloVacio: "No hay vehículos en el predio", iconoVacio: "tag",
       cargarMeta: function () {
         return filas().then(function (datos) {
@@ -384,7 +386,7 @@
         },
         sector: function (_valor, f) { return f.vehiculo.sector || "—"; },
         id: function (id, f) {
-          var donde = [f.numero_parcela ? "Parcela " + f.numero_parcela : null, f.ubicacion].filter(Boolean).join(" · ");
+          var donde = lugar(f);
           return h("div.vehiculo-reserva", h("strong", "T-" + id), donde ? h("div.texto-2.chico", donde) : null,
             f.otros_vehiculos && f.otros_vehiculos.length ? h("div.texto-3.chico", "También: " + f.otros_vehiculos.join(", ")) : null);
         },
