@@ -109,7 +109,7 @@
     return cont;
   };
   P.mensaje = function (texto, tipo, icono) {
-    return h("div.mensaje" + (tipo ? ".mensaje-" + tipo : ""), P.icono(icono || (tipo === "error" || tipo === "aviso" ? "alerta" : tipo === "ok" ? "check" : "info")), h("div", texto));
+    return h("div.mensaje" + (tipo ? ".mensaje-" + tipo : ""), P.icono(icono || (tipo === "error" || tipo === "aviso" ? "alerta" : tipo === "ok" ? "check" : "info")), h("div", P.f.sinCorte(texto)));
   };
   P.avisoRelevoLan = function () {
     var elemento = h("div.aviso-relevo-lan", { hidden: true, "aria-live": "polite" });
