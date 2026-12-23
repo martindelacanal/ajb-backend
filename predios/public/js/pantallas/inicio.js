@@ -64,9 +64,9 @@
             P.btn("Revisar", { tipo: "secundario", chico: true, onclick: function () { P.ruta.ir("/caja"); } })));
         });
         if (avisos.cierres_temporales) {
-          pendientes.push(h("li", h("div", h("strong", "Cierres temporales por recibir"),
-            h("div.texto-3.chico", avisos.cierres_temporales + (avisos.cierres_temporales === 1 ? " caja quedó" : " cajas quedaron") + " con las bolsas de recaudación y cambio esperando el cierre definitivo")),
-            P.btn("Recibir", { tipo: "secundario", chico: true, onclick: function () { P.ruta.ir("/caja"); } })));
+          pendientes.push(h("li", h("div", h("strong", "Cierres de caja anteriores"),
+            h("div.texto-3.chico", P.f.cuantos(avisos.cierres_temporales, "cierre temporal quedó", "cierres temporales quedaron") + " por completar: falta anotar el efectivo recibido")),
+            P.btn("Completar", { tipo: "secundario", chico: true, onclick: function () { P.ruta.ir("/caja"); } })));
         }
         if (avisos.solicitudes_despachar || avisos.solicitudes_recibir) {
           pendientes.push(h("li", h("div", h("strong", "Solicitudes entre bocas"), h("div.texto-3.chico", avisos.solicitudes_despachar + " para despachar · " + avisos.solicitudes_recibir + " en camino")),
@@ -85,7 +85,7 @@
               return h("li", h("div",
                 h("strong", cj.boca + " · " + cj.nombre),
                 h("div.texto-3.chico", (cj.turno ? "Atiende " + cj.turno.usuario_nombre : "Sin turno abierto") +
-                  (cj.temporales_pendientes ? " · " + cj.temporales_pendientes + (cj.temporales_pendientes === 1 ? " cierre temporal por recibir" : " cierres temporales por recibir") : ""))),
+                  (cj.temporales_pendientes ? " · " + P.f.cuantos(cj.temporales_pendientes, "cierre anterior", "cierres anteriores") + " por completar" : ""))),
                 h("div", { style: { textAlign: "right" } }, h("strong.dinero", P.f.pesos(cj.saldo)), h("div", { style: { marginTop: "4px" } },
                   !ap ? P.chip("Sin saldo de apertura", "VENCIDO") : ap.verificacion === "CORRECTO" ? P.chip("Apertura confirmada", "CORRECTO") : ap.verificacion === "NO_COINCIDE" ? P.chip("Apertura no coincide", "NO_COINCIDE") : P.chip("Apertura sin confirmar", "PENDIENTE"))));
             })) : h("p.texto-3", P.esAdmin() ? "No hay cajas. Crealas en Gestión > Bocas y cajas." : "No hay cajas en tus bocas asignadas.")));

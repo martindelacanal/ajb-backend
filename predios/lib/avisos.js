@@ -5,11 +5,15 @@ const U = require("./util");
 
 // Sin destinatario es un aviso para todos los administradores del predio.
 // Las lecturas son individuales y, como los avisos, se sincronizan con el sistema general.
-async function emitirAviso(t, ctx, { tipo, usuarioId = null, generalUsuarioId = null, generalDocumento = null, titulo, mensaje, detalle = null }) {
-  return N.insertar(t, ctx, "predio_aviso", {
+// Con leidoPorAutor queda leído para quien hizo la acción: ya la conoce y no hace falta avisarle.
+async function emitirAviso(t, ctx, { tipo, usuarioId = null, generalUsuarioId = null, generalDocumento = null, titulo, mensaje, detalle = null, leidoPorAutor = false }) {
+  const fecha = U.fechaHora();
+  const id = await N.insertar(t, ctx, "predio_aviso", {
     tipo, usuario_id: usuarioId, general_usuario_id: generalUsuarioId, general_documento: generalDocumento,
-    titulo, mensaje, fecha: U.fechaHora(), detalle: detalle === null ? null : JSON.stringify(detalle),
+    titulo, mensaje, fecha, detalle: detalle === null ? null : JSON.stringify(detalle),
   });
+  if (leidoPorAutor && ctx.usuario?.id) await N.insertar(t, ctx, "predio_aviso_lectura", { aviso_id: id, usuario_id: ctx.usuario.id, fecha });
+  return id;
 }
 
 async function destinatarioSql(ctx, alias = "a") {

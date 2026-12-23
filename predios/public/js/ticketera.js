@@ -178,7 +178,7 @@
       "html, body { padding: 0; margin: 0; color: #000; background: white; }" +
       "pre { width: " + (angosto ? 48 : 72) + "mm; margin: 0 auto; padding: 2mm 0 0; " +
       "font: " + (angosto ? "7pt" : "8.4pt") + "/4mm 'Courier New', monospace; white-space: pre; orphans: 1; widows: 1; }" +
-      ".comanda, .corte { page-break-before: always; break-before: page; }";
+      ".comanda { page-break-before: always; break-before: page; }";
     return P.imprimirHtml(P.h("div", partes), estilo, titulo);
   }
 
@@ -201,92 +201,30 @@
   // ------------------------------------------------------------------ cierres de caja
   function negativo(importe) { return "- " + P.f.pesos(importe); }
 
-  function lineaDiferencia(p, diferencia, prefijo) {
+  function lineaDiferencia(p, diferencia) {
     var d = Number(diferencia) || 0;
-    p.par((prefijo ? prefijo + " " : "") + (d === 0 ? "SIN DIFERENCIA" : d > 0 ? "SOBRANTE" : "FALTANTE"), P.f.pesos(Math.abs(d)));
-  }
-
-  function esRelevo(c) { return c.tipo === "TEMPORAL" && c.autorizacion === "RELEVO"; }
-
-  function datosDelCierre(p, c) {
-    var relevo = esRelevo(c);
-    p.texto((relevo ? "RELEVO SIN CIERRE NRO: " : c.tipo === "TEMPORAL" ? "CIERRE TEMPORAL NRO: " : "CIERRE DE CAJA NRO: ") + String(c.id).padStart(6, "0"));
-    fechaHora(p, c.fecha);
-    if (relevo && c.turno_usuario_nombre) p.texto("TURNO DE: " + c.turno_usuario_nombre);
-    if (c.usuario_nombre) p.texto((relevo ? "TOMO LA CAJA: " : "CERRO: ") + c.usuario_nombre);
-    if (c.turno_inicio) p.texto("TURNO DESDE: " + P.f.fechaHora(c.turno_inicio));
-  }
-
-  function estadoDelCierre(p, c) {
-    if (c.tipo === "TEMPORAL" && c.estado !== "CERRADO") {
-      p.texto("FALTA EL CIERRE DEFINITIVO", "centro");
-      p.texto("LO HACE UN ADMINISTRADOR", "centro");
-      p.texto(esRelevo(c) ? "AL RECIBIR LA BOLSA" : "AL RECIBIR LAS BOLSAS", "centro");
-    } else if (c.definitivo_usuario_nombre && (c.tipo === "TEMPORAL" || c.definitivo_usuario_nombre !== c.usuario_nombre)) {
-      p.texto((c.tipo === "TEMPORAL" ? "CIERRE DEFINITIVO: " : "AUTORIZO: ") + c.definitivo_usuario_nombre);
-      if (c.tipo === "TEMPORAL" && c.definitivo_fecha) p.texto("EL " + P.f.fechaHora(c.definitivo_fecha));
-    }
-  }
-
-  // Ticket de una bolsa del cierre temporal: va adentro de la bolsa, con los billetes.
-  function etiquetaBolsa(datos, cual, ancho, corte) {
-    var c = datos.cierre, e = datos.empresa || {};
-    var ventas = cual === "ventas";
-    var p = new Papel(ancho);
-    encabezado(p, e, c, "BOLSA " + (ventas ? "1" : "2") + " DE 2");
-    p.texto(ventas ? "RECAUDACION (VENTAS Y COBROS)" : "CAMBIO (SALDO INICIAL Y AGREGADOS)", "centro");
-    p.separar();
-    datosDelCierre(p, c);
-    p.separar();
-    var declarado = Number(ventas ? c.efectivo_ventas : c.efectivo_cambio) || 0;
-    p.texto("EN ESTA BOLSA", "centro");
-    p.texto(P.f.pesos(declarado), "centro");
-    if (c.estado === "CERRADO") {
-      var recibido = ventas ? c.recibido_ventas : c.recibido_cambio;
-      p.separar();
-      p.texto("RECIBIDA POR: " + (c.definitivo_usuario_nombre || ""));
-      if (recibido != null) p.par("RECIBIDO", P.f.pesos(recibido));
-    } else {
-      p.separar();
-      p.texto("GUARDAR CON LOS BILLETES HASTA QUE UN ADMINISTRADOR LA RECIBA", "centro");
-    }
-    p.firma("FIRMA DEL CAJERO");
-    p.firma("FIRMA DE QUIEN RECIBE");
-    return p.terminar(corte ? "cierre.corte" : "cierre");
-  }
-
-  // Nadie contó la bolsa de relevo. Se identifica sin imprimir un importe.
-  function etiquetaRelevo(datos, ancho, corte) {
-    var c = datos.cierre, e = datos.empresa || {};
-    var p = new Papel(ancho);
-    encabezado(p, e, c, "BOLSA UNICA - SIN CONTAR");
-    p.texto("RELEVO SIN CIERRE", "centro");
-    p.separar();
-    datosDelCierre(p, c);
-    p.separar();
-    if (c.estado === "CERRADO") {
-      p.texto("RECIBIDA POR: " + (c.definitivo_usuario_nombre || ""));
-      if (c.recibido_ventas != null) p.par("RECIBIDO", P.f.pesos(c.recibido_ventas));
-    } else {
-      p.texto("GUARDAR CON LOS BILLETES HASTA QUE UN ADMINISTRADOR LA RECIBA Y LA CUENTE", "centro");
-    }
-    p.firma("FIRMA DE QUIEN TOMO LA CAJA");
-    p.firma("FIRMA DE QUIEN RECIBE");
-    return p.terminar(corte ? "cierre.corte" : "cierre");
+    p.par(d === 0 ? "SIN DIFERENCIA" : d > 0 ? "SOBRANTE" : "FALTANTE", P.f.pesos(Math.abs(d)));
   }
 
   function resumenCierre(datos, ancho) {
     var c = datos.cierre, e = datos.empresa || {}, ef = datos.efectivo;
-    var temporal = c.tipo === "TEMPORAL";
-    // Aun con los datos completos de gestión, reimprimir un temporal pendiente
-    // genera el mismo papel que recibió quien declaró las bolsas.
-    var control = c.saldo_esperado != null && (!temporal || c.estado === "CERRADO");
-    var relevo = esRelevo(c);
+    var temporal = c.tipo === "TEMPORAL", relevo = c.autorizacion === "RELEVO";
+    var anulado = c.estado === "ANULADO", pendiente = c.estado === "PENDIENTE";
+    var corregido = !anulado && (datos.correcciones || []).length > 0;
+    // Quien cuenta a ciegas recibe el mismo papel, sin lo que esperaba el sistema.
+    var control = c.saldo_esperado != null;
     var p = new Papel(ancho);
-    var marca = relevo ? "*** RELEVO SIN CIERRE ***" : temporal ? "*** CIERRE TEMPORAL ***" : "CIERRE DE CAJA";
-    encabezado(p, e, c, temporal && c.estado === "CERRADO" ? "*** CIERRE DEFINITIVO ***" : marca);
-    datosDelCierre(p, c);
-    estadoDelCierre(p, c);
+    encabezado(p, e, c, anulado ? "*** CIERRE ANULADO ***" : corregido ? "*** CIERRE CORREGIDO ***" : "CIERRE DE CAJA");
+    p.texto("CIERRE DE CAJA NRO: " + String(c.id).padStart(6, "0"));
+    fechaHora(p, c.fecha);
+    if (c.turno_usuario_nombre && c.turno_usuario_nombre !== c.usuario_nombre) p.texto("TURNO DE: " + c.turno_usuario_nombre);
+    if (c.usuario_nombre) p.texto((!relevo ? "CERRO: " : temporal ? "TOMO LA CAJA: " : "CONTO AL TOMAR LA CAJA: ") + c.usuario_nombre);
+    if (c.turno_inicio) p.texto("TURNO DESDE: " + P.f.fechaHora(c.turno_inicio));
+    if (anulado || corregido) {
+      p.texto((anulado ? "ANULADO POR: " : "CORREGIDO POR: ") + (c.definitivo_usuario_nombre || "ADMINISTRACION"));
+      p.texto("EL " + P.f.fechaHora(c.definitivo_fecha));
+      if (c.observaciones_definitivo) p.texto("MOTIVO: " + c.observaciones_definitivo);
+    } else if (pendiente) p.texto("FALTA ANOTAR EL EFECTIVO RECIBIDO", "centro");
     p.separar();
     if (control && ef) {
       p.texto("EFECTIVO DE CAMBIO");
@@ -309,32 +247,17 @@
       p.separar();
       p.par("EFECTIVO ESPERADO", P.f.pesos(c.saldo_esperado));
     }
-    if (relevo) {
-      p.texto("BOLSA UNICA SIN CONTAR");
-      if (control) {
-        p.separar();
-        p.texto("RECIBIDO EN EL CIERRE DEFINITIVO");
-        p.par("BOLSA UNICA", P.f.pesos(c.recibido_ventas));
-        lineaDiferencia(p, c.diferencia_recepcion, "VS. ESPERADO:");
-        if (c.observaciones_definitivo) p.texto("OBS.: " + c.observaciones_definitivo);
+    if (temporal) {
+      if (!relevo && c.efectivo_contado != null) p.par("DECLARADO AL CERRAR", P.f.pesos(c.efectivo_contado));
+      if (control && c.estado === "CERRADO") {
+        p.par("EFECTIVO RECIBIDO", P.f.pesos((Number(c.recibido_ventas) || 0) + (Number(c.recibido_cambio) || 0)));
+        lineaDiferencia(p, c.diferencia_recepcion);
+        if (!corregido && c.definitivo_usuario_nombre) p.texto("LO RECIBIO: " + c.definitivo_usuario_nombre);
       }
-    } else if (temporal) {
-      p.par("BOLSA 1 RECAUDACION", P.f.pesos(c.efectivo_ventas));
-      p.par("BOLSA 2 CAMBIO", P.f.pesos(c.efectivo_cambio));
-      p.par("TOTAL EN LAS BOLSAS", P.f.pesos(c.efectivo_contado));
-      if (control) {
-        lineaDiferencia(p, c.diferencia);
-        p.separar();
-        p.texto("RECIBIDO EN EL CIERRE DEFINITIVO");
-        p.par("BOLSA 1 RECAUDACION", P.f.pesos(c.recibido_ventas));
-        p.par("BOLSA 2 CAMBIO", P.f.pesos(c.recibido_cambio));
-        lineaDiferencia(p, c.diferencia_recepcion, "VS. DECLARADO:");
-        if (c.observaciones_definitivo) p.texto("OBS.: " + c.observaciones_definitivo);
-      }
-    } else if (control) {
+    } else if (c.efectivo_contado != null) {
       p.par("EFECTIVO CONTADO", P.f.pesos(c.efectivo_contado));
-      lineaDiferencia(p, c.diferencia);
-      p.par("RETIRO", P.f.pesos(c.retiro));
+      if (control) lineaDiferencia(p, c.diferencia);
+      p.par("SE RETIRA", P.f.pesos(c.retiro));
       p.par("QUEDA EN CAJA", P.f.pesos(c.queda_en_caja));
     }
     p.separar();
@@ -345,23 +268,15 @@
       p.par((P.FORMAS[v.forma_pago] || v.forma_pago) + " (" + v.cantidad + ")", P.f.pesos(v.total));
     });
     if (c.observaciones) { p.separar(); p.texto("OBSERVACIONES: " + c.observaciones); }
-    p.firma(relevo ? "FIRMA DE QUIEN TOMO LA CAJA" : "FIRMA DEL CAJERO");
-    p.firma(temporal && c.estado !== "CERRADO" ? "FIRMA DEL ADMINISTRADOR" : "FIRMA DE QUIEN RECIBE");
+    if (!anulado) {
+      p.firma(relevo ? "FIRMA DE QUIEN TOMO LA CAJA" : "FIRMA DE QUIEN CIERRA");
+      p.firma("FIRMA DE QUIEN RECIBE");
+    }
     return p.terminar("cierre");
   }
 
-  // opciones.resumen (por defecto sí) y opciones.bolsas (sólo cierres temporales).
-  P.imprimirCierre = function (datos, opciones) {
-    opciones = opciones || {};
-    var c = datos.cierre;
+  P.imprimirCierre = function (datos) {
     var ancho = datos.ancho || (P.puesto() || {}).ancho_ticket;
-    var partes = [];
-    if (opciones.resumen !== false) partes.push(resumenCierre(datos, ancho));
-    // Cada bolsa sale en su propio papel; el primero arranca donde está el rollo.
-    if (opciones.bolsas && esRelevo(c)) partes.push(etiquetaRelevo(datos, ancho, partes.length > 0));
-    else if (opciones.bolsas && c.tipo === "TEMPORAL") partes.push(etiquetaBolsa(datos, "ventas", ancho, partes.length > 0), etiquetaBolsa(datos, "cambio", ancho, true));
-    var titulo = esRelevo(c) ? "Relevo sin cierre " : c.tipo === "TEMPORAL" ? "Cierre temporal " : "Cierre ";
-    if (c.estado === "CERRADO" && opciones.resumen !== false) titulo = "Cierre definitivo ";
-    return imprimir(partes, ancho, titulo + c.id);
+    return imprimir([resumenCierre(datos, ancho)], ancho, "Cierre " + datos.cierre.id);
   };
 })();

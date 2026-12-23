@@ -246,18 +246,39 @@
     });
   };
 
-  // Relevo sin cierre: la caja quedó abierta a nombre de otro usuario y quien llega la toma igual.
-  function confirmarRelevo(boca, caja, datos) {
+  // La caja quedó abierta a nombre de otro usuario y quien llega la toma igual. Si ese turno
+  // tuvo ventas o movimientos, cuenta el efectivo: con eso se cierra lo anterior. Resuelve
+  // con lo que devuelve entrar(), o con null si decide no tomarla.
+  function tomarCaja(boca, caja, datos, entrar) {
     var quien = datos.ocupante || "Otro usuario";
-    return P.confirmar(h("div.columna",
-      h("p", { style: { margin: 0 } }, quien + " tiene abierta " + caja + " de " + boca + (datos.desde ? " (turno del " + P.f.fechaHora(datos.desde) + ")" : "") + " y no hizo el cierre."
-        + (datos.ultima_actividad ? " Su última venta o movimiento fue el " + P.f.fechaHora(datos.ultima_actividad) + "." : " No registró ventas ni movimientos.")),
-      h("p", { style: { margin: 0 } }, h("strong", "Tomala sólo si " + quien + " ya no la está usando.")),
-      P.mensaje(h("div", h("strong", "Si la tomás ahora:"), h("ul", { style: { margin: "6px 0 0", paddingLeft: "18px" } },
-        h("li", "El turno de " + quien + " queda cerrado en forma temporal, sin contar."),
-        h("li", "Guardá todo el efectivo que haya en la caja en una bolsa con el ticket del relevo. Administración o Supervisión lo cuenta al recibirlo."),
-        h("li", "Vos arrancás de cero, con tu propio cambio."))), "aviso")),
-    { titulo: "¿Tomar la caja que dejó " + quien + "?", aceptar: "Tomar la caja" });
+    var contado = datos.contar === false ? null : P.dinero({ placeholder: "Contá el efectivo", autofocus: true });
+    return new Promise(function (resolver) {
+      var tomar = P.btn("Tomar la caja", { tipo: "primario", icono: "check", onclick: function () {
+        var extra = { relevo: true };
+        if (contado) {
+          extra.efectivo_contado = P.leerImporte(contado);
+          if (extra.efectivo_contado === null) return;
+        }
+        P.ejecutar(tomar, function () { return entrar(extra).then(function (r) { m.cerrar(r); }); }).catch(function () {});
+      } });
+      if (contado) {
+        contado.addEventListener("input", function () { contado.classList.remove("invalido"); });
+        contado.addEventListener("keydown", function (ev) { if (ev.key === "Enter") { ev.preventDefault(); tomar.click(); } });
+      }
+      var m = P.modal({
+        titulo: "¿Tomar la caja que dejó " + quien + "?",
+        subtitulo: boca + " · " + caja,
+        modalFijo: true,
+        alCerrar: function (r) { resolver(r || null); },
+        contenido: h("div.columna",
+          h("p", { style: { margin: 0 } }, quien + " no la cerró" + (datos.desde ? " (turno del " + P.f.fechaHora(datos.desde) + ")" : "") + "."
+            + (datos.ultima_actividad ? " Su última venta o movimiento fue el " + P.f.fechaHora(datos.ultima_actividad) + "." : " No registró ventas ni movimientos.")),
+          h("p", { style: { margin: 0 } }, h("strong", "Tomala sólo si " + quien + " ya no la está usando.")),
+          contado ? P.campo("Efectivo que hay en la caja", h("div.campo-con-prefijo.campo-grande", h("span", "$"), contado), { requerido: true,
+            ayuda: "Contá todos los billetes y monedas. Con eso queda cerrado el turno de " + quien + " y arrancás el tuyo con ese dinero." }) : null),
+        acciones: [P.btn("Cancelar", { onclick: function () { m.cerrar(); } }), tomar],
+      });
+    });
   }
 
   // La caja la está usando otra persona en este momento: no se puede tomar. Se explica en una
@@ -289,8 +310,8 @@
     return P.elegirPuesto(bocaId, cajaId).catch(function (e) {
       if (e.codigo === "CAJA_EN_USO") return enUso(e);
       if (e.codigo !== "CAJA_OCUPADA" || !(e.datos && e.datos.puede_relevar)) throw e;
-      return confirmarRelevo(nombres.boca || "la boca", nombres.caja || "la caja", e.datos).then(function (ok) {
-        return ok ? P.elegirPuesto(bocaId, cajaId, { relevo: true }).catch(enUso) : null;
+      return tomarCaja(nombres.boca || "La boca", nombres.caja || "la caja", e.datos, function (extra) {
+        return P.elegirPuesto(bocaId, cajaId, extra).catch(enUso);
       });
     });
   };
@@ -300,9 +321,9 @@
     var puestos = (ses.puestos || []).filter(function (p) { return P.puedeGestionarCajas() ? p.cajas.length : true; });
     contenedor.appendChild(h("div.pagina-cabecera", h("div",
       h("h1.titulo-pagina", P.puedeGestionarCajas() ? "Trabajar en una caja" : "¿Dónde trabajás hoy?"),
-      h("p.subtitulo", P.puedeGestionarCajas() ? "Elegí la caja para operar." : "Elegí tu boca y caja. Si quien estaba antes no la cerró, podés tomarla igual: lo suyo queda separado para Administración."))));
+      h("p.subtitulo", P.puedeGestionarCajas() ? "Elegí la caja para operar." : "Elegí tu boca y caja. Si quien estaba antes no la cerró, podés tomarla igual: contás el efectivo y seguís."))));
     if (P.puesto() && P.puesto().caja_id) {
-      contenedor.appendChild(P.btn(P.puedeGestionarCajas() ? "Cerrar " + P.puesto().caja : "Cierre temporal", { tipo: "primario", icono: "candado", onclick: function () { P.cerrarCaja(P.puesto().caja_id); } }));
+      contenedor.appendChild(P.btn("Cerrar " + P.puesto().caja, { tipo: "primario", icono: "candado", onclick: function () { P.cerrarCaja(P.puesto().caja_id); } }));
       return;
     }
     if (!puestos.length) {
@@ -314,7 +335,7 @@
         h("div.fila", { style: { marginTop: 0 } }, h("span.medallon", { style: { width: "42px", height: "42px" } }, P.icono(p.es_almacen ? "stock" : "tienda")), h("h3", p.boca)),
         h("div.fila",
           p.cajas.length ? p.cajas.map(function (c) {
-            // Una caja con el turno abierto de otra persona se puede tomar igual (relevo sin cierre).
+            // Una caja con el turno abierto de otra persona se puede tomar igual.
             var ajena = !!c.ocupante && Number(c.ocupante_id) !== Number(ses.usuario.id);
             var boton = P.btn(c.caja, { tipo: ajena ? "secundario" : "primario", icono: "caja", onclick: function (ev) {
               P.ejecutar(ev.currentTarget, function () {
@@ -332,7 +353,7 @@
   P.despuesDePuesto = function (relevo) {
     P.repintarMarco();
     P.ruta.ir("/vender");
-    // Después de un relevo primero se muestra qué hacer con el efectivo del turno anterior.
+    // Quien tomó una caja ya contó el efectivo: no se le vuelve a preguntar con cuánto arranca.
     if (relevo && P.relevoHecho) { P.relevoHecho(relevo); return; }
     setTimeout(function () { if (P.verificarApertura) P.verificarApertura(false); }, 300);
   };

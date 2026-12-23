@@ -1,5 +1,5 @@
 /* Conteo de stock al cerrar la caja.
-   - Cajero: antes del cierre temporal cuenta los productos que pide el sistema, a ciegas
+   - Cajero: antes de cerrar la caja cuenta los productos que pide el sistema, a ciegas
      (no ve lo que dice el stock). Los pesables se cargan en kilos o en gramos.
    - Supervisión y Administración: ven el avance de la vuelta de cada boca, los conteos y
      deciden qué hacer con cada diferencia (ajustar el stock a lo contado o mantenerlo). */

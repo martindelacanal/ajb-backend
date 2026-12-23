@@ -197,7 +197,7 @@ test("desde el sistema general «Vender» deja elegir una caja y la muestra sin 
   assert.ok(s.pedidos.includes("/ventas/alquileres?vista_caja=7"), "pide los alquileres de la caja que se mira");
   assert.match(s.textos(), /Cabaña para 4/);
   assert.match(s.textos(), /Escaneá el primer producto.*Alquileres por día/);
-  for (const ausente of ["Cerrar caja", "Cierre temporal", "Reimprimir último", "¿No aparece el producto?"]) assert.ok(!s.botones().includes(ausente), ausente);
+  for (const ausente of ["Cerrar caja", "Reimprimir último", "¿No aparece el producto?"]) assert.ok(!s.botones().includes(ausente), ausente);
   for (const presente of ["Ver otra caja", "Stock", "Caja", "Transferencia", "Saldo", "Descuento por planilla", "Descuento Turismo", "Cobrar"]) assert.ok(s.botones().some((b) => b.startsWith(presente)), presente);
   assert.equal(s.contenedor().querySelector(".venta-cliente").querySelector("input"), null, "desde la vista no se consulta el padrón del cajero");
   const comanda = s.contenedor().todos().find((n) => n.tag === "label" && /Imprimir comanda/.test(n.textContent)).input;
@@ -352,7 +352,7 @@ test("Caja permite ver el mes completo sin imprimir, imprimir lo consultado y ca
   assert.equal(s.escrituras.length, 0);
 });
 
-test("desde Vender el cierre temporal permite cotejar QR y planilla y declarar las dos bolsas a ciegas", async () => {
+test("desde Vender, el cajero cierra la caja contando a ciegas: coteja QR y planilla, dice cuánto queda y repasa antes de cerrar", async () => {
   const puesto = { caja_id: 3, caja: "Caja 1", boca_id: 5, boca: "Confitería", turno_id: 40, opciones: {} };
   const s = pantalla({ modo: "local", rol: "CAJERO", puesto });
   const P = s.P;
@@ -361,26 +361,31 @@ test("desde Vender el cierre temporal permite cotejar QR y planilla y declarar l
   P.FORMAS = { QR: "QR", DESCUENTO: "Descuento por planilla" };
   P.conteoDeCierre = async () => true;
   P.repintarMarco = () => {};
-  let impresion;
-  P.imprimirCierre = async (_, opciones) => { impresion = opciones; };
+  const impresos = [], preguntas = [];
+  P.imprimirCierre = async (d) => { impresos.push(d.cierre.id); };
+  P.confirmar = async (contenido, o) => { preguntas.push({ texto: contenido.textContent, ...o }); return true; };
+  P.leerImporte = (campo, siVacio) => campo.value.trim() ? Number(campo.value) : siVacio ?? null;
   P.get = async url => url === "/caja/cierres/9"
-    ? { cierre: { id: 9, boca: puesto.boca, caja: puesto.caja, efectivo_ventas: 240, efectivo_cambio: 50 } }
-    : { puede_temporal: true, caja: { id: 3, nombre: puesto.caja }, turno: { id: 40 }, revision: "corte",
+    ? { cierre: { id: 9, boca: puesto.boca, caja: puesto.caja, efectivo_contado: 290, retiro: 240, queda_en_caja: 50 } }
+    : { puede_cerrar: true, cambio: 50, caja: { id: 3, nombre: puesto.caja }, turno: { id: 40 }, revision: "corte",
       resumen: { ventas_cantidad: 3, ventas_por_forma: [{ forma_pago: "QR", cantidad: 1, total: 100 }, { forma_pago: "DESCUENTO", cantidad: 1, total: 200 }] } };
-  s.boton("Cierre temporal").click();
+  s.boton("Cerrar caja").click();
   await resolver();
   const { contenido, acciones } = s.ventanas[0];
   assert.match(contenido.textContent, /QR \(1\).*\$ 100.*Descuento por planilla \(1\).*\$ 200/);
-  const [ventas, cambio] = contenido.querySelectorAll("input");
-  ventas.value = "240"; ventas.disparar("input");
-  cambio.value = "50"; cambio.disparar("input");
-  assert.doesNotMatch(contenido.textContent, /espera|efectivo|diferencia|faltante|sobrante|NaN/i);
+  const [contado, queda] = contenido.querySelectorAll("input");
+  contado.value = "290"; contado.disparar("input");
+  queda.value = "50"; queda.disparar("input");
+  assert.match(contenido.textContent, /Se retira de la caja\$ 240/);
+  assert.doesNotMatch(contenido.textContent, /espera|diferencia|faltante|sobrante|bolsa|temporal|NaN/i);
   acciones[1].click();
   await resolver();
-  assert.equal(s.escrituras[0].url, "/caja/cierre/temporal");
-  assert.deepEqual({ ...s.escrituras[0].cuerpo }, { caja_id: 3, turno_id: 40, ultimo_cierre_id: null, revision: "corte", efectivo_ventas: 240, efectivo_cambio: 50, observaciones: "" });
-  assert.match(s.ventanas[1].contenido.textContent, /Recaudación\$ 240.*Cambio\$ 50/);
-  assert.equal(impresion.bolsas, true);
+  assert.equal(preguntas.length, 1);
+  assert.match(preguntas[0].texto, /Efectivo contado\$ 290.*Queda en la caja\$ 50.*Se retira\$ 240.*definitivo/);
+  assert.equal(s.escrituras[0].url, "/caja/cierre");
+  assert.deepEqual({ ...s.escrituras[0].cuerpo }, { caja_id: 3, turno_id: 40, ultimo_cierre_id: null, revision: "corte", efectivo_contado: 290, queda_en_caja: 50, observaciones: "" });
+  assert.match(s.ventanas[1].contenido.textContent, /Se retira de la caja\$ 240.*Queda para el próximo turno\$ 50/);
+  assert.deepEqual(impresos, [9]);
 });
 
 test("en el camping la venta sigue igual: se trabaja en la caja y se cobra", async () => {
@@ -390,7 +395,7 @@ test("en el camping la venta sigue igual: se trabaja en la caja y se cobra", asy
   await s.abrir();
   assert.deepEqual(s.pedidos, ["/ventas/alquileres"], "sin el parámetro de la vista y sin pedir la lista de cajas");
   assert.doesNotMatch(s.textos(), /desde Mi AJB/);
-  for (const presente of ["Cierre temporal", "Reimprimir último", "Stock", "Caja", "¿No aparece el producto?", "Cobrar"]) assert.ok(s.botones().some((b) => b.startsWith(presente)), presente);
+  for (const presente of ["Cerrar caja", "Reimprimir último", "Stock", "Caja", "¿No aparece el producto?", "Cobrar"]) assert.ok(s.botones().some((b) => b.startsWith(presente)), presente);
   assert.ok(!s.botones().includes("Ver otra caja"));
   assert.ok(!s.boton("Descuento por planilla"), "alquilar por día no convierte a Proveeduría en Recepción");
   assert.ok(!s.boton("Orden de compra"), "no ofrece órdenes si la boca no las habilitó");

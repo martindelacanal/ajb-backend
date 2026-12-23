@@ -87,7 +87,7 @@
     var items = [];
     if (P.modo === "local") {
       if (!esSeguridad() && !(P.puesto() && P.puesto().caja_id)) items.push({ texto: P.puedeGestionarCajas() ? "Trabajar en una caja" : "Elegir boca o caja", icono: "caja", accion: function () { P.ruta.ir("/puesto"); } });
-      if (P.puesto() && P.puesto().caja_id) items.push({ texto: P.puedeGestionarCajas() ? "Cerrar mi caja" : "Cierre temporal", icono: "candado", accion: function () { P.cerrarCaja(P.puesto().caja_id); } });
+      if (P.puesto() && P.puesto().caja_id) items.push({ texto: "Cerrar mi caja", icono: "candado", accion: function () { P.cerrarCaja(P.puesto().caja_id); } });
       if (P.puesto() && P.puesto().caja_id) items.push({ texto: "Saldo de apertura", icono: "efectivo", accion: function () { P.verificarApertura(true); } });
       if (P.puesto() && P.puesto().caja_id) items.push({ texto: "Cargar dinero recibido", icono: "mas", accion: function () { P.cargarDineroRecibido(); } });
       if (!ses.usuario.es_admin_general) items.push({ texto: "Cambiar mi contraseña", icono: "candado", accion: cambiarClave });
@@ -168,7 +168,7 @@
     (a.aperturas || []).forEach(function (x) {
       items.push({ texto: x.boca + " · " + x.caja + ": el saldo de apertura no coincide", icono: "alerta", accion: function () { P.ruta.ir("/caja"); } });
     });
-    if (a.cierres_temporales) items.push({ texto: a.cierres_temporales + (a.cierres_temporales === 1 ? " cierre temporal espera" : " cierres temporales esperan") + " el cierre definitivo", icono: "caja", accion: function () { P.ruta.ir("/caja"); } });
+    if (a.cierres_temporales) items.push({ texto: P.f.cuantos(a.cierres_temporales, "cierre de caja anterior", "cierres de caja anteriores") + " por completar", icono: "caja", accion: function () { P.ruta.ir("/caja"); } });
     if (a.conteos_diferencia) items.push({ texto: a.conteos_diferencia + (a.conteos_diferencia === 1 ? " conteo de stock tiene" : " conteos de stock tienen") + " diferencias para revisar", icono: "stock", accion: function () { P.ruta.ir("/gestion/conteos?estado=CON_DIFERENCIAS"); } });
     if (a.solicitudes_despachar) items.push({ texto: P.f.cuantos(a.solicitudes_despachar, "solicitud", "solicitudes") + " para despachar", icono: "despachar", accion: function () { P.ruta.ir(P.puedeGestionarCajas() ? "/gestion/solicitudes" : "/solicitudes"); } });
     if (a.solicitudes_recibir) items.push({ texto: P.f.cuantos(a.solicitudes_recibir, "solicitud", "solicitudes") + " para recibir", icono: "recibir", accion: function () { P.ruta.ir(P.puedeGestionarCajas() ? "/gestion/solicitudes" : "/solicitudes"); } });
@@ -205,8 +205,11 @@
         d.agente ? h("p.texto-3.chico", "Navegador: " + d.agente) : null),
       acciones: [
         P.btn("Cerrar", { onclick: function () { m.cerrar(); } }),
-        n.tipo === "CIERRE_TEMPORAL" && d.caja_id && P.puedeGestionarCajas() ? P.btn("Cargar cambio", { tipo: "suave", icono: "efectivo", onclick: function () { m.cerrar(); P.cargarApertura(d.caja_id); } }) : null,
-        n.tipo === "CIERRE_TEMPORAL" && d.cierre_id && P.puedeGestionarCajas() ? P.btn("Ver el cierre", { tipo: "secundario", icono: "caja", onclick: function () { m.cerrar(); P.verCierre(d.cierre_id); } }) : null,
+        (n.tipo === "CIERRE_CAJA" || n.tipo === "CIERRE_TEMPORAL") && d.cierre_id && P.puedeGestionarCajas() ? P.btn("Ver el cierre", { tipo: "secundario", icono: "caja", onclick: function () {
+          m.cerrar();
+          // Si se corrige desde acá, la pantalla de cajas que quedó atrás tiene que mostrar lo nuevo.
+          P.verCierre(d.cierre_id, function () { if (/^\/(caja|inicio)(?:\/|$)/.test(P.ruta.actual())) navegar(); });
+        } }) : null,
         n.tipo === "CONTEO_DIFERENCIA" && d.conteo_id && P.puedeGestionarCajas() ? P.btn("Revisar el conteo", { tipo: "primario", icono: "stock", onclick: function () { m.cerrar(); P.verConteo(d.conteo_id); } }) : null,
         !n.leido ? P.btn("Marcar como leída", { tipo: "primario", onclick: function (ev) {
           P.ejecutar(ev.currentTarget, function () {

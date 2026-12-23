@@ -7,7 +7,7 @@
 const U = require("../util");
 const N = require("../negocio");
 const acceso = require("../acceso");
-const { turnoAbierto, turnoUsuario, exigirCierreOLiberar, liberarTurnoVacio } = require("../turnos-caja");
+const { turnoAbierto, turnoUsuario, turnoVacio, exigirCierreOLiberar, liberarTurnoVacio } = require("../turnos-caja");
 const clavesUsuario = require("../claves-usuario");
 const OpcionesBoca = require("../opciones-boca");
 const { puedeGestionarCajas } = require("./comun");
@@ -39,7 +39,7 @@ async function puestosDisponibles(db, ctx, bocas) {
       mapa.set(f.boca_id, { boca_id: f.boca_id, boca: f.boca, es_almacen: !!Number(f.es_almacen), es_origen: !!Number(f.es_origen), es_destino: !!Number(f.es_destino), cajas: [] });
     }
     if (f.caja_id) {
-      // Quién tiene abierta la caja: se muestra antes de entrar, para el relevo sin cierre.
+      // Quién tiene abierta la caja: se muestra antes de entrar, para poder tomarla.
       const cajas = mapa.get(f.boca_id).cajas;
       const caja = { caja_id: f.caja_id, caja: f.caja, ocupante_id: f.ocupante_id ?? null, ocupante: f.ocupante ?? null, ocupada_desde: f.ocupada_desde ?? null };
       const i = cajas.findIndex((c) => Number(c.caja_id) === Number(f.caja_id));
@@ -313,8 +313,9 @@ async function elegirPuesto(ctx) {
       if (Number(caja.boca_id) !== bocaId || !Number(caja.activo)) throw U.error("La caja no pertenece a esa boca");
       const responsable = await turnoAbierto(t, ctx.pid, cajaId);
       if (responsable && Number(responsable.usuario_id) !== Number(u.id)) {
-        // Relevo sin cierre: quien llega puede seguir trabajando aunque el anterior no
-        // haya cerrado. Hay que confirmarlo, porque corta el turno del otro usuario.
+        // Quien llega puede seguir trabajando aunque el anterior no haya cerrado. Hay que
+        // confirmarlo, porque corta el turno del otro usuario, y contar el efectivo: con
+        // ese conteo queda cerrado el turno anterior.
         const actividad = await ultimaActividadTurno(t, ctx.pid, responsable.id);
         // Lo que no se puede es sacarle la caja a quien la está usando en este momento.
         // Administración y Supervisión, que pueden cerrar cualquier caja, no tienen ese freno.
@@ -324,14 +325,18 @@ async function elegirPuesto(ctx) {
             { codigo: "CAJA_EN_USO", ocupante: responsable.usuario_nombre, desde: responsable.inicio, ultima_actividad: actividad, disponible_desde: enUsoHasta });
         }
         if (ctx.body.relevo !== true) {
-          throw U.error(`${responsable.usuario_nombre} dejó abierta esta caja. Podés tomarla igual: su turno queda cerrado en forma temporal, sin contar, para que Administración lo revise.`, 409,
-            { codigo: "CAJA_OCUPADA", ocupante: responsable.usuario_nombre, desde: responsable.inicio, ultima_actividad: actividad, puede_relevar: true });
+          const contar = !(await turnoVacio(t, ctx.pid, responsable.id));
+          throw U.error(`${responsable.usuario_nombre} dejó abierta esta caja. ${contar ? "Para tomarla, contá el efectivo que hay: con eso queda cerrado su turno y empieza el tuyo."
+            : "Su turno no tuvo ventas ni movimientos: podés tomarla y empezar el tuyo."}`, 409,
+            { codigo: "CAJA_OCUPADA", ocupante: responsable.usuario_nombre, desde: responsable.inicio, ultima_actividad: actividad, puede_relevar: true, contar });
         }
-        relevo = await require("./caja").relevar(t, ctx, caja, responsable);
+        relevo = await require("./caja").relevar(t, ctx, caja, responsable, ctx.body.efectivo_contado);
       } else turnoId = responsable?.id;
       if (!turnoId) {
-        turnoId = await N.insertar(t, ctx, "predio_turno", { caja_id: cajaId, boca_id: bocaId, usuario_id: u.id, usuario_nombre: u.nombre, inicio: U.fechaHora(), estado: "ABIERTO" });
+        const inicio = U.fechaHora();
+        turnoId = await N.insertar(t, ctx, "predio_turno", { caja_id: cajaId, boca_id: bocaId, usuario_id: u.id, usuario_nombre: u.nombre, inicio, estado: "ABIERTO" });
         await N.auditar(t, ctx, "Inicio de turno", "caja", cajaId, { turno_id: turnoId, boca_id: bocaId, relevo: relevo || undefined });
+        if (relevo?.cierre_id) await require("./caja").aperturaPorRelevo(t, ctx, { cajaId, jornada: inicio.slice(0, 10), relevo });
       }
     }
     await asignarPuesto(t, ctx.sesion?.token_hash, u.id, bocaId, cajaId, turnoId);

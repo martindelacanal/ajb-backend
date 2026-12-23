@@ -188,7 +188,7 @@ test("mirar una caja nunca habilita cobrar ni escribir a distancia", async (t) =
   const venta = { items: [{ producto_id: gaseosa.id, cantidad: 1 }], forma_pago: "EFECTIVO" };
   for (const actor of [e.adminGeneral, e.supervisor]) {
     for (const [ruta, cuerpo] of [["/ventas", venta], ["/ventas/avisar-sin-stock", { producto_id: gaseosa.id, cantidad: 9, confirmar: true }],
-      ["/ventas/ver-caja", {}], ["/caja/ingreso", { importe: 1000 }], ["/caja/cierre/temporal", {}], ["/sesion/puesto", { boca_id: e.proveeduria.id, caja_id: e.cajaProveeduria.id }]]) {
+      ["/ventas/ver-caja", {}], ["/caja/ingreso", { importe: 1000 }], ["/conteos/cierre", {}], ["/sesion/puesto", { boca_id: e.proveeduria.id, caja_id: e.cajaProveeduria.id }]]) {
       await assert.rejects(e.pedir(actor, "POST", ruta, vista, cuerpo), { status: 409, message: "Esta operación se hace desde el camping" }, ruta);
     }
     // Las consultas que no son de la vista tampoco se abren con el parámetro.
