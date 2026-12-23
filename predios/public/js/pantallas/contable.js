@@ -31,12 +31,13 @@
   function imprimir(id, reimpresion) {
     return P.get("/contable/comprobantes/" + id).then(function (c) { return P.imprimirComprobante(c, { reimpresion: reimpresion }); });
   }
-  function selectorCaja(caja, campo) {
+  // sugerida: la caja por la que pasó el efectivo del comprobante que se corrige.
+  function selectorCaja(caja, sugerida) {
     return P.opciones("cajas").then(function (xs) {
       var asignada = P.puesto() && P.puesto().caja_id;
       if (!P.esAdmin()) xs = xs.filter(function (x) { return asignada && String(x.valor) === String(asignada); });
-      R.opSelect(caja, xs, asignada && xs.some(function (x) { return String(x.valor) === String(asignada); }) ? asignada : xs.length === 1 ? xs[0].valor : "", "Elegí una caja");
-      if (campo) campo.dataset.cargado = "1";
+      var elegida = [sugerida, asignada].filter(function (id) { return id && xs.some(function (x) { return String(x.valor) === String(id); }); })[0];
+      R.opSelect(caja, xs, elegida || (xs.length === 1 ? xs[0].valor : ""), "Elegí una caja");
     }).catch(P.error);
   }
 
@@ -78,14 +79,17 @@
 
   // ------------------------------------------------------------------ nota de crédito y anulación
 
-  function campoDevolucion(medioInicial) {
-    var medio = R.sel(R.opciones(MEDIOS), medioInicial || "EFECTIVO");
-    var caja = R.sel([], null, "Elegí una caja");
-    var campoCaja = P.campo("Caja que devuelve el efectivo", caja);
+  // Por qué caja pasó el efectivo del comprobante: se propone sola y se nombra debajo del casillero.
+  function cajaDe(c) { return c.caja && c.caja[0] && c.caja[0].caja_id; }
+  function ayudaCaja(c, texto) { return cajaDe(c) ? { ayuda: texto + [c.caja[0].boca, c.caja[0].caja].filter(Boolean).join(" · ") + "." } : null; }
+  function campoDevolucion(c) {
+    var medio = R.sel(R.opciones(MEDIOS), c.medio || "EFECTIVO");
+    var caja = R.sel([], null, "Elegí una caja"), cobro = cajaDe(c);
+    var campoCaja = P.campo("Caja que devuelve el efectivo", caja, ayudaCaja(c, "El recibo se cobró en "));
     var cargada = false;
     function actualizar() {
       campoCaja.hidden = medio.value !== "EFECTIVO";
-      if (!campoCaja.hidden && !cargada) { cargada = true; selectorCaja(caja); }
+      if (!campoCaja.hidden && !cargada) { cargada = true; selectorCaja(caja, cobro); }
     }
     medio.onchange = actualizar;
     actualizar();
@@ -124,7 +128,7 @@
       total.textContent = pesos(P.redondear(suma));
     }
     actualizar();
-    var devolucion = campoDevolucion(c.medio);
+    var devolucion = campoDevolucion(c);
     var motivo = R.input("");
     motivo.maxLength = 200;
     motivo.placeholder = "Ej.: se cobraron dos días y estuvo uno";
@@ -163,9 +167,9 @@
     var motivo = R.input("");
     motivo.maxLength = 200;
     motivo.placeholder = nc ? "Ej.: la devolución no se hizo" : "Ej.: se emitió a otro titular";
-    var devolucion = nc ? null : campoDevolucion(c.medio);
-    var caja = R.sel([], null, "Elegí una caja"), campoCaja = P.campo("Caja que recibe el efectivo", caja);
-    if (nc && c.medio === "EFECTIVO") selectorCaja(caja); else campoCaja.hidden = true;
+    var devolucion = nc ? null : campoDevolucion(c);
+    var caja = R.sel([], null, "Elegí una caja"), campoCaja = P.campo("Caja que recibe el efectivo", caja, ayudaCaja(c, "La devolución salió de "));
+    if (nc && c.medio === "EFECTIVO") selectorCaja(caja, cajaDe(c)); else campoCaja.hidden = true;
     var explicacion = nc
       ? "Se registra el reintegro de " + pesos(c.total) + (c.medio === "EFECTIVO" ? " en la caja elegida" : "") + " y la cuenta de la estadía vuelve a como estaba antes de la devolución." +
         (c.origen ? " Si esta nota de crédito anuló el recibo " + c.origen.codigo + ", el recibo vuelve a estar vigente." : "")

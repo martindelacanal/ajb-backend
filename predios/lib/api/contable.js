@@ -64,7 +64,7 @@ async function devolverRenglones(t, ctx, fila, pedidos, { medio, motivo, cuerpo 
     }
     saldo.set(Number(l.huesped_id), U.redondear(disponible - importe));
   }
-  const cajaMov = medio === "EFECTIVO" ? await R().caja(t, ctx, cuerpo, -total, reservaId, "NOTA_CREDITO") : null;
+  const cajaMov = medio === "EFECTIVO" ? await R().caja(t, ctx, cuerpo, -total, reservaId, "NOTA_CREDITO", recibo.codigo) : null;
   const nota = "Nota de crédito sobre " + recibo.codigo;
   const origenes = new Map(), movimientos = [];
   for (const { l, importe } of elegidos) {
@@ -123,7 +123,7 @@ async function anularNotaCredito(t, ctx, fila, { motivo, cuerpo }) {
       C.codigo("NOTA_CREDITO", (await N.obtener(t, ctx, "predio_comprobante", origen.anulado_nc_id))?.numero || 0) + ").", 409);
   }
   const personas = await bloquearPersonas(t, ctx, reservaId);
-  const cajaMov = nc.medio === "EFECTIVO" ? await R().caja(t, ctx, cuerpo, nc.total, reservaId, "NOTA_CREDITO") : null;
+  const cajaMov = nc.medio === "EFECTIVO" ? await R().caja(t, ctx, cuerpo, nc.total, reservaId, "NOTA_CREDITO", nc.codigo) : null;
   const nota = "Anula la nota de crédito " + nc.codigo;
   for (const m of movs) {
     const importe = -Number(m.importe);
@@ -220,7 +220,7 @@ async function detalle(ctx) {
   c.puede_anular = c.estado === "EMITIDO" && (c.tipo === "RECIBO" ? c.disponible > 0
     : c.operacion !== "SALIDA" && !movs.some(m => NO_REVERSIBLES.includes(m.concepto)));
   c.puede_nota_credito = c.tipo === "RECIBO" && c.estado === "EMITIDO" && c.disponible > 0;
-  c.caja = await ctx.db.all(`SELECT m.fecha, m.tipo, m.importe, m.recibo, cj.nombre AS caja, b.nombre AS boca FROM predio_caja_movimiento m
+  c.caja = await ctx.db.all(`SELECT m.fecha, m.tipo, m.importe, m.recibo, m.caja_id, cj.nombre AS caja, b.nombre AS boca FROM predio_caja_movimiento m
     JOIN predio_caja cj ON cj.predio_id=m.predio_id AND cj.id=m.caja_id LEFT JOIN predio_boca b ON b.predio_id=m.predio_id AND b.id=m.boca_id WHERE m.predio_id=? AND (m.recibo=? OR m.recibo=?) ORDER BY m.id`,
   [ctx.pid, c.codigo, ("Anula " + c.codigo).slice(0, 40)]);
   c.historial = (await ctx.db.all("SELECT fecha, usuario_nombre, accion, detalle, origen FROM predio_auditoria WHERE predio_id=? AND entidad='comprobante' AND entidad_id=? ORDER BY id",
