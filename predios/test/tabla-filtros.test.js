@@ -51,7 +51,7 @@ function pantalla() {
   }
   const documento = { body: new Nodo("body") };
   const P = {
-    h, cache: {}, f: { entero: String, numero: String }, numeroDe: Number, importeDe: Number,
+    h, cache: {}, f: { entero: String, numero: String, sinCorte: (t) => t }, numeroDe: Number, importeDe: Number,
     vaciar: n => { n.hijos = []; }, reemplazar(n, ...hijos) { n.hijos = []; hijos.forEach(x => n.appendChild(x)); },
     icono: () => h("svg"), btn(texto, opts) { return h("button", { onclick: opts.onclick }, h("svg"), texto); },
     qs: obj => "?" + new URLSearchParams(Object.entries(obj).filter(([, v]) => v != null)),

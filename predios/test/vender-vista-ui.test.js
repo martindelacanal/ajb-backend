@@ -107,7 +107,7 @@ function pantalla({ modo, rol = "ADMIN", puesto = null, gestionaReservas = false
     continuidad: { datosPantalla: () => null, registrarVentana() {}, guardarPantalla() {}, campoEditado() {} },
     alSalir: (fn) => limpiezas.push(fn), hayVentana: () => false,
     vaciar(n) { n.hijos = []; }, reemplazar(n, ...hijos) { n.hijos = []; for (const x of hijos.flat(Infinity)) if (x !== null && x !== undefined) n.appendChild(x); return n; },
-    f: { pesos: (v) => "$ " + Number(v), numero: (v) => String(Number(v)), cantidad: (v) => String(Number(v)), kilos: (v) => Number(v) + " kg", fechaHora: String },
+    f: { pesos: (v) => "$ " + Number(v), numero: (v) => String(Number(v)), cantidad: (v) => String(Number(v)), kilos: (v) => Number(v) + " kg", fechaHora: String, sinCorte: (t) => t },
     redondear: (v, d = 2) => Math.round(Number(v) * 10 ** d) / 10 ** d,
     numeroDe: (t) => Number(String(t).replace(",", ".")), cantidadDe: (t) => Number(String(t).replace(",", ".")), importeDe: (t) => t === "" || t == null ? NaN : Number(String(t).replace(",", ".")),
     qs: (obj) => { const q = new URLSearchParams(Object.entries(obj || {}).filter(([, v]) => v !== undefined && v !== null && v !== "")).toString(); return q ? "?" + q : ""; },
