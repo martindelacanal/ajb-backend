@@ -278,9 +278,17 @@
         h("thead", h("tr", h("th.der", "Cantidad"), h("th", "Producto"), h("th.der", "Costo unitario"), h("th.der", "Costo de referencia"), h("th.der", "Total"), h("th"))),
         h("tbody", estado.lineas.some(function (l) { return filtro.incluye(l.producto.nombre, l.producto.codigo); }) ? estado.lineas.map(function (l, i) {
           if (!filtro.incluye(l.producto.nombre, l.producto.codigo)) return null;
+          var alerta = h("div.compra-oferta"), subtotal = h("td.der.fuerte");
+          // Al corregir un número no se dibuja de nuevo la lista: el casillero siguiente conserva el cursor.
+          function actualizar() {
+            var texto = oferta(l);
+            alerta.hidden = !texto;
+            P.reemplazar(alerta, P.icono("alerta"), texto);
+            subtotal.textContent = P.f.pesos(l.cantidad * l.precio_unitario);
+          }
           function numero(clave, clase) {
             var mostrar = function (valor) { return String(valor).replace(".", ","); };
-            var input = h("input.campo-control." + clase, { value: mostrar(l[clave]), inputmode: "decimal", "aria-label": (clave === "cantidad" ? "Cantidad de " : "Costo unitario de ") + l.producto.nombre });
+            var input = P.marcarAlEntrar(h("input.campo-control." + clase, { value: mostrar(l[clave]), inputmode: "decimal", "aria-label": (clave === "cantidad" ? "Cantidad de " : "Costo unitario de ") + l.producto.nombre }));
             function leer() {
               var v = clave === "cantidad" ? P.cantidadDe(input.value, l.producto.unidad) : P.importeDe(input.value);
               if (clave === "cantidad") v = P.redondear(v, 3);
@@ -288,8 +296,12 @@
             }
             input.addEventListener("change", function () {
               var v = leer();
-              if (v === null) { input.value = mostrar(l[clave]); return; }
-              l[clave] = v; guardar(); pintarLineas();
+              if (v !== null) l[clave] = v;
+              input.value = mostrar(l[clave]);
+              if (v === null) return;
+              guardar();
+              actualizar();
+              pintarResumen();
             });
             cambiosEnLineas.push(function (lineas) {
               if (input.value === mostrar(l[clave])) return;
@@ -299,13 +311,13 @@
             });
             return input;
           }
-          var alerta = oferta(l);
+          actualizar();
           return h("tr",
             h("td.der", numero("cantidad", "num")),
-            h("td", h("strong", l.producto.nombre), h("div.texto-3.chico", l.producto.codigo || ""), alerta ? h("div.compra-oferta", P.icono("alerta"), alerta) : null),
+            h("td", h("strong", l.producto.nombre), h("div.texto-3.chico", l.producto.codigo || ""), alerta),
             h("td.der", numero("precio_unitario", "num")),
             h("td.der.texto-3", P.f.pesos(l.producto.precio_compra)),
-            h("td.der.fuerte", P.f.pesos(l.cantidad * l.precio_unitario)),
+            subtotal,
             h("td.acciones", P.btn("", { tipo: "texto", chico: true, icono: "cerrar", etiqueta: "Quitar", onclick: function () { estado.lineas.splice(i, 1); guardar(); pintarLineas(); } })));
         }) : h("tr", h("td", { colspan: "6" }, "Ningún producto coincide con el filtro."))))));
       pintarResumen();
