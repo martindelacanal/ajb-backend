@@ -699,6 +699,7 @@
     function medirDesliz() {
       var sobra = cuerpo.scrollWidth > cuerpo.clientWidth + 1;
       desliz.hidden = !sobra;
+      cuerpo.classList.toggle("se-desliza", sobra);
       if (!sobra) return;
       desliz.firstChild.style.width = cuerpo.scrollWidth + "px";
       desliz.scrollLeft = cuerpo.scrollLeft;
@@ -968,7 +969,7 @@
               cargar();
             },
           }, c.titulo, h("span.flecha", ordenado ? (dir === "desc" ? "▼" : "▲") : "↕"));
-        }).concat(opciones.acciones ? [h("th.der", "")] : [])));
+        }).concat(opciones.acciones ? [h("th.der.acciones", "")] : [])));
         if (sel) thead.firstChild.insertBefore(cabeceraSeleccion(datos.filas), thead.firstChild.firstChild);
         var tbody = h("tbody", datos.filas.map(function (f) {
           var tr = h("tr" + (opciones.alClickFila ? ".clicable" : ""), {
@@ -994,7 +995,7 @@
             if (i === 0) return h("td", "Total (" + P.f.entero(datos.total) + ")");
             if (c.clave in datos.totales) return h("td" + (ALINEA_DERECHA.indexOf(c.tipo) >= 0 ? ".der" : ""), P.formatoCelda(c, datos.totales[c.clave]));
             return h("td");
-          }).concat(opciones.acciones ? [h("td")] : []))));
+          }).concat(opciones.acciones ? [h("td.acciones")] : []))));
         }
         cuerpo.appendChild(tabla);
         observarTabla(tabla);

@@ -13,7 +13,10 @@ function pantalla() {
     constructor(tag, clases = []) {
       this.tag = tag; this.clases = clases; this.hijos = []; this.attrs = {}; this.events = {}; this.style = {};
       this.value = ""; this.scrollWidth = 0; this.clientWidth = 800;
-      this.classList = { add: (...nombres) => this.clases.push(...nombres) };
+      this.classList = {
+        add: (...nombres) => this.clases.push(...nombres),
+        toggle: (nombre, poner) => { this.clases = this.clases.filter(c => c !== nombre).concat(poner ? nombre : []); },
+      };
     }
     get childNodes() { return this.hijos; }
     get firstChild() { return this.hijos[0]; }
@@ -233,4 +236,22 @@ test("los filtros programáticos se aplican plegados y Enter busca el texto actu
   assert.equal(new URL(s.solicitudes.at(-1), "http://fixture").searchParams.get("q"), "Coca Zero");
   t.el.querySelector(".tabla-exportar").disparar("click"); s.menus.at(-1)[0].accion(); await resolver();
   assert.equal(new URL(s.descargas.at(-1), "http://fixture").searchParams.get("q"), "Coca Zero");
+});
+
+test("si la tabla no entra a lo ancho, los botones de cada renglón quedan fijos a la vista", async () => {
+  const s = pantalla();
+  s.P.get = async ruta => ruta.endsWith("/meta")
+    ? listados.meta({ usuario: { rol: "ADMIN" }, codigoPredio: "MIRAMAR" }, "ventas")
+    : { filas: [{ id: 7, total: 1000 }], total: 1, totales: { total: 1000 }, pagina: 1, paginas: 1, tam: 10 };
+  s.P.formatoCelda = (_, valor) => String(valor ?? "");
+  s.P.textoTabla = valor => valor;
+  const t = s.P.tabla({ listado: "ventas", acciones: () => s.P.btn("Despachar", {}) }); await resolver();
+  const cuerpo = t.el.querySelector(".tabla-desplazable");
+  assert.equal(cuerpo.clases.includes("se-desliza"), false, "entra entera: nada queda fijo");
+  cuerpo.scrollWidth = 1200; t.recargar(); await resolver();
+  assert.equal(cuerpo.clases.includes("se-desliza"), true);
+  // Encabezado, renglón y total llevan la misma marca: la columna se mueve junta.
+  for (const parte of ["thead", "tbody", "tfoot"]) assert.equal(cuerpo.querySelector(parte).querySelectorAll(".acciones").length, 1, parte);
+  cuerpo.scrollWidth = 800; t.recargar(); await resolver();
+  assert.equal(cuerpo.clases.includes("se-desliza"), false);
 });

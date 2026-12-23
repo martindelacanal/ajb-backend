@@ -433,6 +433,14 @@ table.tabla { width: 100%; border-collapse: separate; border-spacing: 0; font-si
 .tabla tfoot td { padding: 11px 12px; background: var(--papel); border-top: 1px solid var(--borde); font-weight: 800; }
 .tabla .acciones { white-space: nowrap; text-align: right; }
 .tabla .acciones .btn + .btn { margin-left: 4px; }
+/* Si la tabla no entra a lo ancho, los botones de cada renglón quedan fijos a la derecha:
+   «Despachar» o «Recibí» se ven sin tener que deslizarla. */
+@media (min-width: 641px) {
+  .se-desliza > .tabla .acciones { position: -webkit-sticky; position: sticky; right: 0; z-index: 1; box-shadow: -10px 0 12px -12px rgba(13, 84, 130, .45); }
+  .se-desliza > .tabla th.acciones { z-index: 2; }
+  .se-desliza > .tabla tbody td.acciones { background: var(--blanco); }
+  .se-desliza > .tabla tbody tr:hover td.acciones { background: #f7fbfe; }
+}
 .tabla-vacia { padding: 46px 20px; text-align: center; color: var(--texto-3); }
 .tabla-vacia .medallon { margin: 0 auto 12px; }
 .tabla-pie { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; justify-content: space-between; padding: 10px 16px; color: var(--texto-3); font-size: 13px; }
