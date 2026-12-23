@@ -8,6 +8,7 @@ const assert = require("node:assert/strict");
 const { crearSqlite, asegurarEsquema } = require("../lib/db-sqlite");
 const { sembrarPredio } = require("../lib/semilla");
 const api = require("../lib/api");
+const N = require("../lib/negocio");
 const U = require("../lib/util");
 
 const hoy = U.hoy();
@@ -199,4 +200,39 @@ test("anular la nota de crédito de un artículo no deja un segundo pago para de
   await assert.rejects(articulo({ accion: "ANULAR_PAGO", movimiento_id: pago.id }), /ya fue anulado/);
   const neto = await db.get("SELECT SUM(importe) AS s FROM predio_estadia_mov WHERE concepto='PAGO_ADICIONAL'");
   assert.equal(Number(neto.s), 0, "lo devuelto nunca supera lo pagado");
+});
+
+test("Administración corrige un recibo en la caja que lo cobró aunque la esté atendiendo otra persona", async t => {
+  const r = reserva(530);
+  const { db, ctx, caja, call } = await preparar(t, r);
+  const otra = await db.get("SELECT * FROM predio_caja WHERE id<>? LIMIT 1", [caja.id]);
+  const oficina = (m, p, body = {}) => api.ejecutar({ ...ctx, sesion: {}, body, query: {} }, m, p);
+  const contable = (id, accion, datos) => oficina("POST", "/contable/comprobantes/" + id + "/" + accion, { operacion: U.uuid(), medio: "EFECTIVO", ...datos });
+  const efectivo = () => db.all("SELECT caja_id, tipo, importe, recibo, turno_id FROM predio_caja_movimiento ORDER BY id");
+  await call("POST", "/recepcion/guardar", { operacion: U.uuid() });
+  const { comprobante: recibo } = await call("POST", "/recepcion/530/cuenta", { operacion: U.uuid(), accion: "PAGO_RESERVA", medio: "EFECTIVO", caja_id: caja.id, esperado: 28000 });
+  for (const [c, id, nombre] of [[caja, 71, "Mica"], [otra, 72, "Beto"]]) {
+    await N.insertar(db, ctx, "predio_turno", { caja_id: c.id, boca_id: c.boca_id, usuario_id: id, usuario_nombre: nombre, inicio: U.fechaHora(), estado: "ABIERTO" });
+  }
+
+  const d = await oficina("GET", "/contable/comprobantes/" + recibo.id);
+  assert.equal(d.caja[0].caja_id, caja.id, "la pantalla propone la caja que cobró");
+  const [{ movimiento_id }] = d.renglones;
+
+  // Otra caja en uso sigue sin poder tocarse, y un cobro desde la oficina tampoco entra en la de Mica.
+  await assert.rejects(contable(recibo.id, "anular", { caja_id: otra.id, motivo: "Un cero de más" }), { status: 409, message: /la está atendiendo Beto.*R-00000001/ });
+  await assert.rejects(oficina("POST", "/recepcion/530/cuenta", { operacion: U.uuid(), accion: "CARGA", huesped_id: (await db.get("SELECT id FROM predio_huesped WHERE reserva_id=530 LIMIT 1")).id, importe: 100, medio: "EFECTIVO", caja_id: caja.id }), { status: 409, message: /Esta caja está ocupada/ });
+  assert.equal((await efectivo()).length, 1);
+
+  await contable(recibo.id, "nota-credito", { caja_id: caja.id, motivo: "Se cobró de más", renglones: [{ movimiento_id, importe: 8000 }] });
+  const anulado = await contable(recibo.id, "anular", { caja_id: caja.id, motivo: "Se emitió a otro titular" });
+  assert.equal(anulado.mensaje, "Recibo R-00000001 anulado · Nota de crédito NC-00000002 por $ 20.000,00");
+  // Volver atrás esa anulación reintegra el efectivo en la misma caja.
+  await contable(anulado.comprobante.id, "anular", { caja_id: caja.id, motivo: "Estaba bien" });
+  assert.deepEqual(await efectivo(), [
+    { caja_id: caja.id, tipo: "INGRESO", importe: 28000, recibo: "R-00000001", turno_id: null },
+    { caja_id: caja.id, tipo: "EGRESO", importe: 8000, recibo: "NC-00000001", turno_id: null },
+    { caja_id: caja.id, tipo: "EGRESO", importe: 20000, recibo: "NC-00000002", turno_id: null },
+    { caja_id: caja.id, tipo: "INGRESO", importe: 20000, recibo: "Anula NC-00000002", turno_id: null },
+  ]);
 });

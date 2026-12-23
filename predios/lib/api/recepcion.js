@@ -307,14 +307,23 @@ async function guardar(ctx) {
     return aplicarConfirmacion(t, ctx, r, key, huella, b.motivo);
   });
 }
-async function prepararCaja(t, ctx, b) {
+/**
+ * La caja que recibe o devuelve el efectivo. Administración y Supervisión no usan una que esté atendiendo
+ * otra persona, salvo para corregir un comprobante (`corrige`: su código) en la misma caja por la que pasó
+ * ese dinero: si no, el error quedaría en la caja hasta el cierre y la cuenta daría mal.
+ */
+async function prepararCaja(t, ctx, b, corrige = null) {
   const cajaId = U.id(b.caja_id || ctx.sesion?.caja_id, "La caja que recibe o devuelve el efectivo");
   const ca = await N.exigir(t, ctx, "predio_caja", cajaId, "No encontramos la caja", { bloquear: true });
   if (!puedeGestionarCajas(ctx) || Number(ctx.sesion?.caja_id) === cajaId) {
     if (Number(ctx.sesion?.caja_id) !== cajaId) throw U.error("Ingresá a tu caja para registrar el efectivo de recepción.", 403);
     await verificarOperador(t, ctx, cajaId);
-  } else if (await turnoAbierto(t, ctx.pid, cajaId)) {
-    throw U.error("Esta caja está ocupada. Usá tu propia caja para registrar el efectivo de recepción.", 409);
+  } else {
+    const turno = await turnoAbierto(t, ctx.pid, cajaId);
+    if (turno && !corrige) throw U.error("Esta caja está ocupada. Usá tu propia caja para registrar el efectivo de recepción.", 409);
+    if (turno && !(await t.get("SELECT id FROM predio_caja_movimiento WHERE predio_id=? AND caja_id=? AND recibo=? LIMIT 1", [ctx.pid, cajaId, corrige]))) {
+      throw U.error("Esa caja la está atendiendo " + turno.usuario_nombre + ". Elegí la caja por la que pasó el efectivo de " + corrige + " u otra que no esté en uso.", 409);
+    }
   }
   exigirBoca(ctx, ca.boca_id);
   if (!Number(ca.activo)) throw U.error("La caja está inactiva.");
@@ -332,8 +341,8 @@ async function registrarCaja(t, ctx, datos, n, id, concepto) {
     usuario_nombre: N.nombreActor(ctx)
   });
 }
-async function caja(t, ctx, b, n, id, concepto) {
-  return n ? registrarCaja(t, ctx, await prepararCaja(t, ctx, b), n, id, concepto) : null;
+async function caja(t, ctx, b, n, id, concepto, corrige = null) {
+  return n ? registrarCaja(t, ctx, await prepararCaja(t, ctx, b, corrige), n, id, concepto) : null;
 }
 /** Lo que vuelve a la pantalla de un comprobante recién emitido. */
 function resumen(c) {

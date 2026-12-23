@@ -109,13 +109,13 @@
         var importe = aplicar ? leerCupo(nuevo, "el nuevo límite") : null;
         return P.post("/afiliados/limites/previa", { filtros: seleccion }).then(function (r) {
           P.reemplazar(vista, h("div.columna",
-            P.mensaje(r.cantidad ? r.cantidad + " afiliado(s) coinciden (suman " + P.f.pesos(r.suma_limites) + " de límite hoy)." : "Ningún afiliado coincide con esos filtros.", r.cantidad ? null : "aviso"),
+            P.mensaje(r.cantidad ? P.f.cuantos(r.cantidad, "afiliado coincide", "afiliados coinciden") + (r.cantidad === 1 ? " (tiene " : " (suman ") + P.f.pesos(r.suma_limites) + " de límite hoy)." : "Ningún afiliado coincide con esos filtros.", r.cantidad ? null : "aviso"),
             r.muestra.length ? h("ul.lista-simple", r.muestra.map(function (a) {
               return h("li", h("div", h("strong", a.nombre), h("div.texto-3.chico", [a.dni, a.legajo ? "Leg. " + a.legajo : null, a.departamental].filter(Boolean).join(" · "))), h("span.dinero", P.f.pesos(a.limite)));
             })) : null,
             r.cantidad > r.muestra.length ? h("p.texto-3.chico", "…y " + (r.cantidad - r.muestra.length) + " más.") : null));
           if (!aplicar || !r.cantidad) return;
-          return P.confirmar("Se va a cambiar el límite de " + r.cantidad + " afiliado(s) a " + P.f.pesos(importe) + ". Queda registrado en el historial.", { aceptar: "Aplicar a " + r.cantidad }).then(function (ok) {
+          return P.confirmar("Se va a cambiar el límite de " + P.f.cuantos(r.cantidad, "afiliado", "afiliados") + " a " + P.f.pesos(importe) + ". Queda registrado en el historial.", { aceptar: "Aplicar a " + r.cantidad }).then(function (ok) {
             if (!ok) return;
             return P.post("/afiliados/limites/masivo", { filtros: seleccion, nuevo_limite: importe }).then(function (x) {
               if (!x.encolado) P.aviso(x.mensaje, "ok");
@@ -227,7 +227,7 @@
       c.appendChild(h("div.grilla.grilla-4",
         P.cifra(usaOrdenes() ? "Cupo para órdenes de compra" : "Límite de descuento", P.f.pesos(disp.limite),
           disp.habilitado ? (usaOrdenes() ? "Habilitado para órdenes" : "Habilitado para descuento") : "No habilitado"),
-        P.cifra("Consumido sin liquidar", P.f.pesos(disp.pendiente), d.pendiente_liquidar.cantidad + (usaOrdenes() ? " compra(s) con orden" : " compra(s) con descuento")),
+        P.cifra("Consumido sin liquidar", P.f.pesos(disp.pendiente), P.f.cuantos(d.pendiente_liquidar.cantidad, "compra", "compras") + (usaOrdenes() ? " con orden" : " con descuento")),
         P.cifra("Disponible", h("span" + (disp.disponible <= 0 ? ".negativo" : ""), P.f.pesos(disp.disponible)), disp.disponible <= 0 ? "Tiene que pagar de otra forma" : "Para seguir consumiendo"),
         P.cifra("Consumos totales", P.f.pesos(d.consumos.reduce(function (s, x) { return s + x.total; }, 0)), d.consumos.map(function (x) { return (P.FORMAS[x.forma_pago] || x.forma_pago) + ": " + x.cantidad; }).join(" · ") || "Sin consumos")));
 
@@ -235,7 +235,7 @@
       c.appendChild(h("div.hoja.hoja-cuerpo", { style: { marginTop: "16px" } }, h("h2.seccion-titulo", "Estadías"),
         d.estadias.length ? h("ul.lista-simple", d.estadias.map(function (e) {
           var ahora = Number(e.activo) && e.fecha_inicio <= hoy && e.fecha_fin >= hoy;
-          return h("li", h("div", h("strong", (e.servicio || "Estadía") + (e.unidad ? " · " + e.unidad : "")), h("div.texto-3.chico", "Del " + P.f.fecha(e.fecha_inicio) + " al " + P.f.fecha(e.fecha_fin) + (e.personas ? " · " + e.personas + " persona(s)" : "") + (e.reserva_id ? " · Reserva T-" + e.reserva_id : ""))),
+          return h("li", h("div", h("strong", (e.servicio || "Estadía") + (e.unidad ? " · " + e.unidad : "")), h("div.texto-3.chico", "Del " + P.f.fecha(e.fecha_inicio) + " al " + P.f.fecha(e.fecha_fin) + (e.personas ? " · " + P.f.cuantos(e.personas, "persona", "personas") : "") + (e.reserva_id ? " · Reserva T-" + e.reserva_id : ""))),
             Number(e.activo) ? P.chip(ahora ? "En curso" : e.estado || "Vigente", ahora ? "CONFIRMADA" : "DESPACHADA") : P.chip(e.estado || "Sin reserva", "VENCIDO"));
         })) : h("p.texto-3", "No tiene estadías registradas (afiliado cargado a mano o sin reservas en el predio).")));
 

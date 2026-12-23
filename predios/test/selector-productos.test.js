@@ -50,7 +50,7 @@ function pantalla() {
     return n;
   }
   const P = {
-    h, vaciar(n) { n.hijos = []; }, f: { pesos: String, numero: String },
+    h, vaciar(n) { n.hijos = []; }, f: { pesos: String, numero: String, sinCorte: (t) => t },
     qs: obj => "?" + new URLSearchParams(Object.entries(obj).filter(([, v]) => v != null)),
     get: async () => [], post: async (ruta, body) => { escritos.push({ ruta, body }); return { codigo: body.codigo_nuevo }; },
     error: e => errores.push(e), aviso() {}, icono: () => h("svg"),

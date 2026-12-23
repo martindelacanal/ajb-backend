@@ -117,6 +117,9 @@ h1, h2, h3 { margin: 0; line-height: 1.2; }
   cursor: pointer; text-decoration: none; white-space: nowrap;
   transition: background var(--transicion), border-color var(--transicion), color var(--transicion), opacity var(--transicion);
 }
+/* Lo que no tiene un foco propio usa el celeste de la casa en vez del recuadro negro del navegador. */
+:where(:focus-visible) { outline: 3px solid rgba(0, 151, 222, .6); outline-offset: 2px; }
+:where(tr:focus-visible) { outline-offset: -3px; }
 .btn:focus-visible, .campo-control:focus-visible, .pestana:focus-visible, .nav-item:focus-visible { outline: 3px solid rgba(0, 151, 222, .35); outline-offset: 2px; }
 .btn[disabled] { opacity: .55; cursor: not-allowed; }
 .btn-primario { background: var(--azul); color: var(--blanco); }

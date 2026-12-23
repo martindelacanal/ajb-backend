@@ -170,14 +170,14 @@
     });
     if (a.cierres_temporales) items.push({ texto: a.cierres_temporales + (a.cierres_temporales === 1 ? " cierre temporal espera" : " cierres temporales esperan") + " el cierre definitivo", icono: "caja", accion: function () { P.ruta.ir("/caja"); } });
     if (a.conteos_diferencia) items.push({ texto: a.conteos_diferencia + (a.conteos_diferencia === 1 ? " conteo de stock tiene" : " conteos de stock tienen") + " diferencias para revisar", icono: "stock", accion: function () { P.ruta.ir("/gestion/conteos?estado=CON_DIFERENCIAS"); } });
-    if (a.solicitudes_despachar) items.push({ texto: a.solicitudes_despachar + " solicitud(es) para despachar", icono: "despachar", accion: function () { P.ruta.ir(P.puedeGestionarCajas() ? "/gestion/solicitudes" : "/solicitudes"); } });
-    if (a.solicitudes_recibir) items.push({ texto: a.solicitudes_recibir + " solicitud(es) para recibir", icono: "recibir", accion: function () { P.ruta.ir(P.puedeGestionarCajas() ? "/gestion/solicitudes" : "/solicitudes"); } });
-    if (a.vencimientos) items.push({ texto: a.vencimientos + " producto(s) vencidos o por vencer", icono: "reloj", accion: function () { P.cache["tabla:productos"] = { filtros: { vencimiento: "aviso" } }; P.ruta.ir("/gestion/productos"); } });
-    if (a.stock_negativo) items.push({ texto: a.stock_negativo + " producto(s) con stock negativo en alguna boca", icono: "alerta", accion: function () { P.cache["tabla:stock"] = { filtros: { estado: "negativo" } }; P.ruta.ir("/gestion/stock"); } });
+    if (a.solicitudes_despachar) items.push({ texto: P.f.cuantos(a.solicitudes_despachar, "solicitud", "solicitudes") + " para despachar", icono: "despachar", accion: function () { P.ruta.ir(P.puedeGestionarCajas() ? "/gestion/solicitudes" : "/solicitudes"); } });
+    if (a.solicitudes_recibir) items.push({ texto: P.f.cuantos(a.solicitudes_recibir, "solicitud", "solicitudes") + " para recibir", icono: "recibir", accion: function () { P.ruta.ir(P.puedeGestionarCajas() ? "/gestion/solicitudes" : "/solicitudes"); } });
+    if (a.vencimientos) items.push({ texto: P.f.cuantos(a.vencimientos, "producto vencido", "productos vencidos") + " o por vencer", icono: "reloj", accion: function () { P.cache["tabla:productos"] = { filtros: { vencimiento: "aviso" } }; P.ruta.ir("/gestion/productos"); } });
+    if (a.stock_negativo) items.push({ texto: P.f.cuantos(a.stock_negativo, "producto", "productos") + " con stock negativo en alguna boca", icono: "alerta", accion: function () { P.cache["tabla:stock"] = { filtros: { estado: "negativo" } }; P.ruta.ir("/gestion/stock"); } });
     if (items[items.length - 1] === "-") items.pop();
     if (!items.length) items.push({ texto: "Todavía no hay notificaciones", icono: "check", accion: function () {} });
     items.push({ texto: "Ver historial de notificaciones", icono: "lista", accion: function () { P.ruta.ir("/notificaciones"); } });
-    var desplegable = P.menuFlotante(ancla, items);
+    P.menuFlotante(ancla, items);
     var menu = document.querySelector(".menu-flotante");
     if (menu) {
       menu.classList.add("menu-avisos");
@@ -186,9 +186,6 @@
       var r = ancla.getBoundingClientRect();
       menu.style.left = Math.max(12, Math.min(window.innerWidth - menu.offsetWidth - 12, r.right - menu.offsetWidth)) + "px";
       menu.style.top = (Math.max(12, Math.min(r.bottom + 6, window.innerHeight - menu.offsetHeight - 12)) + window.scrollY) + "px";
-      menu.addEventListener("keydown", function (ev) {
-        if (ev.key === "Escape") { ev.preventDefault(); desplegable.cerrar(); ancla.focus(); }
-      });
       var primero = menu.querySelector("button");
       if (primero) primero.focus();
     }
@@ -375,7 +372,7 @@
       : r.en_linea ? "El camping está conectado: los cambios se aplican allá en segundos."
         : "El camping está sin conexión (último contacto " + P.f.relativo(r.ultima_conexion) + "). Lo que ves es lo último que subió; los cambios quedan en cola.";
     P.reemplazar(banda, P.icono("nube"), h("span", h("strong", "Vista remota de " + (r.nombre || "el predio") + ". "), estado),
-      r.cambios_en_cola ? h("span.chip.chip-accion", r.cambios_en_cola + " cambio(s) en cola") : null);
+      r.cambios_en_cola ? h("span.chip.chip-accion", P.f.cuantos(r.cambios_en_cola, "cambio", "cambios") + " en cola") : null);
   }
 
   // ------------------------------------------------------------------ marco
