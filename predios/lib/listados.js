@@ -474,6 +474,7 @@ L.solicitudes = {
     { clave: "baja_automatica", titulo: "Baja automática", expr: "s.baja_automatica", tipo: "bool", oculta: true },
     { clave: "boca_origen_id", titulo: "Origen ID", expr: "s.boca_origen_id", tipo: "int", oculta: true, interna: true },
     { clave: "boca_destino_id", titulo: "Destino ID", expr: "s.boca_destino_id", tipo: "int", oculta: true, interna: true },
+    { clave: "unidad", titulo: "Unidad", expr: "p.unidad", oculta: true, interna: true },
     { clave: "fecha_recepcion", titulo: "Fecha de recepción", expr: "s.fecha_recepcion", tipo: "dt", oculta: true },
   ],
   filtros: [

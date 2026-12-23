@@ -354,7 +354,7 @@ async function crearVenta(ctx) {
         dias: diasLinea, unidades: porDia ? pedida : null, etiquetas };
       lineas.push(linea);
       if (porDia) continue;
-      const grupo = requeridos.get(stockId) || { producto: receta?.nombre || p.nombre, lineas: [] };
+      const grupo = requeridos.get(stockId) || { producto: receta?.nombre || p.nombre, unidad: (receta || p).unidad || null, lineas: [] };
       grupo.lineas.push(linea);
       if (receta) {
         grupo.insumo = true;
@@ -373,7 +373,7 @@ async function crearVenta(ctx) {
         linea.consumo = linea.rendimiento ? Porciones.consumo(U.redondear(disponible - pedido, 3), linea.rendimiento, linea.cantidad) : linea.cantidad;
         pedido = U.redondear(pedido + linea.consumo, 3);
       }
-      if (pedido > disponible) faltantes.push({ producto_id: stockId, producto: grupo.producto, insumo: grupo.insumo, pedido, disponible });
+      if (pedido > disponible) faltantes.push({ producto_id: stockId, producto: grupo.producto, unidad: grupo.unidad, insumo: grupo.insumo, pedido, disponible });
     }
     if (faltantes.length) throw U.error(`No hay stock suficiente de «${faltantes[0].producto}» en esta boca`, 409, { codigo: "SIN_STOCK", faltantes });
     const total = U.redondear(lineas.reduce((s, l) => s + l.subtotal, 0), 2);

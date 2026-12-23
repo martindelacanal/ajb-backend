@@ -198,6 +198,24 @@
     if (/^(?:\d+(?:[.,]\d{1,2})?|[.,]\d{1,2})$/.test(t)) return Number(t.replace(",", "."));
     return NaN;
   };
+  // Cantidad escrita a mano. Por unidad (y en gramos), "1.500" son mil quinientas, igual que en
+  // el dinero; en kilos es un kilo y medio, como lo muestra la balanza.
+  P.cantidadDe = function (v, unidad) {
+    var t = String(v == null ? "" : v).trim();
+    if (unidad !== "KG" && /^[1-9]\d{0,2}(?:\.\d{3})+(?:,\d{1,3})?$/.test(t)) return Number(t.replace(/\./g, "").replace(",", "."));
+    return P.numeroDe(v);
+  };
+  // Lee un campo de dinero antes de guardar. Si no se entiende, lo marca y devuelve null para
+  // que la pantalla no siga: un importe nunca se reemplaza por otro sin avisar.
+  P.leerImporte = function (campo, siVacio) {
+    if (!campo.value.trim() && siVacio !== undefined) return siVacio;
+    var n = P.importeDe(campo.value);
+    if (Number.isFinite(n)) return n;
+    campo.classList.add("invalido");
+    campo.focus();
+    P.aviso(campo.value.trim() ? "Revisá el importe. Por ejemplo: 20.000 o 20000,50." : "Escribí el importe.", "error");
+    return null;
+  };
   P.hoy = function () {
     var d = new Date(Date.now() - 3 * 3600 * 1000);
     return d.toISOString().slice(0, 10);
@@ -713,7 +731,7 @@
     return llamada(false).catch(function (e) {
       if (e.codigo !== "STOCK_INSUFICIENTE") throw e;
       var lista = P.h("ul", (e.datos.faltantes || []).map(function (f) {
-        return P.h("li", P.h("strong", f.producto), ": pedís " + P.f.numero(f.pedido) + " y el sistema tiene " + P.f.numero(f.disponible) + ".");
+        return P.h("li", P.h("strong", f.producto), ": pedís " + P.f.cantidad(f.pedido, f.unidad) + " y el sistema tiene " + P.f.cantidad(f.disponible, f.unidad) + ".");
       }));
       return P.confirmar(P.h("div.columna", P.h("div.mensaje.mensaje-aviso", P.icono("alerta"), P.h("div", e.message, lista)),
         P.h("p", { style: { margin: 0 } }, "¿Estás seguro de la cantidad? Podés seguir igual: queda registrado.")), {

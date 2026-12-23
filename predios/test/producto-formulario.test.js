@@ -97,6 +97,7 @@ async function pantalla(t, { nuevo = false, producto = {}, fechas } = {}) {
     redondear: v => Math.round((Number(v) + Number.EPSILON) * 100) / 100,
     precioDeVenta: require("../public/js/precio-venta"),
     importeDe(v) { return P.numeroDe(v); },
+    cantidadDe(v) { return P.numeroDe(v); },
     input: (op = {}) => h("input", { value: op.valor ?? "", readOnly: !!op.soloLectura, type: op.tipo || "text" }),
     dinero: op => P.input(op),
     select: (_opciones, valor) => h("select", { value: valor }),

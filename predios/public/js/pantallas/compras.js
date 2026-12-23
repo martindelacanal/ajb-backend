@@ -212,7 +212,7 @@
     }
     function agregarLinea() {
       if (!elegido) { P.aviso("Elegí un producto", "error"); combo.foco(); return; }
-      var cant = P.numeroDe(cantidad.value);
+      var cant = P.cantidadDe(cantidad.value, elegido.unidad);
       var precio = P.importeDe(unitario.value);
       if (!Number.isFinite(cant) || !(P.redondear(cant, 3) > 0)) { P.aviso("La cantidad tiene que ser mayor que cero", "error"); cantidad.focus(); return; }
       cant = P.redondear(cant, 3);
@@ -273,7 +273,7 @@
             var mostrar = function (valor) { return String(valor).replace(".", ","); };
             var input = h("input.campo-control." + clase, { value: mostrar(l[clave]), inputmode: "decimal", "aria-label": (clave === "cantidad" ? "Cantidad de " : "Costo unitario de ") + l.producto.nombre });
             function leer() {
-              var v = clave === "cantidad" ? P.numeroDe(input.value) : P.importeDe(input.value);
+              var v = clave === "cantidad" ? P.cantidadDe(input.value, l.producto.unidad) : P.importeDe(input.value);
               if (clave === "cantidad") v = P.redondear(v, 3);
               return !Number.isFinite(v) || v < 0 || (clave === "cantidad" && v === 0) ? null : v;
             }

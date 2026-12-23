@@ -100,9 +100,9 @@
       var lista = h("div.tabla-desplazable");
       function agregar() {
         if (!elegido) { combo.foco(); return; }
-        var n = P.numeroDe(cantidad.value);
-        if (!(n > 0)) { cantidad.focus(); return; }
         var modo = modoCantidad();
+        var n = P.cantidadDe(cantidad.value, modo === "kg" ? "KG" : null);
+        if (!(n > 0)) { cantidad.focus(); return; }
         if (modo === "g") n = n / 1000;
         n = P.redondear(n, 3);
         if (!(n > 0)) { cantidad.focus(); return; }
@@ -185,7 +185,7 @@
       var combo = P.comboProducto({
         abrirAlEnfocar: false, bocaId: function () { return Number(boca.value); }, mostrarStock: true,
         alCambiarTexto: function () { elegido = null; disp.textContent = ""; },
-        alElegir: function (o) { elegido = o.dato; disp.textContent = "Stock en la boca: " + P.f.numero(o.dato.stock_boca); cantidad.focus(); },
+        alElegir: function (o) { elegido = o.dato; disp.textContent = "Stock en la boca: " + P.f.cantidad(o.dato.stock_boca, o.dato.unidad); cantidad.focus(); },
       });
       var cantidad = P.input({ inputmode: "decimal", valor: "1" });
       var motivo = alta ? P.select([{ valor: "DONACION", texto: "Donación" }, { valor: "RECUENTO", texto: "Diferencia de recuento" }, { valor: "OTROS", texto: "Otro motivo" }], "DONACION") : P.select(MOTIVOS, "VENCIMIENTO");
@@ -197,7 +197,7 @@
         contenido: h("div.columna", P.campo("Boca", boca), P.campo("Producto", h("div", combo.el, disp)), P.campo("Cantidad", cantidad, { ayuda: "Ej.: 0,5 para media unidad." }), P.campo("Motivo", motivo), P.campo("Observaciones", obs)),
         acciones: [P.btn("Cancelar", { onclick: function () { m.cerrar(); } }), P.btn(alta ? "Registrar alta" : "Dar de baja", { tipo: alta ? "primario" : "peligro-lleno", icono: alta ? "mas" : "baja", onclick: function (ev) {
           if (!elegido) { P.aviso("Elegí el producto", "error"); combo.foco(); return; }
-          var cuerpo = { boca_id: Number(boca.value), producto_id: elegido.id, cantidad: P.numeroDe(cantidad.value), motivo: motivo.value, observaciones: obs.value };
+          var cuerpo = { boca_id: Number(boca.value), producto_id: elegido.id, cantidad: P.cantidadDe(cantidad.value, elegido.unidad), motivo: motivo.value, observaciones: obs.value };
           P.ejecutar(ev.currentTarget, function () {
             return P.post(alta ? "/altas" : "/bajas", cuerpo).then(function (r) {
               if (!r.encolado) P.aviso(r.mensaje, "ok");
@@ -238,14 +238,16 @@
       return botones;
     }
     function despachar(boton, f, recargar) {
-      var cant = P.input({ inputmode: "decimal", valor: P.f.numero(f.cantidad) });
+      // Sin punto de miles: lo que figura en el campo es lo que se vuelve a leer.
+      var pedida = String(Number(f.cantidad)).replace(".", ",");
+      var cant = P.input({ inputmode: "decimal", valor: pedida });
       var m = P.modal({
         titulo: "Despachar solicitud N° " + f.id, subtitulo: f.producto + " · de " + f.origen + " a " + f.destino,
         contenido: P.campo("Cantidad que despachás", cant, { ayuda: "Si no alcanza, podés mandar menos de lo pedido." }),
         acciones: [P.btn("Cancelar", { onclick: function () { m.cerrar(); } }), P.btn("Despachar", { tipo: "primario", icono: "despachar", onclick: function (ev) {
           P.ejecutar(ev.currentTarget, function () {
             return P.conConfirmacionStock(function (confirmar) {
-              return P.post("/solicitudes/" + f.id + "/despachar", { cantidad: P.numeroDe(cant.value), confirmar_fraccionado: confirmar });
+              return P.post("/solicitudes/" + f.id + "/despachar", { cantidad: P.cantidadDe(cant.value, f.unidad), confirmar_fraccionado: confirmar });
             }, "Confirmar saldo negativo").then(function (r) { if (!r.encolado) P.aviso(r.mensaje, "ok"); m.cerrar(); recargar(); });
           }).catch(function () {});
         } })],
@@ -261,6 +263,7 @@
       tabla = P.tabla({
         listado: "solicitudes", claveEstado: "solicitudes-" + vista, filtrosIniciales: filtrosDe(vista),
         acciones: acciones,
+        celdas: { cantidad: function (v, f) { return P.f.cantidad(v, f.unidad); } },
         tituloVacio: vista === "despachar" ? "No hay nada para despachar" : vista === "recibir" ? "No hay nada en camino" : "No hay solicitudes",
       });
       P.reemplazar(zona, tabla.el);

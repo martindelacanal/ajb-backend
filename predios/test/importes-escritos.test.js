@@ -1,0 +1,160 @@
+"use strict";
+
+// Lo que la persona escribe es lo que se guarda: «20.000» son veinte mil pesos en todas las
+// pantallas de caja, y «1.500» unidades son mil quinientas. Un texto que no se entiende no se guarda.
+
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const path = require("node:path");
+const vm = require("node:vm");
+
+function pantalla({ gestor = true, respuestas = {} } = {}) {
+  const entorno = {
+    window: {}, setTimeout, clearTimeout, sessionStorage: { getItem: () => null, setItem() {} },
+    document: { documentElement: { getAttribute: () => null }, addEventListener() {} },
+  };
+  const cargar = archivo => vm.runInNewContext(fs.readFileSync(path.join(__dirname, "../public/js", archivo), "utf8"), entorno);
+  cargar("nucleo.js");
+  const P = entorno.window.P;
+  const campos = {}, botones = {}, envios = [], avisos = [], filas = [];
+  class Nodo {
+    constructor(datos = {}) { Object.assign(this, { style: {}, value: "", hijos: [], eventos: {}, clases: new Set() }, datos); this.classList = { add: c => this.clases.add(c), remove: c => this.clases.delete(c), toggle() {} }; }
+    appendChild(n) { this.hijos.push(n); return n; }
+    addEventListener(tipo, fn) { (this.eventos[tipo] ||= []).push(fn); }
+    escribir(texto) { this.value = texto; for (const fn of this.eventos.input || []) fn({}); }
+    focus() { this.enfocado = true; }
+    select() {}
+    setAttribute() {}
+  }
+  const nodo = datos => new Nodo(datos);
+  // Los envoltorios (prefijo «$») conservan el campo que tienen adentro.
+  const h = (tag, ...hijos) => nodo({ tag, campo: hijos.flat(Infinity).map(x => x && (x.campo || (x.esCampo ? x : null))).find(Boolean) });
+  const input = o => nodo({ esCampo: true, value: o?.valor ?? "" });
+  Object.assign(P, {
+    h, input, dinero: input, icono: nodo, chip: nodo, mensaje: nodo, cifra: nodo, check: () => ({ input: { checked: false } }), resumenEfectivoCierre: nodo,
+    vaciar(n) { n.hijos = []; }, reemplazar() {}, ejecutar: (_b, fn) => Promise.resolve(fn()),
+    select: (ops, valor) => nodo({ value: valor ?? ops[0]?.valor ?? "", options: ops, selectedIndex: 0 }),
+    segmentado(_ops, valor, cambio) { let v = valor; return Object.assign(nodo(), { valor: () => v, fijar(x) { v = x; }, elegir(x) { v = x; cambio?.(x); } }); },
+    campo(etiqueta, control) { const c = control.campo || control; campos[etiqueta] = c; return nodo({ campo: c }); },
+    btn(texto, o) { if (texto) botones[texto] = () => o.onclick({ currentTarget: nodo() }); return nodo(); },
+    modal: () => ({ cerrar() {} }), aviso(texto, tipo) { avisos.push({ texto, tipo }); }, error(e) { throw e; },
+    alSalir() {}, puedeGestionarCajas: () => gestor, esAdmin: () => true, puesto: () => null, continuidad: { registrarVentana() {} },
+    opciones: async () => [{ valor: 1, texto: "Caja 1" }], imprimirCierre: async () => {},
+    tabla(o) { filas.push(o); return { el: nodo(), recargar() {} }; },
+    get: async ruta => { const k = Object.keys(respuestas).find(x => ruta.startsWith(x)); return k ? JSON.parse(JSON.stringify(respuestas[k])) : {}; },
+    post: async (ruta, datos) => { envios.push({ ruta, datos: JSON.parse(JSON.stringify(datos)) }); return { mensaje: "Listo", id: 9, diferencia: 0 }; },
+  });
+  P.estado = { sesion: { usuario: { bocas: [] } }, avisos: {} };
+  P.cache = {};
+  return { P, campos, botones, envios, avisos, filas, cargar, nodo };
+}
+
+const esperar = () => new Promise(r => setTimeout(r, 5));
+const previa = {
+  "/caja/cierre/previa": { caja: { id: 1, nombre: "Caja 1" }, turno: null, revision: "r1", puede_temporal: true,
+    resumen: { saldo_esperado: 350000, ultimo_cierre: null, ventas_por_forma: [], ventas_cantidad: 0, ventas_anuladas: 0, ventas_total: 0, efectivo: { esperado_cambio: 20000 } } },
+};
+
+test("importes y cantidades se leen como los escribe la gente", () => {
+  const { P } = pantalla();
+  for (const [texto, valor] of [["20.000", 20000], ["1.234.500", 1234500], ["20.000,50", 20000.5], ["20000", 20000], ["20000.50", 20000.5], ["0", 0]]) assert.equal(P.importeDe(texto), valor, texto);
+  for (const texto of ["", "abc", "20.00.0", "20 000", "-5"]) assert.ok(Number.isNaN(P.importeDe(texto)), texto);
+  assert.equal(P.cantidadDe("1.500", null), 1500);
+  assert.equal(P.cantidadDe("1.500", "KG"), 1.5);
+  assert.equal(P.cantidadDe("0,5", null), 0.5);
+  assert.equal(P.cantidadDe("2,350", "KG"), 2.35);
+  assert.ok(Number.isNaN(P.cantidadDe("doce", null)));
+});
+
+test("saldo de apertura y ajuste guardan veinte mil pesos cuando se escribe 20.000", async () => {
+  const s = pantalla();
+  s.cargar("pantallas/caja.js");
+  await s.P.cargarApertura(1);
+  s.campos.Importe.value = "20.000";
+  s.botones.Guardar();
+  await esperar();
+  assert.equal(s.envios.at(-1).ruta, "/caja/apertura");
+  assert.equal(s.envios.at(-1).datos.importe, 20000);
+  s.campos.Importe.value = "veinte";
+  s.botones.Guardar();
+  await esperar();
+  assert.equal(s.envios.length, 1, "un texto que no es un importe no se envía");
+  assert.ok(s.campos.Importe.clases.has("invalido") && s.campos.Importe.enfocado);
+  assert.match(s.avisos.at(-1).texto, /Revisá el importe/);
+});
+
+test("el cierre definitivo lee lo contado y lo que queda con punto de miles, y no cierra si no se entienden", async () => {
+  const s = pantalla({ respuestas: previa });
+  s.cargar("pantallas/caja.js");
+  await s.P.cerrarCaja(1);
+  const cerrar = s.botones["Cerrar definitivamente e imprimir"];
+  s.campos["Efectivo contado"].escribir("350.000");
+  s.campos["Queda en caja para el próximo turno"].value = "veinte mil";
+  cerrar();
+  await esperar();
+  assert.equal(s.envios.length, 0, "no se cierra dejando $ 0 cuando no se entendió cuánto queda");
+  s.campos["Queda en caja para el próximo turno"].value = "20.000";
+  cerrar();
+  await esperar();
+  assert.deepEqual([s.envios[0].datos.efectivo_contado, s.envios[0].datos.queda_en_caja], [350000, 20000]);
+  await s.P.cerrarCaja(1);
+  s.campos["Efectivo contado"].escribir("1.234.500");
+  s.campos["Queda en caja para el próximo turno"].value = "";
+  s.botones["Cerrar definitivamente e imprimir"]();
+  await esperar();
+  assert.deepEqual([s.envios[1].datos.efectivo_contado, s.envios[1].datos.queda_en_caja], [1234500, 0]);
+});
+
+test("recibir las bolsas de un cierre temporal respeta el punto de miles", async () => {
+  const s = pantalla();
+  s.cargar("pantallas/caja.js");
+  s.P.recibirTemporal({ id: 4, boca: "Proveeduría", caja: "Caja 1", usuario_nombre: "Ana", fecha: "2026-12-23 20:00:00", efectivo: {}, efectivo_ventas: 180000, efectivo_cambio: 20000, saldo_esperado: 200000, diferencia: 0 });
+  s.campos["Bolsa 1 · Recaudación recibida"].escribir("180.000");
+  s.campos["Bolsa 2 · Cambio recibido"].escribir("20.000");
+  s.botones["Cerrar definitivamente e imprimir"]();
+  await esperar();
+  assert.equal(s.envios[0].ruta, "/caja/cierres/4/definitivo");
+  assert.deepEqual([s.envios[0].datos.recibido_ventas, s.envios[0].datos.recibido_cambio], [180000, 20000]);
+  s.botones["Coinciden con lo declarado"]();
+  s.botones["Cerrar definitivamente e imprimir"]();
+  await esperar();
+  assert.deepEqual([s.envios[1].datos.recibido_ventas, s.envios[1].datos.recibido_cambio], [180000, 20000]);
+});
+
+test("el cajero que informa un saldo distinto manda lo que contó", async () => {
+  const s = pantalla({ gestor: false, respuestas: { "/caja/estado": { apertura: { id: 7, importe: 30000, fecha: "2026-12-23", verificacion: "PENDIENTE" }, cambio_inicial: 0 } } });
+  s.P.puesto = () => ({ caja_id: 1, caja: "Caja 1", boca: "Proveeduría", turno_id: 3 });
+  s.cargar("pantallas/caja.js");
+  await s.P.verificarApertura(true);
+  await esperar();
+  s.botones["No coincide"]();
+  s.campos["Efectivo que hay en la caja"].value = "25.000";
+  s.botones["No coincide"]();
+  await esperar();
+  assert.equal(s.envios.at(-1).datos.efectivo_encontrado, 25000);
+});
+
+test("despachar un pedido de 1.500 unidades manda 1.500, y en kilos conserva los gramos", async () => {
+  const s = pantalla();
+  s.cargar("pantallas/stock.js");
+  s.P.vistaSolicitudes(s.nodo());
+  const { acciones, celdas } = s.filas.at(-1);
+  const pedido = { id: 5, producto: "Vasos", origen: "Almacén", destino: "Comedor", estado: "PENDIENTE", boca_origen_id: 1, boca_destino_id: 2, cantidad: 1500, unidad: null };
+  const despachar = async (fila, texto) => {
+    acciones(fila, () => {});
+    s.botones.Despachar();                                  // abre la ventana
+    const campo = s.campos["Cantidad que despachás"];
+    const propuesto = campo.value;
+    if (texto !== undefined) campo.value = texto;
+    s.botones.Despachar();                                  // confirma
+    await esperar();
+    return [propuesto, s.envios.at(-1).datos.cantidad];
+  };
+  assert.deepEqual(await despachar(pedido), ["1500", 1500]);
+  assert.deepEqual(await despachar(pedido, "1.200"), ["1500", 1200]);
+  const queso = { ...pedido, producto: "Queso", cantidad: 1.5, unidad: "KG" };
+  assert.deepEqual(await despachar(queso), ["1,5", 1.5]);
+  assert.deepEqual(await despachar(queso, "1.250"), ["1,5", 1.25]);
+  assert.equal(celdas.cantidad(1.5, queso), "1,500 kg");
+});
