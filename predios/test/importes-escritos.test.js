@@ -167,7 +167,7 @@ function conLector(s) {
   let ventana = null;
   Object.assign(s.P, {
     lectorCodigos: fn => { lector.leer = fn; return () => { lector.leer = null; }; },
-    comboProducto: o => { lector.elegir = producto => o.alElegir({ dato: producto }); return { el: s.nodo(), limpiar() {}, foco() {}, leer: c => leidos.push(c) }; },
+    comboProducto: o => { lector.contexto = o.contexto; lector.elegir = producto => o.alElegir({ dato: producto }); return { el: s.nodo(), limpiar() {}, foco() {}, leer: c => leidos.push(c) }; },
     modal: o => (ventana = { cerrar() { ventana = null; o.alCerrar?.(); } }),
     ventanasAbiertas: () => (ventana ? [ventana] : []), hayVentana: () => !!ventana,
   });
@@ -186,6 +186,7 @@ test("en «Pedir productos», leer el siguiente suma el que estaba con la cantid
   s.cargar("pantallas/stock.js");
   s.P.formSolicitud("pedido");
   await esperar();
+  assert.equal(lector.contexto, "pedido", "se busca en la boca de origen aunque el cajero no la tenga asignada");
   const cantidad = s.campos.Cantidad;
   assert.equal(lector.en(null, "7790001000012"), true);
   assert.deepEqual(leidos, ["7790001000012"], "sin un producto a medio cargar, la lectura busca el producto");
