@@ -253,11 +253,11 @@
         if (c.anulacion) {
           avisos.push(P.mensaje(h("div", h("strong", (nc ? "Anulada" : "Anulado") + " el " + P.f.fechaHora(c.anulacion.fecha) + (c.anulacion.por ? " por " + c.anulacion.por : "") + ". "),
             c.anulacion.motivo ? "Motivo: " + c.anulacion.motivo + ". " : "",
-            c.anulacion.nota_credito ? ["La devolución quedó en ", h("a.rec-enlace", { href: "#/contable/" + c.anulacion.nota_credito.id }, c.anulacion.nota_credito.codigo), " por " + pesos(c.anulacion.nota_credito.total) + "."] : null), "error"));
+            c.anulacion.nota_credito ? ["La devolución quedó en ", h("a.rec-enlace", { href: "#/contable/" + c.anulacion.nota_credito.id }, c.anulacion.nota_credito.codigo), P.f.sinCorte(" por " + pesos(c.anulacion.nota_credito.total) + ".")] : null), "error"));
         }
         if (nc && c.origen) {
           avisos.push(P.mensaje(h("div", "Corrige al recibo ", h("a.rec-enlace", { href: "#/contable/" + c.origen.id }, c.origen.codigo),
-            " del " + P.f.fecha(c.origen.fecha) + " por " + pesos(c.origen.total) + (c.origen_actual && c.origen_actual.estado === "ANULADO" ? " (anulado)." : ".")), "info"));
+            P.f.sinCorte(" del " + P.f.fecha(c.origen.fecha) + " por " + pesos(c.origen.total)) + (c.origen_actual && c.origen_actual.estado === "ANULADO" ? " (anulado)." : ".")), "info"));
         } else if (nc) {
           avisos.push(P.mensaje("Devolución registrada desde la cuenta de la estadía (no corrige un recibo en particular).", "info"));
         }
