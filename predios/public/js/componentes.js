@@ -196,9 +196,9 @@
   var ALINEA_DERECHA = ["money", "qty", "pct", "int"];
 
   // ------------------------------------------------------------------ menú flotante
+  var cerrarMenu = null; // el que está abierto, si hay uno
   P.menuFlotante = function (ancla, items) {
-    var previo = document.querySelector(".menu-flotante");
-    if (previo) previo.remove();
+    if (cerrarMenu) cerrarMenu();
     var menu = h("div.menu-flotante", { role: "menu" }, items.map(function (it) {
       if (it === "-") return h("hr");
       return h("button", { type: "button", role: "menuitem", onclick: function () { cerrar(); it.accion(); } }, it.icono ? P.icono(it.icono) : null, it.texto);
@@ -211,9 +211,20 @@
     if (r.bottom + menu.offsetHeight + 12 > window.innerHeight) arriba = r.top - menu.offsetHeight - 6 + window.scrollY;
     menu.style.left = izquierda + "px";
     menu.style.top = arriba + "px";
-    function cerrar() { menu.remove(); document.removeEventListener("mousedown", fuera, true); }
+    function cerrar() {
+      menu.remove();
+      document.removeEventListener("mousedown", fuera, true);
+      document.removeEventListener("keydown", tecla, true);
+      window.removeEventListener("hashchange", cerrar);
+      if (cerrarMenu === cerrar) cerrarMenu = null;
+    }
     function fuera(ev) { if (!menu.contains(ev.target) && ev.target !== ancla) cerrar(); }
-    setTimeout(function () { document.addEventListener("mousedown", fuera, true); }, 0);
+    // Escape cierra sólo el menú, no la ventana que haya debajo.
+    function tecla(ev) { if (ev.key !== "Escape") return; ev.preventDefault(); ev.stopPropagation(); cerrar(); ancla.focus(); }
+    cerrarMenu = cerrar;
+    setTimeout(function () { if (cerrarMenu === cerrar) document.addEventListener("mousedown", fuera, true); }, 0);
+    document.addEventListener("keydown", tecla, true);
+    window.addEventListener("hashchange", cerrar);
     return { cerrar: cerrar };
   };
 

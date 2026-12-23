@@ -22,8 +22,8 @@ function clavesDe(ctx, identificador, usuario) {
 }
 
 function errorBloqueo(hasta, ahora = Date.now()) {
-  const segundos = Math.max(1, Math.ceil((hasta - ahora) / 1000));
-  return U.error(`Demasiados intentos fallidos. Esperá ${Math.ceil(segundos / 60)} minuto(s) y volvé a probar.`, 429,
+  const segundos = Math.max(1, Math.ceil((hasta - ahora) / 1000)), minutos = Math.ceil(segundos / 60);
+  return U.error(`Demasiados intentos fallidos. Esperá ${minutos} ${minutos === 1 ? "minuto" : "minutos"} y volvé a probar.`, 429,
     { codigo: "ACCESO_BLOQUEADO", reintentar_en: segundos, bloqueado_hasta: U.fechaHora(new Date(hasta)) });
 }
 

@@ -245,7 +245,7 @@
             if (!ok) { archivo.value = ""; return; }
             P.api("POST", "/sistema/importar", f).then(function (r) {
               var x = r.resumen || {};
-              P.aviso("Paquete aplicado: " + (x.maestros ? (x.maestros.afiliados_nuevos + x.maestros.afiliados_unidos + x.maestros.afiliados_actualizados) + " afiliado(s) actualizados, " : "") + x.comandos + " cambio(s) aplicados" + (x.errores ? " (" + x.errores + " con error)" : "") + (x.actualizacion && x.actualizacion.actualizado ? ". Se instaló una versión nueva: el sistema se reinicia." : ""), "ok", 10000);
+              P.aviso("Paquete aplicado: " + (x.maestros ? P.f.cuantos(x.maestros.afiliados_nuevos + x.maestros.afiliados_unidos + x.maestros.afiliados_actualizados, "afiliado actualizado", "afiliados actualizados") + ", " : "") + P.f.cuantos(x.comandos, "cambio aplicado", "cambios aplicados") + (x.errores ? " (" + x.errores + " con error)" : "") + (x.actualizacion && x.actualizacion.actualizado ? ". Se instaló una versión nueva: el sistema se reinicia." : ""), "ok", 10000);
               archivo.value = "";
               cargar();
             }).catch(function (e) { archivo.value = ""; P.error(e); });

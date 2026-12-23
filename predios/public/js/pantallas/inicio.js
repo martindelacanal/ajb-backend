@@ -73,7 +73,7 @@
             P.btn("Ver", { tipo: "secundario", chico: true, onclick: function () { P.ruta.ir("/gestion/solicitudes"); } })));
         }
         if (avisos.vencimientos) {
-          pendientes.push(h("li", h("div", h("strong", "Vencimientos"), h("div.texto-3.chico", avisos.vencimientos + " producto(s) vencidos o dentro del plazo de aviso")),
+          pendientes.push(h("li", h("div", h("strong", "Vencimientos"), h("div.texto-3.chico", P.f.cuantos(avisos.vencimientos, "producto vencido", "productos vencidos") + " o dentro del plazo de aviso")),
             P.btn("Ver", { tipo: "secundario", chico: true, onclick: function () { P.cache["tabla:productos"] = { filtros: { vencimiento: "aviso" } }; P.ruta.ir("/gestion/productos"); } })));
         }
         P.reemplazar(cuerpo, porBoca,

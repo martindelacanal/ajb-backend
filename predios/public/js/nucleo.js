@@ -156,6 +156,8 @@
     sinCorte: function (t) { return typeof t === "string" ? t.replace(/\$ (?=[\d-])/g, "$\u00a0") : t; },
     numero: function (v) { return fmtNumero.format(Number(v) || 0); },
     entero: function (v) { return fmtEntero.format(Number(v) || 0); },
+    // «1 producto», «3 productos»: sin el «(s)» de los formularios.
+    cuantos: function (n, uno, varios) { return P.f.entero(n) + " " + (Number(n) === 1 ? uno : varios); },
     pct: function (v) { return fmtNumero.format(Number(v) || 0) + " %"; },
     // Pesables: siempre con tres decimales (gramos) y la unidad. 0.485 → "0,485 kg".
     kilos: function (v) { return fmtKilos.format(Number(v) || 0) + " kg"; },

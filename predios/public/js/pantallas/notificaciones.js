@@ -37,7 +37,7 @@
               P.btn("Ver detalle", { tipo: "secundario", onclick: function () { P.verNotificacion(n, function () { cargar().catch(P.error); }); } }));
           })) : P.vacio("campana", estado === "todos" ? "Todavía no tenés notificaciones" : "No hay notificaciones con este estado", ""),
           h("div.fila-separada.notificaciones-pie",
-            h("span.chico.texto-3", datos.total + " notificación(es)"),
+            h("span.chico.texto-3", P.f.cuantos(datos.total, "notificación", "notificaciones")),
             h("div.fila", { "aria-label": "Paginación del historial" },
               P.btn("Anterior", { tipo: "texto", deshabilitado: pagina <= 1, onclick: function () { pagina--; cargar().catch(P.error); } }),
               h("span.chico", "Página " + pagina + " de " + datos.paginas),
