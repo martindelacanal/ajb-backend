@@ -227,6 +227,21 @@ async function contextoCuentaPredio(db, predio, cuenta, ip = null) {
   return base;
 }
 
+// En REPEATABLE READ, tomar la caja antes de la primera lectura sin lock permite que el
+// arqueo incluya cualquier movimiento que acaba de confirmar. Al anular un cierre, la caja
+// sale del propio cierre: el pedido no la trae.
+async function tomarCajaDelPedido(conexion, predioId, ruta, cuerpo) {
+  if (["/caja/cierre", "/caja/apertura", "/caja/ajuste"].includes(ruta)) {
+    await conexion.query("SELECT id FROM predio_caja WHERE predio_id=? AND id=? FOR UPDATE", [predioId, U.id(cuerpo.caja_id, "La caja")]);
+    return;
+  }
+  const cierre = /^\/caja\/cierres\/(\d+)\/anular$/.exec(ruta);
+  if (cierre) {
+    await conexion.query(`SELECT c.id FROM predio_cierre ci JOIN predio_caja c ON c.predio_id=ci.predio_id AND c.id=ci.caja_id
+      WHERE ci.predio_id=? AND ci.id=? FOR UPDATE`, [predioId, Number(cierre[1])]);
+  }
+}
+
 async function ejecutarComoCuentaPredio(res, predio, cuenta, token, { metodo, ruta, cuerpo, query, ip }) {
   const encontrada = apiPredio.buscarRuta(metodo, ruta);
   if (!encontrada) throw U.error("No encontramos esa operación", 404);
@@ -246,11 +261,7 @@ async function ejecutarComoCuentaPredio(res, predio, cuenta, token, { metodo, ru
   try {
     await conexion.beginTransaction();
     const [[actual]] = await conexion.query("SELECT * FROM predio WHERE id = ? FOR UPDATE", [predio.id]);
-    // En REPEATABLE READ, tomar la caja antes de la primera lectura sin lock
-    // permite que el arqueo incluya cualquier movimiento que acaba de confirmar.
-    if (actual?.escritor === "CENTRAL" && ["/caja/cierre", "/caja/apertura", "/caja/ajuste"].includes(ruta)) {
-      await conexion.query("SELECT id FROM predio_caja WHERE predio_id=? AND id=? FOR UPDATE", [predio.id, U.id(cuerpo.caja_id, "La caja")]);
-    }
+    if (actual?.escritor === "CENTRAL") await tomarCajaDelPedido(conexion, predio.id, ruta, cuerpo);
     const [[usuario]] = await conexion.query("SELECT * FROM predio_usuario WHERE predio_id = ? AND id = ? FOR UPDATE", [predio.id, cuenta.id]);
     // La validación posterior al lock une token, contraseña vigente y actor. Un
     // token viejo no puede tomar el hash nuevo después de un cambio de clave.
