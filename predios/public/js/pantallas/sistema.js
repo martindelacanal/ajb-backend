@@ -351,7 +351,7 @@
       };
       // Conteo de stock al cerrar la caja (a ciegas, por rondas) y lectura de etiquetas de balanza.
       var conteoActivo = P.check("Pedir un conteo de stock al cerrar cada caja", String(cf.conteo_cierre_activo) === "1",
-        "Antes del cierre temporal, el cajero cuenta una parte de los productos de su boca sin ver lo que dice el sistema. No se repiten productos hasta completar todo el stock de la boca.");
+        "Antes de cerrar la caja, el cajero cuenta una parte de los productos de su boca sin ver lo que dice el sistema. No se repiten productos hasta completar todo el stock de la boca.");
       var balanzaActiva = P.check("Leer las etiquetas de la balanza en la caja", String(cf.balanza_activa) !== "0",
         "Al escanear la etiqueta, la caja carga el producto con su peso y calcula el precio por kilo.");
       var pruebaEtiqueta = P.input({ inputmode: "numeric", max: 13, placeholder: "Ej.: 2000140004850" });

@@ -409,61 +409,74 @@ test("el cierre respeta el ancho de la caja y conserva importes, observaciones y
   assert.match(cierre, /EFECTIVO \(1\) +\$ 4,00/);
   assert.match(cierre, /ORDEN DE COMPRA \(1\) +\$ 800,00/);
   assert.match(cierre, /OBSERVACIONES: REPOSICION MANANA/);
-  assert.match(cierre, /FIRMA DEL CAJERO: _/);
+  assert.match(cierre, /SE RETIRA +\$ 4,00/);
+  assert.match(cierre, /QUEDA EN CAJA +\$ 0,00/);
+  assert.match(cierre, /FIRMA DE QUIEN CIERRA: _/);
   assert.match(cierre, /FIRMA DE QUIEN RECIBE: _/);
 });
 
-test("el cierre temporal imprime el resumen marcado y un ticket por bolsa, en papeles separados", async () => {
+test("el cierre sale en un solo ticket: el del cajero, sin lo que esperaba el sistema, y marcado si se corrigió o se anuló", async () => {
   for (const ancho of [58, 80]) {
+    const columnas = ancho === 58 ? 32 : 40;
     const s = impresora();
     s.P.f.fechaHora = () => "05/11/2026 08:00";
-    const datos = { ancho, empresa: ticket.empresa,
-      cierre: { id: 7, tipo: "TEMPORAL", estado: "PENDIENTE", boca: "Proveeduria", caja: "Caja 1", fecha: ticket.venta.fecha, usuario_nombre: "Ana",
-        turno_inicio: "2026-11-05 08:00:00", saldo_inicial: 1000, ingresos: 500, egresos: 50, saldo_esperado: 1450,
-        efectivo_contado: 1440, diferencia: -10, retiro: 1440, queda_en_caja: 0, esperado_ventas: 250, esperado_cambio: 1200,
-        efectivo_ventas: 240, efectivo_cambio: 1200, ventas_cantidad: 2, ventas_total: 400 },
+    const formas = [{ forma_pago: "EFECTIVO", cantidad: 1, total: 300 }, { forma_pago: "QR", cantidad: 1, total: 100 }];
+    const comun = { id: 7, tipo: "DEFINITIVO", estado: "CERRADO", boca: "Proveeduria", caja: "Caja 1", fecha: ticket.venta.fecha, usuario_nombre: "Ana",
+      turno_usuario_nombre: "Ana", turno_inicio: "2026-11-05 08:00:00", efectivo_contado: 1440, retiro: 440, queda_en_caja: 1000, ventas_cantidad: 2, definitivo_usuario_nombre: "Ana" };
+    // Lo que recibe el cajero trae sólo lo que contó.
+    await s.P.imprimirCierre({ ancho, empresa: ticket.empresa, cierre: { ...comun, autorizacion: "CAJERO" }, ventas_por_forma: [formas[1]] });
+    assert.equal(s.trabajos[0].body.hijos[0].hijos.length, 1, "un solo papel");
+    assert.equal(s.trabajos[0].title, "Cierre 7");
+    const [cajero] = partes(s.trabajos[0]);
+    verificarPapel([cajero], columnas);
+    assert.match(cajero, /CIERRE DE CAJA NRO: 000007/);
+    assert.match(cajero, /CERRO: ANA/);
+    assert.match(cajero, /TURNO DESDE: 05\/11\/2026 08:00/);
+    assert.match(cajero, /EFECTIVO CONTADO +\$ 1\.440,00/);
+    assert.match(cajero, /SE RETIRA +\$ 440,00/);
+    assert.match(cajero, /QUEDA EN CAJA +\$ 1\.000,00/);
+    assert.match(cajero, /QR \(1\) +\$ 100,00/);
+    assert.doesNotMatch(cajero, /BOLSA|TEMPORAL|DEFINITIVO|ESPERADO|FALTANTE|SOBRANTE|DIFERENCIA|SALDO INICIAL|EFECTIVO \(1\)|TURNO DE:/);
+
+    // El de gestión agrega el desglose y la diferencia.
+    const gestion = { ancho, empresa: ticket.empresa, correcciones: [],
+      cierre: { ...comun, autorizacion: "CAJERO", saldo_inicial: 1000, ingresos: 500, egresos: 50, saldo_esperado: 1450, diferencia: -10, ventas_total: 400 },
       efectivo: { saldo_inicial: 1000, agregados: 200, cambio: 1200, ventas: 300, anulaciones: 0, otros_cobros: 0, cobros: 300, retiros: 50, esperado_ventas: 250, esperado_cambio: 1200 },
-      ventas_por_forma: [{ forma_pago: "EFECTIVO", cantidad: 1, total: 300 }, { forma_pago: "QR", cantidad: 1, total: 100 }] };
-    await s.P.imprimirCierre(datos, { bolsas: true });
-    const [resumen, ventas, cambio] = partes(s.trabajos[0]);
-    verificarPapel([resumen, ventas, cambio], ancho === 58 ? 32 : 40);
-    assert.equal(s.trabajos[0].body.hijos[0].hijos.length, 3);
-    assert.match(resumen, /\*\*\* CIERRE TEMPORAL \*\*\*/);
-    assert.match(resumen, /FALTA EL CIERRE DEFINITIVO/);
-    assert.match(resumen, /TOTAL EN LAS BOLSAS +\$ 1\.440,00/);
-    assert.match(resumen, /QR \(1\) +\$ 100,00/);
-    for (const papel of [resumen, ventas, cambio]) {
-      assert.doesNotMatch(papel, /ESPERADO|FALTANTE|SOBRANTE|DIFERENCIA|VENTAS EN EFECTIVO|TOTAL CAMBIO|SALDO INICIAL +\$|EFECTIVO \(1\)/);
-      assert.doesNotMatch(papel, /\$ (?:1\.450|250|300|400|1\.000),00/);
-    }
-    assert.match(ventas, /BOLSA 1 DE 2/);
-    assert.match(ventas, /RECAUDACION/);
-    assert.match(ventas, /CERRO: ANA/);
-    assert.match(ventas, /TURNO DESDE: 05\/11\/2026 08:00/);
-    assert.match(ventas, /EN ESTA BOLSA\n +\$ 240,00/);
-    assert.match(cambio, /BOLSA 2 DE 2/);
-    assert.match(cambio, /EN ESTA BOLSA\n +\$ 1\.200,00/);
-    // Sólo las bolsas: el primer papel no fuerza un corte antes.
-    const s2 = impresora();
-    s2.P.f.fechaHora = () => "05/11/2026 08:00";
-    await s2.P.imprimirCierre(datos, { resumen: false, bolsas: true });
-    assert.equal(s2.trabajos[0].body.hijos[0].hijos.length, 2);
-    assert.equal(s2.trabajos[0].body.hijos[0].hijos[0].nombre, "pre.cierre");
-    assert.equal(s2.trabajos[0].body.hijos[0].hijos[1].nombre, "pre.cierre.corte");
-    const relevo = { ...datos.cierre, autorizacion: "RELEVO", efectivo_ventas: 1450, efectivo_cambio: 0 };
-    await s.P.imprimirCierre({ ...datos, cierre: relevo }, { bolsas: true });
-    const [resumenRelevo, bolsa] = partes(s.trabajos[1]);
-    assert.match(bolsa, /BOLSA UNICA - SIN CONTAR/);
-    assert.doesNotMatch(bolsa, /\$/);
-    assert.doesNotMatch(resumenRelevo, /ESPERADO|DIFERENCIA|1\.450,00/);
-    const recibido = { ...datos.cierre, estado: "CERRADO", recibido_ventas: 240, recibido_cambio: 1200, diferencia_recepcion: 0 };
-    await s.P.imprimirCierre({ ...datos, cierre: recibido });
-    const [definitivo] = partes(s.trabajos[2]);
-    assert.match(definitivo, /\*\*\* CIERRE DEFINITIVO \*\*\*/);
-    assert.equal(s.trabajos[2].title, "Cierre definitivo 7");
-    assert.match(definitivo, /EFECTIVO ESPERADO +\$ 1\.450,00/);
-    assert.match(definitivo, /TOTAL VENTAS Y COBROS +\$ 300,00/);
-    assert.match(definitivo, /FALTANTE +\$ 10,00/);
+      ventas_por_forma: formas };
+    await s.P.imprimirCierre(gestion);
+    const [completo] = partes(s.trabajos[1]);
+    verificarPapel([completo], columnas);
+    assert.match(completo, /EFECTIVO ESPERADO +\$ 1\.450,00/);
+    assert.match(completo, /TOTAL VENTAS Y COBROS +\$ 300,00/);
+    assert.match(completo, /FALTANTE +\$ 10,00/);
+    assert.match(completo, /VENTAS \(2\) +\$ 400,00/);
+
+    const firma = { definitivo_usuario_nombre: "Adrián", definitivo_fecha: "2026-11-05 09:00:00", observaciones_definitivo: "Faltó un fajo" };
+    await s.P.imprimirCierre({ ...gestion, cierre: { ...gestion.cierre, ...firma }, correcciones: [{ contado: 440 }] });
+    const [corregido] = partes(s.trabajos[2]);
+    assert.match(corregido, /\*\*\* CIERRE CORREGIDO \*\*\*/);
+    assert.match(corregido, /CORREGIDO POR: ADRIAN/);
+    assert.match(corregido, /MOTIVO: FALTO UN FAJO/);
+    await s.P.imprimirCierre({ ...gestion, cierre: { ...gestion.cierre, ...firma, estado: "ANULADO" } });
+    const [anulado] = partes(s.trabajos[3]);
+    assert.match(anulado, /\*\*\* CIERRE ANULADO \*\*\*/);
+    assert.match(anulado, /ANULADO POR: ADRIAN/);
+    assert.doesNotMatch(anulado, /FIRMA/, "un cierre anulado no se firma");
+
+    // Quien tomó la caja que otro dejó abierta contó el efectivo de ese turno.
+    await s.P.imprimirCierre({ ancho, empresa: ticket.empresa, ventas_por_forma: [], cierre: { ...comun, autorizacion: "RELEVO", usuario_nombre: "Beto", retiro: 0, queda_en_caja: 1440 } });
+    const [tomada] = partes(s.trabajos[4]);
+    verificarPapel([tomada], columnas);
+    assert.match(tomada, /TURNO DE: ANA/);
+    assert.match(tomada, /CONTO AL TOMAR LA CAJA: BETO/);
+    assert.match(tomada, /FIRMA DE QUIEN TOMO LA CAJA/);
+
+    // Los temporales de antes se siguen pudiendo reimprimir.
+    const viejo = { ...gestion.cierre, tipo: "TEMPORAL", retiro: 1440, queda_en_caja: 0, efectivo_ventas: 240, efectivo_cambio: 1200 };
+    await s.P.imprimirCierre({ ...gestion, cierre: { ...viejo, estado: "PENDIENTE" } });
+    assert.match(partes(s.trabajos[5])[0], /FALTA ANOTAR EL EFECTIVO\s+RECIBIDO[\s\S]*DECLARADO AL CERRAR +\$ 1\.440,00/);
+    await s.P.imprimirCierre({ ...gestion, cierre: { ...viejo, recibido_ventas: 1430, recibido_cambio: 0, diferencia_recepcion: -10 } });
+    assert.match(partes(s.trabajos[6])[0], /EFECTIVO RECIBIDO +\$ 1\.430,00\n+FALTANTE +\$ 10,00/);
   }
 });
 

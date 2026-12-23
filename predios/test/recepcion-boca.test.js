@@ -2,7 +2,7 @@
 
 // Recepción como una boca más de venta: alquileres por día sin depender del stock, medios de
 // cobro habilitados por boca, nota de la venta, varias sesiones del mismo usuario, salir sin
-// cerrar la caja, relevo sin cierre y cambio inicial declarado por quien abre.
+// cerrar la caja, tomar una caja que otro dejó abierta y cambio inicial declarado por quien abre.
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
@@ -208,16 +208,22 @@ test("el listado de Recepción respeta el corte, los pagos divididos y el cierre
   const anulada = await post(dos, "/ventas", venta);
   await post(admin, "/ventas/" + anulada.id + "/anular", { motivo: "Duplicado" });
   const planilla = await post(dos, "/ventas", { ...venta, forma_pago: "DESCUENTO" });
-  const cierre = await post(dos, "/caja/cierre/temporal", { efectivo_ventas: 275, efectivo_cambio: 0 });
+  const cierre = await post(dos, "/caja/cierre", { efectivo_contado: 275, queda_en_caja: 0 });
   const query = { cierre_id: cierre.id };
-  assert.equal((await get(admin, "/caja/cierres/" + cierre.id)).listado_recepcion, false);
-  await assert.rejects(get(admin, ruta, query), { status: 409 });
+  // El listado sale de un cierre completo y vigente: uno pendiente o anulado no sirve.
+  for (const estado of ["PENDIENTE", "ANULADO"]) {
+    await db.run("UPDATE predio_cierre SET estado=? WHERE id=?", [estado, cierre.id]);
+    assert.equal((await get(admin, "/caja/cierres/" + cierre.id)).listado_recepcion, false, estado);
+    await assert.rejects(get(admin, ruta, query), { status: 409 });
+  }
+  await db.run("UPDATE predio_cierre SET estado='CERRADO' WHERE id=?", [cierre.id]);
   const tres = await e.turnoDe(e.cajaRecepcion, "Luz");
   const ultima = await post(tres, "/ventas", venta);
   // Forzar la coincidencia de segundos de todos los tickets con el cierre, sin depender del reloj del test.
   const { fecha } = await db.get("SELECT fecha FROM predio_cierre WHERE id=?", [cierre.id]);
   await db.run("UPDATE predio_venta SET fecha=?", [fecha]);
-  await post(admin, "/caja/cierres/" + cierre.id + "/definitivo", { recibido_ventas: 275, recibido_cambio: 0 });
+  // Corregir lo contado no cambia qué ventas entran.
+  await post(admin, "/caja/cierres/" + cierre.id + "/anular", { modo: "CONTAR", motivo: "Contó mal", efectivo_contado: 275.45 });
   const supervisor = { ...admin, usuario: { rol: "SUPERVISOR", bocas: [e.recepcion.id] } };
   assert.equal((await get(supervisor, "/caja/cierres/" + cierre.id)).listado_recepcion, true);
   assert.equal((await get(dos, "/caja/cierres/" + cierre.id)).listado_recepcion, undefined);
@@ -701,7 +707,7 @@ test("al salir, un turno sin movimientos se libera salvo que otra sesión lo sig
   assert.equal((await e.ingresar("beto")).puesto, null, "no quedó atado a ninguna caja");
 });
 
-test("relevo sin cierre: quien llega toma la caja que otro dejó abierta y lo anterior queda separado", async (t) => {
+test("quien llega toma la caja que otro dejó abierta contando el efectivo, y el turno anterior queda cerrado", async (t) => {
   const e = await escenario(t);
   const { db, admin, post, get } = e;
   await e.crearCajero("mica", [e.recepcion]);
@@ -719,7 +725,7 @@ test("relevo sin cierre: quien llega toma la caja que otro dejó abierta y lo an
   await vender(await e.actor(sesionMica.token), "QR");
   assert.equal((await post(await e.actor(sesionMica.token), "/logout")).turno_abierto.turno_id, turnoMica);
 
-  // Beto ve a nombre de quién está antes de entrar, y el sistema le pide confirmar.
+  // Beto ve a nombre de quién está antes de entrar, y el sistema le pide contar el efectivo.
   const sesionBeto = await e.ingresar("beto");
   assert.equal(sesionBeto.puesto, null);
   const cajaListada = sesionBeto.puestos.find((p) => p.boca_id === e.recepcion.id).cajas[0];
@@ -728,62 +734,58 @@ test("relevo sin cierre: quien llega toma la caja que otro dejó abierta y lo an
     assert.equal(error.status, 409);
     assert.equal(error.codigo, "CAJA_OCUPADA");
     assert.equal(error.puede_relevar, true);
+    assert.equal(error.contar, true);
     assert.equal(error.ocupante, "mica");
+    assert.doesNotMatch(error.message, /\d{3}/, "no adelanta cuánto tendría que haber");
     assert.match(error.ultima_actividad, /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}$/, "informa cuándo fue la última venta o movimiento");
     return true;
   });
-  assert.equal((await db.get("SELECT estado FROM predio_turno WHERE id = ?", [turnoMica])).estado, "ABIERTO", "sin confirmar no cambia nada");
+  // Tampoco la toma si confirma sin contar o escribe algo que no es un importe.
+  await assert.rejects(post(await e.actor(sesionBeto.token), "/sesion/puesto", { ...puesto, relevo: true }), { codigo: "FALTA_CONTAR" });
+  await assert.rejects(post(await e.actor(sesionBeto.token), "/sesion/puesto", { ...puesto, relevo: true, efectivo_contado: "-1" }), { status: 400 });
+  assert.equal((await db.get("SELECT estado FROM predio_turno WHERE id = ?", [turnoMica])).estado, "ABIERTO", "sin contar no cambia nada");
 
   // Como Mica cerró sesión, Beto la toma en el acto aunque la última venta sea de recién.
-  const relevo = await post(await e.actor(sesionBeto.token), "/sesion/puesto", { ...puesto, relevo: true });
-  assert.deepEqual({ ...relevo.relevo, cierre_id: null, desde: null }, { cierre_id: null, anterior: "mica", desde: null });
+  const relevo = await post(await e.actor(sesionBeto.token), "/sesion/puesto", { ...puesto, relevo: true, efectivo_contado: 6900 });
+  assert.deepEqual({ ...relevo.relevo, cierre_id: null, desde: null }, { cierre_id: null, contado: 6900, anterior: "mica", desde: null });
   const turnoBeto = relevo.puesto.turno_id;
   assert.notEqual(turnoBeto, turnoMica);
   assert.equal((await db.get("SELECT estado FROM predio_turno WHERE id = ?", [turnoMica])).estado, "CERRADO");
   assert.deepEqual({ ...(await db.get("SELECT usuario_id, estado FROM predio_turno WHERE id = ?", [turnoBeto])) }, { usuario_id: idBeto, estado: "ABIERTO" });
 
-  // Lo de Mica queda en un cierre temporal «por relevo», con una sola bolsa. Nadie contó el
-  // efectivo: no figura como contado ni con diferencia hasta que Administración lo recibe.
+  // Lo de Mica queda en un cierre definitivo, con lo que contó Beto. Todo sigue en la caja.
   const cierre = await db.get("SELECT * FROM predio_cierre WHERE id = ?", [relevo.relevo.cierre_id]);
-  assert.deepEqual([cierre.tipo, cierre.estado, cierre.autorizacion, cierre.usuario_nombre, cierre.turno_usuario_nombre], ["TEMPORAL", "PENDIENTE", "RELEVO", "beto", "mica"]);
-  assert.deepEqual([cierre.saldo_esperado, cierre.efectivo_ventas, cierre.efectivo_cambio, cierre.queda_en_caja, cierre.retiro].map(Number), [7000, 7000, 0, 0, 7000]);
-  assert.deepEqual([cierre.efectivo_contado, cierre.diferencia], [null, null]);
+  assert.deepEqual([cierre.tipo, cierre.estado, cierre.autorizacion, cierre.usuario_nombre, cierre.turno_usuario_nombre], ["DEFINITIVO", "CERRADO", "RELEVO", "beto", "mica"]);
+  assert.deepEqual([cierre.saldo_esperado, cierre.efectivo_contado, cierre.diferencia, cierre.retiro, cierre.queda_en_caja].map(Number), [7000, 6900, -100, 0, 6900]);
   assert.equal(Number(cierre.ventas_cantidad), 3);
-  const custodia = await db.get("SELECT tipo, importe, observaciones FROM predio_caja_movimiento WHERE concepto = 'CIERRE_TEMPORAL' AND cierre_id = ?", [cierre.id]);
-  assert.deepEqual({ ...custodia }, { tipo: "EGRESO", importe: 7000, observaciones: `Bolsa única sin contar en custodia · relevo sin cierre N° ${cierre.id}` });
-  const auditoria = await db.get("SELECT detalle FROM predio_auditoria WHERE accion = 'Cierre temporal de caja' ORDER BY id DESC LIMIT 1");
-  const asentado = JSON.parse(auditoria.detalle);
-  assert.deepEqual([asentado.cierre_id, asentado.contado, asentado.diferencia, asentado.sin_contar, asentado.autorizacion.metodo], [cierre.id, null, null, true, "RELEVO"]);
+  const asentado = JSON.parse((await db.get("SELECT detalle FROM predio_auditoria WHERE accion = 'Cierre de caja' ORDER BY id DESC LIMIT 1")).detalle);
+  assert.deepEqual([asentado.cierre_id, asentado.contado, asentado.diferencia, asentado.autorizacion.metodo, asentado.autorizacion.anterior], [cierre.id, 6900, -100, "RELEVO", "mica"]);
   const enListado = async (filtros = {}) => (await get(admin, "/listados/cierres", filtros)).filas.find((f) => f.id === cierre.id);
-  const pendiente = await enListado();
-  assert.deepEqual([pendiente.tipo, pendiente.efectivo_contado, pendiente.diferencia], ["RELEVO_PENDIENTE", null, null]);
-  assert.ok(await enListado({ f_tipo: "PENDIENTE" }), "sigue entre los temporales que esperan el cierre definitivo");
+  const listado = await enListado({ f_diferencia: "con" });
+  assert.deepEqual([listado.estado, listado.turno_usuario_nombre, Number(listado.efectivo_contado), Number(listado.diferencia)], ["DEFINITIVO", "mica", 6900, -100]);
 
-  // Beto arranca de cero y declara su propio cambio. Mica ya no opera esa caja.
+  // Beto arranca con lo que contó, sin que le pidan otra vez el cambio. Mica ya no opera esa caja.
   const beto = await e.actor(sesionBeto.token);
   const estadoBeto = await get(beto, "/caja/estado");
-  assert.deepEqual([estadoBeto.cambio_inicial, estadoBeto.resumen.ventas_cantidad, estadoBeto.apertura, estadoBeto.puede_declarar_apertura], [0, 0, null, true]);
-  assert.ok(!(await get(beto, "/listados/caja")).filas.some(m => m.concepto === "CIERRE_TEMPORAL"));
+  assert.deepEqual([estadoBeto.cambio_inicial, estadoBeto.resumen.ventas_cantidad, estadoBeto.apertura.importe, estadoBeto.apertura.verificacion, estadoBeto.puede_declarar_apertura],
+    [6900, 0, 6900, "CORRECTO", false]);
+  assert.equal((await get(beto, "/avisos")).apertura.verificacion, "CORRECTO", "no le queda nada por confirmar");
   const vueltaMica = await e.ingresar("mica");
   assert.equal(vueltaMica.puesto, null, "al volver a ingresar ya no está en esa caja");
   await vender(beto);
   await assert.rejects(post(admin, `/ventas/${ventaMica.id}/anular`, { motivo: "Error" }), /caja se cerró/);
+  assert.equal((await get(admin, "/caja/estado", { caja_id: e.cajaRecepcion.id })).resumen.saldo_esperado, 7900);
 
-  // Administración se entera, recibe la bolsa y hace el cierre definitivo como con cualquier temporal.
+  // Administración se entera, con la diferencia. A Beto no se le dice.
   const avisos = await get(admin, "/avisos");
-  assert.equal(avisos.cierres_temporales, 1);
-  assert.ok(avisos.notificaciones.some((n) => n.tipo === "CIERRE_TEMPORAL" && /Relevo sin cierre/.test(n.titulo)));
+  assert.equal(avisos.cierres_temporales, 0);
+  const aviso = avisos.notificaciones.find((n) => n.tipo === "CIERRE_CAJA");
+  assert.match(aviso.mensaje, /^mica se fue sin cerrar la caja y beto la tomó.*faltante de \$\s?100,00/);
   const detalle = await get(beto, `/caja/cierres/${cierre.id}`);
-  assert.deepEqual([detalle.cierre.autorizacion, detalle.cierre.turno_usuario_nombre], ["RELEVO", "mica"]);
-  assert.doesNotMatch(JSON.stringify(detalle), /7000|efectivo_ventas|saldo_esperado|retiro|diferencia/);
-  await assert.rejects(post(beto, `/caja/cierres/${cierre.id}/definitivo`, { recibido_ventas: 7000, recibido_cambio: 0 }), { status: 403 });
-  const definitivo = await post(admin, `/caja/cierres/${cierre.id}/definitivo`, { recibido_ventas: 6900, recibido_cambio: 0, observaciones: "Faltaban $100" });
-  assert.equal(definitivo.diferencia_recepcion, -100);
-  assert.match(definitivo.mensaje, /faltante de .* respecto de lo esperado$/, "nadie declaró nada: se compara con lo esperado");
-  assert.equal((await get(admin, "/caja/estado", { caja_id: e.cajaRecepcion.id })).resumen.saldo_esperado, 1000, "la caja de Beto no cambia");
-  // Recién ahora el listado muestra un conteo: el de quien recibió la bolsa.
-  const recibido = await enListado({ f_diferencia: "con" });
-  assert.deepEqual([recibido.tipo, Number(recibido.efectivo_contado), Number(recibido.diferencia)], ["RELEVO_CERRADO", 6900, -100]);
+  assert.deepEqual([detalle.cierre.autorizacion, detalle.cierre.turno_usuario_nombre, detalle.cierre.efectivo_contado], ["RELEVO", "mica", 6900]);
+  assert.doesNotMatch(JSON.stringify(detalle), /7000|saldo_esperado|diferencia/);
+  assert.ok(!(await get(beto, "/listados/caja")).filas.some((m) => /Faltante|Sobrante/.test(m.observaciones || "")));
+  await assert.rejects(post(beto, `/caja/cierres/${cierre.id}/anular`, { modo: "CONTAR", motivo: "Conté mal", efectivo_contado: 7000 }), { status: 403 });
 });
 
 test("una caja en uso no se puede tomar: hay que esperar unos minutos o que su responsable cierre sesión", async (t) => {
@@ -819,7 +821,7 @@ test("una caja en uso no se puede tomar: hay que esperar unos minutos o que su r
   // Pasan unos minutos sin ventas (se fue y dejó la pantalla abierta): ahora sí se puede.
   t.mock.timers.enable({ apis: ["Date"], now: Date.now() + 4 * 60000 });
   await assert.rejects(post(await e.actor(sesionBeto.token), "/sesion/puesto", puesto), { codigo: "CAJA_OCUPADA", puede_relevar: true });
-  const relevo = await post(await e.actor(sesionBeto.token), "/sesion/puesto", { ...puesto, relevo: true });
+  const relevo = await post(await e.actor(sesionBeto.token), "/sesion/puesto", { ...puesto, relevo: true, efectivo_contado: 2000 });
   assert.equal(relevo.relevo.esperado, undefined);
   assert.equal((await db.get("SELECT saldo_esperado FROM predio_cierre WHERE id=?", [relevo.relevo.cierre_id])).saldo_esperado, 2000);
   // La sesión que Mica dejó abierta ya no opera esa caja.
@@ -845,7 +847,7 @@ test("una venta con la fecha adelantada (reloj corregido) no deja la caja trabad
 
 test("Administración puede tomar una caja en uso: es quien puede cerrar cualquier caja", async (t) => {
   const e = await escenario(t);
-  const { db, post } = e;
+  const { db, admin, post, get } = e;
   await e.crearCajero("mica", [e.recepcion]);
   const gaseosa = await e.producto({ nombre: "Gaseosa", destino: "VENTA_DIRECTA", precio_venta_manual: 1000, cantidad_almacen: 20, boca_stock_id: e.recepcion.id });
   const puesto = { boca_id: e.recepcion.id, caja_id: e.cajaRecepcion.id };
@@ -854,13 +856,19 @@ test("Administración puede tomar una caja en uso: es quien puede cerrar cualqui
   await post(await e.actor(sesionMica.token), "/ventas", { cliente, items: [{ producto_id: gaseosa.id, cantidad: 1 }], forma_pago: "EFECTIVO" });
   const sesionAdmin = await e.ingresar("admin");
   await assert.rejects(post(await e.actor(sesionAdmin.token), "/sesion/puesto", puesto), { codigo: "CAJA_OCUPADA", puede_relevar: true });
-  const relevo = await post(await e.actor(sesionAdmin.token), "/sesion/puesto", { ...puesto, relevo: true });
-  assert.equal(relevo.relevo.esperado, undefined);
-  const corte = await db.get("SELECT autorizacion, saldo_esperado FROM predio_cierre WHERE id = ?", [relevo.relevo.cierre_id]);
-  assert.deepEqual({ ...corte }, { autorizacion: "RELEVO", saldo_esperado: 1000 });
+  const relevo = await post(await e.actor(sesionAdmin.token), "/sesion/puesto", { ...puesto, relevo: true, efectivo_contado: 1000 });
+  const corte = await db.get("SELECT autorizacion, saldo_esperado, diferencia FROM predio_cierre WHERE id = ?", [relevo.relevo.cierre_id]);
+  assert.deepEqual({ ...corte }, { autorizacion: "RELEVO", saldo_esperado: 1000, diferencia: 0 });
+
+  // El aviso es para el resto de Administración: a quien tomó la caja le queda sólo en el historial.
+  const otra = await N.insertar(db, admin, "predio_usuario", { usuario: "otra", nombre: "Otra", rol: "ADMIN", activo: 1, password_hash: U.hashPassword(CLAVE) });
+  const cierres = (lista) => lista.filter((n) => n.tipo === "CIERRE_CAJA");
+  assert.equal(cierres((await get(await e.actor(sesionAdmin.token), "/avisos")).notificaciones).length, 0);
+  assert.deepEqual(cierres((await get(await e.actor(sesionAdmin.token), "/avisos/historial")).filas).map((n) => n.leido), [true]);
+  assert.equal(cierres((await get({ ...admin, usuario: { ...admin.usuario, id: otra, nombre: "Otra" } }, "/avisos")).notificaciones).length, 1);
 });
 
-test("el relevo de una caja sin movimientos sólo la libera, y las anulaciones pendientes lo frenan", async (t) => {
+test("una caja abierta sin movimientos se toma sin contar, y las anulaciones pendientes lo frenan", async (t) => {
   const e = await escenario(t);
   const { db, post } = e;
   await e.crearCajero("mica", [e.recepcion]);
@@ -868,10 +876,11 @@ test("el relevo de una caja sin movimientos sólo la libera, y las anulaciones p
   const gaseosa = await e.producto({ nombre: "Gaseosa", destino: "VENTA_DIRECTA", precio_venta_manual: 1000, cantidad_almacen: 20, boca_stock_id: e.recepcion.id });
   const puesto = { boca_id: e.recepcion.id, caja_id: e.cajaRecepcion.id };
 
-  // Mica entró y no hizo nada: Beto la releva sin cierres ni bolsas.
+  // Mica entró y no hizo nada: Beto la toma y no hay nada que contar ni que cerrar.
   const sesionMica = await e.ingresar("mica");
   const turnoVacio = (await post(await e.actor(sesionMica.token), "/sesion/puesto", puesto)).puesto.turno_id;
   const sesionBeto = await e.ingresar("beto");
+  await assert.rejects(post(await e.actor(sesionBeto.token), "/sesion/puesto", puesto), { codigo: "CAJA_OCUPADA", contar: false });
   const liberada = await post(await e.actor(sesionBeto.token), "/sesion/puesto", { ...puesto, relevo: true });
   assert.deepEqual({ ...liberada.relevo, desde: null }, { liberado: true, anterior: "mica", desde: null });
   assert.equal((await db.get("SELECT estado FROM predio_turno WHERE id = ?", [turnoVacio])).estado, "CERRADO");
@@ -884,9 +893,9 @@ test("el relevo de una caja sin movimientos sólo la libera, y las anulaciones p
   await post(beto, "/permisos", { tipo: "ANULAR_VENTA", referencia_id: venta.id, detalle: "Ticket duplicado" });
   t.mock.timers.enable({ apis: ["Date"], now: Date.now() + 4 * 60000 });
   const micaDeNuevo = await e.actor(sesionMica.token);
-  await assert.rejects(post(micaDeNuevo, "/sesion/puesto", { ...puesto, relevo: true }), { codigo: "ANULACIONES_PENDIENTES" });
+  await assert.rejects(post(micaDeNuevo, "/sesion/puesto", { ...puesto, relevo: true, efectivo_contado: 1000 }), { codigo: "ANULACIONES_PENDIENTES" });
   assert.equal((await db.get("SELECT estado FROM predio_turno WHERE id = ?", [liberada.puesto.turno_id])).estado, "ABIERTO");
-  assert.equal((await db.get("SELECT COUNT(*) AS n FROM predio_cierre")).n, 0, "el relevo frenado no dejó nada a medias");
+  assert.equal((await db.get("SELECT COUNT(*) AS n FROM predio_cierre")).n, 0, "no quedó nada a medias");
 });
 
 test("quien abre la caja declara su cambio y carga el dinero que recibe, pero no puede retirar", async (t) => {

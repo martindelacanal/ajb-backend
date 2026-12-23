@@ -200,26 +200,42 @@ solicitudes, bajas o movimientos se da de baja para no romper el historial (`lib
 - Cada caja tiene un responsable hasta el cierre. Si se interrumpe la conexión o cierra
   sesión, al volver a ingresar recupera su turno. El panel de cajas muestra quién atiende.
   Un turno que cruza la medianoche conserva su apertura y se cierra a la hora real.
-- Administración y Supervisión hacen el **cierre definitivo** desde sus propias cuentas
-  y dentro de las bocas asignadas. Si atienden una caja pueden cerrarla directamente.
-- En el **cierre temporal** de cualquier boca, el cajero cuenta la recaudación y el
-  cambio por separado y declara cuánto pone en cada bolsa. Puede controlar los cobros
-  por QR, planilla y los demás medios sin efectivo, incluso la parte correspondiente
-  de cada pago combinado. El resumen impreso y los tickets de las bolsas llevan los
-  importes declarados. El efectivo esperado y las diferencias quedan para quienes
-  hacen el cierre definitivo. En «Mi caja» y «Mis ventas» el cajero puede revisar
-  las operaciones individuales sin ver el saldo acumulado ni el total vendido.
-  La caja queda libre y en cero. El siguiente cajero abre su propio turno con su
-  propio cambio. En Caja, Administración o Supervisión recibe las bolsas y hace el
-  cierre definitivo sin tocar la caja que sigue trabajando. Los retiros del día
-  se descuentan primero de la recaudación.
-- En Usuarios se delega «Anular tickets». El permiso histórico «Cerrar caja» ya no
-  habilita el cierre definitivo.
+- El **cierre de caja** es uno solo y es definitivo. Lo hace quien atiende la caja, desde
+  su turno («Cerrar caja»), o Administración y Supervisión desde su cuenta, en las bocas
+  asignadas y también a distancia. Se cuenta el efectivo, se escribe cuánto queda para el
+  próximo turno y lo demás se registra como retiro. Sale un único ticket.
+- El cajero **cuenta a ciegas**. Puede controlar los cobros por QR, planilla y los demás
+  medios sin efectivo, incluso la parte correspondiente de cada pago combinado, y repasa
+  los importes antes de confirmar. El efectivo esperado y la diferencia no se le muestran
+  en ningún lado: los ve Administración, que recibe un aviso por cada cierre de un cajero
+  (`CIERRE_CAJA`) con lo contado y la diferencia. En «Mi caja» y «Mis ventas» el cajero
+  puede revisar las operaciones individuales sin ver el saldo acumulado ni el total vendido.
+- **Anular un cierre para hacerlo de nuevo** (`POST /caja/cierres/:id/anular`): lo hacen
+  Administración y Supervisión desde Caja → Cierres de caja → elegir el cierre → «Anular y
+  hacer de nuevo», indicando el motivo. Hay dos maneras:
+  - **Contar de nuevo** (`modo: "CONTAR"`): se vuelve a cargar el efectivo. El cierre
+    conserva su número y sus ventas; cambian lo contado, la diferencia y el retiro. Sirve
+    aunque otra persona ya haya seguido en la caja (en ese caso no se puede cambiar lo que
+    había quedado para el turno siguiente).
+  - **Volver a abrir la caja** (`modo: "REABRIR"`): el cierre queda ANULADO y la caja vuelve
+    a estar como antes de cerrarla, con sus ventas, su efectivo y el turno de quien la
+    atendía. Sirve si se cerró antes de tiempo o falta anular una venta. Sólo si nadie
+    trabajó después: con ventas, movimientos, otro turno u otro cierre responde 409
+    `CAJA_CON_ACTIVIDAD`.
+  - No se borra nada: cada movimiento del cierre se compensa con otro del mismo cierre, y lo
+    que decía antes queda en el propio cierre y en la auditoría. En el listado figura como
+    «Corregido» o «Anulado»; los anulados no suman en los totales.
+  - Capacidad remota `cierre-anular-v1`: desde Mi AJB, la orden espera a que la notebook
+    tenga esta versión.
+- Hasta diciembre de 2026 el cajero hacía un cierre temporal, con el efectivo en dos bolsas.
+  Los que quedaron sin completar aparecen en Caja, en «Cierres anteriores por completar»: se
+  anota el efectivo recibido (`POST /caja/cierres/:id/definitivo`) y no tocan la caja actual.
+- Los retiros del día se descuentan primero de la recaudación.
+- En Usuarios se delega «Anular tickets». El permiso histórico «Cerrar caja» ya no se usa.
 - El saldo de apertura fija el **fondo de cambio** del período abierto (lo que quedó del
-  último cierre + aperturas cargadas): no absorbe lo ya cobrado. Después de un cierre
-  temporal la caja queda en $ 0 y el administrador puede cargarle el cambio a quien
-  sigue, también a distancia («Cargar cambio» en la lista de temporales o en el aviso);
-  al cajero le aparece enseguida para confirmarlo.
+  último cierre + aperturas cargadas): no absorbe lo ya cobrado. Quien sigue arranca con
+  lo que quedó en la caja; el administrador puede cargarle otro saldo, también a distancia,
+  y al cajero le aparece enseguida para confirmarlo.
 - Un turno sin ventas ni movimientos de caja se libera al salir o al cambiar de caja,
   sin cierre (queda auditado «Turno sin movimientos liberado»).
 - Sin permiso de anulación, el cajero solicita anular el ticket e indica el motivo.
@@ -232,7 +248,7 @@ solicitudes, bajas o movimientos se da de baja para no romper el historial (`lib
   con la anticipación configurada en el producto (7 días por defecto). A los
   administradores de Mi AJB se les avisa con un mes calendario de anticipación.
 
-## Recepción como boca de venta, relevo sin cierre y sesiones simultáneas
+## Recepción como boca de venta, tomar una caja abierta y sesiones simultáneas
 
 Para cobrar en la Recepción sin pasar por reservas, ingresos ni salidas.
 
@@ -260,9 +276,10 @@ En **Recepción de Miramar** cada venta identifica a la persona.
    (ambos en una hoja si entran). Usá el mismo papel en la impresora e impresión
    a una cara. La comanda de preparación, si se activa, es adicional.
 
-Al hacer el **cierre definitivo de Recepción**, después del resumen de caja
-se abre la impresión del **listado de ventas** en A4. Para volver a imprimir
-sólo el listado, abrí **Caja → Cierres de caja**, elegí el cierre y tocá
+Cuando Administración o Supervisión hace el **cierre de Recepción**, después del
+resumen de caja se abre la impresión del **listado de ventas** en A4. Si la cerró
+quien la atendía, o para volver a imprimir sólo el listado, abrí el aviso del
+cierre (o **Caja → Cierres de caja** y elegí el cierre) y tocá
 **Imprimir ventas**. Administración y Supervisión de esa boca también pueden
 consultar el informe en **Caja → Ventas de Recepción**. Elegí **Desde** y
 **Hasta** (ambas fechas incluidas) o usá **Hoy**, **Este mes** o **Mes anterior**.
@@ -338,23 +355,25 @@ pendiente. El descuento de haberes siempre queda pendiente de la departamental.
 - **Salir sin cerrar la caja**: «Cerrar sesión» no exige el cierre. El turno con ventas o
   movimientos queda abierto a nombre del usuario y lo recupera al volver a ingresar. Dejar
   el puesto o pasar a otra caja sigue exigiendo el cierre.
-- **Relevo sin cierre**: si alguien dejó una caja abierta, quien llega puede tomarla
+- **Tomar una caja abierta**: si alguien se fue sin cerrar, quien llega puede tomarla
   (`POST /sesion/puesto` con `relevo: true`, previa confirmación en pantalla). Un turno
-  vacío sólo se libera. Si tuvo ventas o movimientos se asienta un cierre temporal «por
-  relevo» (`predio_cierre.autorizacion = "RELEVO"`). Quien llega guarda todo el efectivo
-  en una única bolsa sin contar, con un ticket de identificación sin importe.
-  La caja queda en $ 0. Administración o Supervisión recibe la bolsa y hace el cierre
-  definitivo como con cualquier temporal. Las anulaciones pendientes frenan el relevo.
-  - Como nadie contó, ese cierre no guarda `efectivo_contado` ni `diferencia` (quedan
-    vacíos; `efectivo_ventas` es lo que debería haber en la bolsa). En el listado de
-    cierres figura como «Relevo sin cierre» y recién muestra «Contado» y «Diferencia»
-    cuando Administración recibe la bolsa: son lo recibido y su diferencia con lo esperado.
+  vacío sólo se libera. Si tuvo ventas o movimientos, quien llega cuenta el efectivo que
+  hay (`efectivo_contado`, a ciegas; sin ese dato responde 409 `FALTA_CONTAR`) y con ese
+  conteo queda cerrado el turno anterior (`predio_cierre.autorizacion = "RELEVO"`). Todo lo
+  contado sigue en la caja y es el saldo con el que arranca el turno nuevo: retirar dinero
+  es de Administración o Supervisión. Administración recibe el aviso con la diferencia. Las
+  anulaciones pendientes no dejan tomar la caja.
+  - Si se contó mal, el cierre se corrige con «Contar de nuevo» y cambia también el saldo
+    con el que arrancó el turno actual. Cuando ese turno ya se cerró, la diferencia quedó en
+    su cierre y el anterior no se toca (409 `CIERRE_POSTERIOR`).
+  - Los relevos anteriores a diciembre de 2026 no se contaban: quedaron como cierre temporal
+    y muestran «Contado» y «Diferencia» recién cuando Administración los completa.
   - No se le puede sacar la caja a quien la está usando: si su responsable registró una
     venta o un movimiento en los últimos 3 minutos y sigue con una sesión abierta, el
     pedido se rechaza con `CAJA_EN_USO` (dice desde qué hora se puede). Se destraba solo
     al pasar ese tiempo, o en el acto si el responsable cierra sesión. Administración y
     Supervisión, que pueden cerrar cualquier caja, no tienen ese freno.
-  - El relevo no pide autorización de un administrador a propósito: la idea es que quien
+  - No se pide autorización de un administrador a propósito: la idea es que quien
     llega pueda seguir cobrando. El resguardo es el registro (auditoría con los dos
     nombres, ticket y aviso inmediato a Administración), no un bloqueo.
 - **Cambio inicial**: al empezar, quien atiende declara con cuánto cambio arranca
@@ -399,15 +418,16 @@ pendiente. El descuento de haberes siempre queda pendiente de la departamental.
   auditoría guardan la conversión.
 - **Conteo de stock al cerrar la caja** (`lib/api/conteo.js`, tablas `predio_conteo` y
   `predio_conteo_item`): opcional, lo activa Administración en Sistema → Configuración con el
-  porcentaje del stock de la boca por cierre y la tolerancia en pesables. Antes del cierre
-  temporal el cajero cuenta a ciegas: la lista no trae lo que dice el sistema y, mientras el
+  porcentaje del stock de la boca por cierre y la tolerancia en pesables. Antes de cerrar la
+  caja el cajero cuenta a ciegas: la lista no trae lo que dice el sistema y, mientras el
   conteo está abierto, el stock, los movimientos y el disponible le responden 423
   `CONTEO_EN_CURSO` (la caja sigue vendiendo sin mostrar cantidades). Cada boca recorre todo su
   stock en rondas: no se repite un producto hasta contar todos. Las diferencias avisan
   (`CONTEO_DIFERENCIA`) a Administración —también en Mi AJB— y a Supervisión de la boca, que en
   Gestión → Productos y stock → Más → Conteos de stock ajusta cada una al conteo (movimiento
-  `AJUSTE_CONTEO` por la diferencia) o la mantiene con motivo. El cierre temporal exige el
+  `AJUSTE_CONTEO` por la diferencia) o la mantiene con motivo. El cierre del cajero exige el
   conteo enviado (409 `CONTEO_PENDIENTE`); si el turno se cierra sin contar, queda ANULADO.
+  Al anular un cierre y volver a abrir la caja, el conteo ya enviado sigue valiendo.
 - **Stock mínimo**: el aviso es para Administración y Supervisión de la boca; los cajeros ya
   no lo reciben (los avisos que tenían se cierran al volver a evaluar).
 - Capacidad remota `conteo-balanza-v1`: Mi AJB retiene las órdenes de conteos, venta por kilo,

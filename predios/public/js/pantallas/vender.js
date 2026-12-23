@@ -83,7 +83,7 @@
     c.appendChild(h("div.vender-cabecera",
       h("div.vender-titulo", h("h1.titulo-pagina", "Vender"),
         vista ? (puesto.variasCajas ? P.btn("Ver otra caja", { tipo: "secundario", icono: "caja", onclick: function () { P.ruta.ir("/vender?elegir=1"); } }) : null)
-          : P.btn(P.puedeGestionarCajas() ? "Cerrar caja" : "Cierre temporal", { tipo: "secundario", icono: "candado", onclick: function () { P.cerrarCaja(puesto.caja_id); } }))));
+          : P.btn("Cerrar caja", { tipo: "secundario", icono: "candado", onclick: function () { P.cerrarCaja(puesto.caja_id); } }))));
     if (vista) {
       c.appendChild(h("div.vender-vista", P.mensaje(h("div",
         h("strong", "Estás viendo " + puesto.boca + " · " + puesto.caja + " desde Mi AJB. "),

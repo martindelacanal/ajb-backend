@@ -2,7 +2,7 @@
 
 // Conteo de stock a ciegas al cerrar la caja.
 //
-// Si Administración lo activa (Sistema → Configuración), antes del cierre temporal el
+// Si Administración lo activa (Sistema → Configuración), antes de cerrar la caja el
 // cajero cuenta un porcentaje de los productos con stock en su boca. No ve lo que dice el
 // sistema: la lista sólo trae nombre, código y unidad, y mientras el conteo está abierto no
 // puede consultar el stock (exigirSinConteo). Cada boca recorre todo su stock en «rondas»:
@@ -110,7 +110,7 @@ function itemsParaCajero(t, ctx, conteoId) {
     WHERE i.predio_id = ? AND i.conteo_id = ? ORDER BY i.orden, i.id`, [ctx.pid, conteoId]);
 }
 
-// El cajero pide la lista al empezar el cierre temporal. Si ya la había pedido en este
+// El cajero pide la lista al empezar el cierre de caja. Si ya la había pedido en este
 // turno, recibe la misma: volver a abrir el cierre no cambia los productos.
 async function iniciarDeCierre(ctx) {
   if (puedeGestionarCajas(ctx) || ctx.usuario?.rol !== "CAJERO") return { requerido: false };
@@ -246,7 +246,7 @@ async function enviar(ctx) {
   });
 }
 
-// Antes del cierre temporal, el conteo del turno tiene que estar enviado.
+// Antes de que el cajero cierre la caja, el conteo del turno tiene que estar enviado.
 async function exigirConteoDelTurno(t, ctx, turno) {
   if (!turno || puedeGestionarCajas(ctx) || ctx.usuario?.rol !== "CAJERO") return;
   if (!opcionesConteo(await N.leerConfig(t, ctx)).activo) return;
@@ -254,7 +254,7 @@ async function exigirConteoDelTurno(t, ctx, turno) {
     [ctx.pid, turno.id]);
   if (c && c.estado !== "PENDIENTE") return;
   if (!c && !(await universo(t, ctx, turno.boca_id)).length) return;
-  throw U.error("Antes del cierre temporal contá los productos que te pide el sistema.", 409, { codigo: "CONTEO_PENDIENTE" });
+  throw U.error("Antes de cerrar la caja contá los productos que te pide el sistema.", 409, { codigo: "CONTEO_PENDIENTE" });
 }
 
 // Al cerrar o liberar un turno, el conteo que quedó sin enviar ya no se puede hacer.

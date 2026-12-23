@@ -138,10 +138,8 @@ test("dos usuarios compiten por una caja, el titular retoma su turno y el relevo
   assert.equal(estado.resumen.ventas_total, undefined);
   assert.deepEqual(estado.resumen.ventas_por_forma, [{ forma_pago: "QR", cantidad: 2, total: 50 }]);
   assert.equal((await llamar(responsable, "GET", "/config")).clave_del_dia, undefined);
-  // El cierre definitivo es del administrador, aunque el usuario tenga el permiso anterior.
-  await db.run("UPDATE predio_usuario SET puede_cerrar_caja=1 WHERE id=?", [responsable.usuario.id]);
-  const delegado = await autenticar(reingreso.token);
-  await assert.rejects(llamar(delegado, "POST", "/caja/cierre", { efectivo_contado: 15 }), { codigo: "CIERRE_SOLO_ADMIN" });
+  // Cierra quien atiende la caja o Administración: el que está esperando no puede.
+  await assert.rejects(llamar({ ...actores[otro], sesion: { ...actores[otro].sesion, boca_id: caja.boca_id, caja_id: caja.id } }, "POST", "/caja/cierre", { efectivo_contado: 15 }), { codigo: "SIN_TURNO" });
   const original = U.fechaHora;
   t.mock.method(U, "fechaHora", fecha => fecha ? original(fecha) : madrugada);
   const cierre = await llamar(ctx, "POST", "/caja/cierre", { caja_id: caja.id, efectivo_contado: 15, queda_en_caja: 15 });
@@ -161,7 +159,7 @@ test("un turno sin ventas ni movimientos se libera al salir o al cambiar de caja
   if (otra.boca_id !== caja.boca_id) await N.insertar(db, ctx, "predio_usuario_boca", { usuario_id: usuario, boca_id: otra.boca_id });
   await db.run("INSERT INTO predio_sesion(token_hash,usuario_id,creada) VALUES ('ana',?,'2026-11-07')", [usuario]);
   const ana = { ...ctx, usuario: { id: usuario, rol: "CAJERO", nombre: "Ana", bocas: [caja.boca_id, otra.boca_id] }, sesion: { token_hash: "ana" } };
-  // Entra sola a la caja (por ejemplo, al recargar después de su cierre temporal) y se va sin vender.
+  // Entra sola a la caja (por ejemplo, al recargar después de cerrarla) y se va sin vender.
   const primera = await llamar(ana, "POST", "/sesion/puesto", { boca_id: caja.boca_id, caja_id: caja.id });
   Object.assign(ana.sesion, primera.puesto);
   const segunda = await llamar(ana, "POST", "/sesion/puesto", { boca_id: otra.boca_id, caja_id: otra.id });

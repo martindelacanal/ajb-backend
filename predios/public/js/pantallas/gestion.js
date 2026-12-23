@@ -772,8 +772,8 @@
       function mostrarPermisos(v) {
         var supervisor = v === "SUPERVISOR";
         zonaBocas.hidden = permisos.hidden = v !== "CAJERO" && !supervisor;
-        ayudaCierre.textContent = supervisor ? "Puede operar y cerrar definitivamente las cajas de sus bocas." :
-          "Al terminar su turno hace un cierre temporal. Un administrador o supervisor lo confirma.";
+        ayudaCierre.textContent = supervisor ? "Puede operar, cerrar las cajas de sus bocas y anular un cierre mal hecho." :
+          "Al terminar su turno cuenta el efectivo y cierra la caja. No ve cuánto esperaba el sistema.";
         if (supervisor && !supervisorInicializado) {
           supervisorInicializado = recepcion.input.checked = anulacion.input.checked = true;
           checks.forEach(function (ch) { ch.input.checked = true; });

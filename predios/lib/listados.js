@@ -71,7 +71,7 @@ const CONCEPTOS_CAJA = [
   { valor: "VENTA", texto: "Venta en efectivo" },
   { valor: "ANULACION_VENTA", texto: "Anulación de venta" },
   { valor: "CIERRE_CAJA", texto: "Cierre de caja" },
-  { valor: "CIERRE_TEMPORAL", texto: "Cierre temporal (bolsas en custodia)" },
+  { valor: "CIERRE_TEMPORAL", texto: "Cierre temporal" },
   { valor: "INGRESO_DINERO", texto: "Ingreso de dinero" },
   { valor: "RETIRO_DINERO", texto: "Retiro de dinero" },
   { valor: "COBRO_LIQUIDACION", texto: "Cobro de liquidación" },
@@ -104,19 +104,22 @@ const TIPOS_PERMISO = [
 
 const SI_NO = [{ valor: "1", texto: "Sí" }, { valor: "0", texto: "No" }];
 
-const TIPOS_CIERRE = [
-  { valor: "DEFINITIVO", texto: "Definitivo" },
-  { valor: "PENDIENTE", texto: "Temporal · falta el definitivo" },
-  { valor: "TEMPORAL_CERRADO", texto: "Temporal · cerrado" },
-  { valor: "RELEVO_PENDIENTE", texto: "Relevo sin cierre · falta el definitivo" },
-  { valor: "RELEVO_CERRADO", texto: "Relevo sin cierre · cerrado" },
+const ESTADOS_CIERRE = [
+  { valor: "DEFINITIVO", texto: "Cerrado" },
+  { valor: "CORREGIDO", texto: "Corregido" },
+  { valor: "ANULADO", texto: "Anulado" },
+  { valor: "PENDIENTE", texto: "Por completar" },
 ];
+const CIERRE_CORREGIDO = "ci.efectivo_detalle LIKE '%\"correcciones\"%'";
+const ESTADO_CIERRE = `CASE WHEN ci.estado IN ('ANULADO', 'PENDIENTE') THEN ci.estado WHEN ${CIERRE_CORREGIDO} THEN 'CORREGIDO' ELSE 'DEFINITIVO' END`;
 
-// Un relevo sin cierre no tiene conteo propio: nadie contó el efectivo al tomar la caja.
-// En el listado, «Contado» y «Diferencia» muestran lo que recibió Administración al hacer
-// el cierre definitivo, y quedan vacíos mientras la bolsa está pendiente.
-const CONTADO_CIERRE = "CASE WHEN ci.autorizacion = 'RELEVO' THEN ci.recibido_ventas + COALESCE(ci.recibido_cambio, 0) ELSE ci.efectivo_contado END";
-const DIFERENCIA_CIERRE = "CASE WHEN ci.autorizacion = 'RELEVO' THEN ci.diferencia_recepcion ELSE ci.diferencia END";
+// Hasta diciembre de 2026, quien tomaba una caja abierta no contaba el efectivo: quedaba un
+// cierre temporal «por relevo» y lo contaba Administración al recibirlo. De esos, «Contado» y
+// «Diferencia» muestran lo recibido, y quedan vacíos mientras falte completarlos.
+const RELEVO_SIN_CONTAR = "ci.tipo = 'TEMPORAL' AND ci.autorizacion = 'RELEVO'";
+const CONTADO_CIERRE = `CASE WHEN ${RELEVO_SIN_CONTAR} THEN ci.recibido_ventas + COALESCE(ci.recibido_cambio, 0) ELSE ci.efectivo_contado END`;
+const DIFERENCIA_CIERRE = `CASE WHEN ${RELEVO_SIN_CONTAR} THEN ci.diferencia_recepcion ELSE ci.diferencia END`;
+const sumaDeCierres = (expr) => `SUM(CASE WHEN ci.estado = 'ANULADO' THEN 0 ELSE ${expr} END)`;
 
 // Autor de lo que vino del sistema anterior (creado_por): permite filtrarlo para revisarlo.
 const IMPORTADOR = "Sistema anterior (importación)";
@@ -970,11 +973,8 @@ L.cierres = {
     { clave: "boca", titulo: "Boca", expr: "b.nombre" },
     { clave: "caja", titulo: "Caja", expr: "c.nombre" },
     { clave: "usuario_nombre", titulo: "Cerró", expr: "ci.usuario_nombre", buscar: true },
-    { clave: "tipo", titulo: "Tipo", expr: `CASE WHEN ci.tipo = 'TEMPORAL' AND ci.autorizacion = 'RELEVO' AND ci.estado = 'PENDIENTE' THEN 'RELEVO_PENDIENTE'
-        WHEN ci.tipo = 'TEMPORAL' AND ci.autorizacion = 'RELEVO' THEN 'RELEVO_CERRADO'
-        WHEN ci.tipo = 'TEMPORAL' AND ci.estado = 'PENDIENTE' THEN 'PENDIENTE' WHEN ci.tipo = 'TEMPORAL' THEN 'TEMPORAL_CERRADO' ELSE 'DEFINITIVO' END`,
-      tipo: "opcion", opciones: TIPOS_CIERRE },
-    { clave: "definitivo_usuario_nombre", titulo: "Cierre definitivo", expr: "ci.definitivo_usuario_nombre", buscar: true },
+    { clave: "turno_usuario_nombre", titulo: "Turno de", expr: "ci.turno_usuario_nombre", buscar: true },
+    { clave: "estado", titulo: "Estado", expr: ESTADO_CIERRE, tipo: "opcion", opciones: ESTADOS_CIERRE },
     { clave: "ventas_cantidad", titulo: "Ventas", expr: "ci.ventas_cantidad", tipo: "int" },
     { clave: "ventas_total", titulo: "Vendido", expr: "ci.ventas_total", tipo: "money" },
     { clave: "saldo_esperado", titulo: "Efectivo esperado", expr: "ci.saldo_esperado", tipo: "money" },
@@ -982,6 +982,9 @@ L.cierres = {
     { clave: "diferencia", titulo: "Diferencia", expr: DIFERENCIA_CIERRE, tipo: "money", signo: true },
     { clave: "retiro", titulo: "Retiro", expr: "ci.retiro", tipo: "money" },
     { clave: "saldo", titulo: "Saldo", expr: "ci.queda_en_caja", tipo: "money" },
+    { clave: "definitivo_usuario_nombre", titulo: "Última revisión", expr: "ci.definitivo_usuario_nombre", buscar: true, oculta: true },
+    { clave: "observaciones", titulo: "Observaciones", expr: "ci.observaciones", buscar: true, oculta: true },
+    { clave: "motivo", titulo: "Motivo de la corrección", expr: "ci.observaciones_definitivo", buscar: true, oculta: true },
   ],
   filtros: [
     { clave: "boca", titulo: "Boca", tipo: "id", expr: "ci.boca_id", fuente: "bocas_venta" },
@@ -991,18 +994,18 @@ L.cierres = {
       opciones: [{ valor: "con", texto: "Con diferencia", sql: `${DIFERENCIA_CIERRE} <> 0` }, { valor: "sin", texto: "Sin diferencia", sql: `${DIFERENCIA_CIERRE} = 0` }],
     },
     {
-      clave: "tipo", titulo: "Tipo", tipo: "opciones",
-      opciones: [
-        { valor: "PENDIENTE", texto: "Temporales sin cierre definitivo", sql: "ci.tipo = 'TEMPORAL' AND ci.estado = 'PENDIENTE'" },
-        { valor: "TEMPORAL", texto: "Temporales ya cerrados", sql: "ci.tipo = 'TEMPORAL' AND ci.estado = 'CERRADO'" },
-        { valor: "DEFINITIVO", texto: "Definitivos", sql: "COALESCE(ci.tipo, 'DEFINITIVO') = 'DEFINITIVO'" },
-      ],
+      clave: "estado", titulo: "Estado", tipo: "opciones",
+      opciones: ESTADOS_CIERRE.map((e) => ({ ...e, sql: `${ESTADO_CIERRE} = '${e.valor}'` })),
     },
     { clave: "desde", titulo: "Desde", tipo: "desde", expr: "ci.fecha" },
     { clave: "hasta", titulo: "Hasta", tipo: "hasta", expr: "ci.fecha" },
   ],
   orden: { clave: "id", dir: "desc" },
-  totales: [{ clave: "ventas_total", expr: "SUM(ci.ventas_total)" }, { clave: "diferencia", expr: `SUM(${DIFERENCIA_CIERRE})` }, { clave: "retiro", expr: "SUM(ci.retiro)" }],
+  totales: [
+    { clave: "ventas_total", expr: sumaDeCierres("ci.ventas_total") },
+    { clave: "diferencia", expr: sumaDeCierres(DIFERENCIA_CIERRE) },
+    { clave: "retiro", expr: sumaDeCierres("ci.retiro") },
+  ],
 };
 
 const sqlConsumo = recepcion => `LEFT JOIN (SELECT afiliado_id,
@@ -1435,17 +1438,22 @@ function convertirValor(col, v) {
 
 // En «Mi caja» y «Mis ventas» se puede revisar cada operación. El saldo
 // acumulado, los totales y el CSV resumido permitirían ver el arqueo antes
-// de declarar las bolsas. Usar el mismo alcance al exportar y al mostrar.
+// de contar el efectivo. Usar el mismo alcance al exportar y al mostrar.
 function listadoPorRol(ctx, nombre, def) {
   if (ROLES_GESTION.includes(ctx.usuario?.rol)) return def;
   if (nombre === "ventas") return { ...def, totales: def.totales.filter(t => t.clave !== "total"), resumen: null };
   if (nombre !== "caja") return def;
   return {
     ...def,
-    // Las diferencias se asientan como OTROS al cerrar. En el relevo, el
-    // retiro automático no corresponde a una declaración de efectivo.
-    where: `NOT (m.concepto = 'OTROS' AND m.cierre_id IS NOT NULL AND m.fecha = ci.fecha
-        AND (ci.diferencia IS NULL OR ci.diferencia = CASE WHEN m.tipo = 'INGRESO' THEN m.importe ELSE -m.importe END))
+    // Las diferencias se asientan como OTROS al cerrar, y las correcciones posteriores
+    // también las revelan. En un relevo anterior, sin contar, el retiro automático no
+    // corresponde a una declaración de efectivo. De un cierre anulado no se muestra nada:
+    // los movimientos del turno volvieron a estar abiertos y lo demás es del arqueo.
+    where: `NOT (m.concepto = 'OTROS' AND m.cierre_id IS NOT NULL AND m.fecha >= ci.fecha
+        AND (ci.diferencia IS NULL OR m.observaciones LIKE '%cierre%'
+          OR ci.diferencia = CASE WHEN m.tipo = 'INGRESO' THEN m.importe ELSE -m.importe END))
+      AND NOT (m.concepto = 'CIERRE_CAJA' AND m.cierre_id IS NOT NULL AND COALESCE(m.observaciones, '') LIKE 'Corrección del retiro%')
+      AND (m.cierre_id IS NULL OR COALESCE(ci.estado, 'CERRADO') <> 'ANULADO')
       AND (m.concepto <> 'CIERRE_TEMPORAL' OR COALESCE(ci.autorizacion, '') <> 'RELEVO')`,
     columnas: def.columnas.filter(c => c.clave !== "saldo"), totales: [], resumen: null,
   };

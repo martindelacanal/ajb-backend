@@ -46,10 +46,10 @@ async function escenario(t) {
   return { db, admin, caja, otraBoca, post, get, turnoDe, supervisor, supervisorOtra, producto, mover };
 }
 
-async function cerrarTemporal(post, get, actor) {
+async function cerrarCaja(post, get, actor) {
   const previa = await get(actor, "/caja/cierre/previa");
-  return post(actor, "/caja/cierre/temporal", {
-    efectivo_ventas: 0, efectivo_cambio: 0,
+  return post(actor, "/caja/cierre", {
+    efectivo_contado: 0, queda_en_caja: 0,
     revision: previa.revision, turno_id: previa.turno.id, ultimo_cierre_id: previa.resumen.ultimo_cierre?.id ?? null,
   });
 }
@@ -107,7 +107,7 @@ test("conteo a ciego al cerrar: no muestra el stock, avisa diferencias a Supervi
   const busqueda = await get(ana, "/productos/buscar", { q: "Agua", venta: "1" });
   assert.equal(busqueda[0].stock_boca, null);
   assert.equal(busqueda[0].stock_oculto, true);
-  await assert.rejects(cerrarTemporal(post, get, ana), { codigo: "CONTEO_PENDIENTE" });
+  await assert.rejects(cerrarCaja(post, get, ana), { codigo: "CONTEO_PENDIENTE" });
 
   // Cuenta: uno con diferencia y, si salió el jamón, dentro de la tolerancia (2,48 kg ≈ 2,5 kg).
   const reales = { [agua.id]: 10, [gaseosa.id]: 6, [jamon.id]: 2.5, [queso.id]: 3 };
@@ -125,7 +125,7 @@ test("conteo a ciego al cerrar: no muestra el stock, avisa diferencias a Supervi
   assert.equal(JSON.parse(avisos[0].detalle).conteo_id, pedido.conteo.id);
   assert.ok((await get(ana, "/listados/stock")).filas.length > 0, "con el conteo enviado vuelve a ver el stock");
 
-  const cierre = await cerrarTemporal(post, get, ana);
+  const cierre = await cerrarCaja(post, get, ana);
   assert.equal((await db.get("SELECT cierre_id FROM predio_conteo WHERE id = ?", [pedido.conteo.id])).cierre_id, cierre.id);
   assert.equal((await get(admin, "/avisos")).conteos_diferencia, 1);
 

@@ -203,13 +203,21 @@ test("flujo completo del camping", async () => {
   const previa = await ok("GET", "/caja/cierre/previa", { token: cajero });
   assert.equal(previa.resumen.saldo_esperado, undefined);
   assert.equal((await ok("GET", "/caja/cierre/previa?caja_id=" + cajaProv, { token: admin })).resumen.saldo_esperado, 5600);
-  // El cierre definitivo solo se admite desde una sesión de administrador.
-  const soloCajero = await api("POST", "/caja/cierre", { token: cajero, cuerpo: { efectivo_contado: 5500 } });
-  assert.equal(soloCajero.status, 403);
-  assert.equal(soloCajero.json.codigo, "CIERRE_SOLO_ADMIN");
-  const intentoCierre = await api("POST", "/caja/cierre", { token: cajero, operacion: "cierre-cajero-403", cuerpo: { efectivo_contado: 5500, admin_usuario: "admin", admin_password: "secreto1" } });
-  assert.equal(intentoCierre.status, 403);
-  assert.equal(intentoCierre.json.codigo, "CIERRE_SOLO_ADMIN");
+  // Una página abierta desde antes de la actualización pide recargarla. Repetir el mismo
+  // cierre con la misma operación (se cortó la red) no lo hace dos veces.
+  const paginaVieja = await api("POST", "/caja/cierre/temporal", { token: cajero, cuerpo: { efectivo_ventas: 5000, efectivo_cambio: 500 } });
+  assert.equal(paginaVieja.status, 409);
+  assert.equal(paginaVieja.json.codigo, "PAGINA_ANTERIOR");
+  const delCajero = await ok("POST", "/caja/cierre", { token: cajero, operacion: "cierre-del-cajero", cuerpo: { efectivo_contado: 500, queda_en_caja: 0 } });
+  assert.equal(delCajero.diferencia, undefined, "cuenta a ciegas");
+  const repetido = await ok("POST", "/caja/cierre", { token: cajero, operacion: "cierre-del-cajero", cuerpo: { efectivo_contado: 500, queda_en_caja: 0 } });
+  assert.equal(repetido.id, delCajero.id);
+  // Contó $500 y había $5.600: Administración lo anula y la caja vuelve a estar abierta.
+  const { anulacion } = await ok("GET", `/caja/cierres/${delCajero.id}`, { token: admin });
+  assert.equal(anulacion.reabrir, true);
+  assert.equal((await api("POST", `/caja/cierres/${delCajero.id}/anular`, { token: cajero, cuerpo: { modo: "REABRIR", motivo: "Conté mal" } })).status, 403);
+  await ok("POST", `/caja/cierres/${delCajero.id}/anular`, { token: admin, cuerpo: { modo: "REABRIR", motivo: "Contó mal", revision: anulacion.revision } });
+  assert.equal((await ok("GET", "/caja/cierre/previa?caja_id=" + cajaProv, { token: admin })).resumen.saldo_esperado, 5600);
   const cierre = await ok("POST", "/caja/cierre", { token: admin, cuerpo: { caja_id: cajaProv, efectivo_contado: 5500, queda_en_caja: 500 } });
   assert.equal(cierre.diferencia, -100);
   const { caja } = await ok("GET", `/cajas/${cajaProv}`, { token: admin });
