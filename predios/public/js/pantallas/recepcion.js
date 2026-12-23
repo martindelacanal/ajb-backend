@@ -1255,7 +1255,7 @@
         var salieron = r.personas.some(function (p) { return p.entrada; }) && !presentes;
         var salidaReal = salieron ? r.personas.map(function (p) { return p.salida || ""; }).sort().pop() : null;
         var datosLiq = { total: r.precio_total, adicionales: lineas, cuenta: a, manual: r.manual,
-          detalleAlojamiento: [nombresRecursos(r) || r.servicio, fecha(r.fecha_inicio) + " al " + fecha(salidaReal || r.fecha_fin), (r.cantidad || r.personas.length) + " personas"].join(" · ") };
+          detalleAlojamiento: [nombresRecursos(r) || r.servicio, fecha(r.fecha_inicio) + " al " + fecha(salidaReal || r.fecha_fin), P.f.cuantos(r.cantidad || r.personas.length, "persona", "personas")].join(" · ") };
         var imprimir = P.btn("Imprimir liquidación", { tipo: salieron ? "primario" : "secundario", icono: "imprimir", onclick: function (e) {
           P.ejecutar(e.currentTarget, function () { return P.imprimirComprobanteEstadia(Object.assign({ reserva: r, empresa: d.empresa, predio: (P.estado.sesion.predio || {}).nombre }, datosLiq)); }).catch(function () {});
         } });

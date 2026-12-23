@@ -79,7 +79,7 @@
           if (elegido !== productoConsultado || origen.value !== origenConsultado) return;
           elegido.disponible = x.cantidad;
           disponible.textContent = x.insumo
-            ? "Disponible en " + nombreOrigen + ": " + P.f.cantidad(x.cantidad, elegido.receta && elegido.receta.unidad) + " de «" + x.insumo.nombre + "» (unas " + P.f.entero(Math.floor(x.cantidad * x.insumo.rendimiento)) + " porciones)"
+            ? "Disponible en " + nombreOrigen + ": " + P.f.cantidad(x.cantidad, elegido.receta && elegido.receta.unidad) + " de «" + x.insumo.nombre + "» (alcanza para " + P.f.cuantos(Math.floor(x.cantidad * x.insumo.rendimiento), "porción", "porciones") + ")"
             : "Disponible en " + nombreOrigen + ": " + P.f.cantidad(x.cantidad, elegido.unidad);
           disponible.style.color = x.cantidad <= 0 ? "var(--error)" : "";
         }).catch(function () { disponible.textContent = ""; });
@@ -140,7 +140,7 @@
           h("tbody", lineas.map(function (l, i) {
             var falta = l.disponible !== undefined && l.cantidad > l.disponible;
             return h("tr", h("td", h("strong", l.producto.nombre), l.producto.receta ? h("div.texto-3.chico", "Se manda «" + l.producto.receta.nombre + "»") : null),
-              h("td.der", l.porciones ? P.f.numero(l.cantidad) + " porciones" : P.f.cantidad(l.cantidad, unidadDeLinea(l))),
+              h("td.der", l.porciones ? P.f.numero(l.cantidad) + (Number(l.cantidad) === 1 ? " porción" : " porciones") : P.f.cantidad(l.cantidad, unidadDeLinea(l))),
               h("td.der" + (falta ? ".negativo" : ""), l.disponible === undefined ? "—" : P.f.cantidad(l.disponible, unidadDeLinea(l)) + (falta ? " (no alcanza)" : "")),
               h("td.acciones", P.btn("", { tipo: "texto", chico: true, icono: "cerrar", etiqueta: "Quitar", onclick: function () { lineas.splice(i, 1); pintar(); } })));
           }))));

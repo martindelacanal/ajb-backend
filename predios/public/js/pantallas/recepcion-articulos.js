@@ -35,7 +35,7 @@
         return { movimiento_id: pago.id, caja_id: caja2.value };
       };
     } else {
-      var dia = input(P.hoy() < linea.fecha_hasta ? P.hoy() : linea.fecha_hasta, "date");
+      var dia = input(P.hoy(), "date");
       dia.max = P.hoy();
       dia.min = linea.fecha_desde;
       titulo = (accion === "DEVOLVER" ? "Registrar devolución · " : "Quitar devolución · ") + linea.nombre;

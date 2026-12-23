@@ -230,7 +230,7 @@
         function mostrarConsumo() {
           var rinde = Number(rendimiento.value);
           ayuda.textContent = Number.isInteger(rinde) && rinde > 0 && rinde <= 1000
-            ? "Consumo estimado por porción: " + P.f.numero(1 / rinde) + " unidades del insumo."
+            ? "Consumo estimado por porción: " + P.f.numero(1 / rinde) + (rinde === 1 ? " unidad" : " unidades") + " del insumo."
             : "Estimá cuántas porciones de este tamaño salen de una unidad del insumo.";
         }
         rendimiento.addEventListener("input", mostrarConsumo);
@@ -246,7 +246,7 @@
       var almacenInicial = editar ? null : datos.filter(function (b) { return b.es_almacen; })[0];
       // Sólo las bocas que guardan stock (las de destino no venden ni entregan).
       var bocasConStock = editar ? [] : datos.filter(function (b) { return b.es_origen || b.es_almacen; });
-      var bocaStock = editar ? null : P.select(bocasConStock.map(function (b) { return { valor: b.valor, texto: b.texto + (b.es_almacen ? " (proveeduría)" : "") }; }),
+      var bocaStock = editar ? null : P.select(bocasConStock.map(function (b) { return { valor: b.valor, texto: b.texto + (b.es_almacen ? " (recibe las compras)" : "") }; }),
         almacenInicial ? almacenInicial.valor : (bocasConStock[0] ? bocasConStock[0].valor : ""));
       var perecedero = P.check("Es perecedero", Number(p.perecedero) === 1, null, function (v) {
         zonaVence.hidden = !v;
@@ -313,8 +313,8 @@
         h("div.grilla.grilla-2", P.campo("Nombre", nombre, { requerido: true }), P.campo("Código de barras o interno (opcional)", codigo)),
         h("div.grilla.grilla-2", P.campo("Se vende", unidad, { ayuda: "Por peso: stock, compras y traspasos en kilos; en la caja se escanea la etiqueta de la balanza o se escribe el peso." }), zonaPlu),
         h("div.grilla.grilla-2", P.campo("Destino del producto", h("div", destino, ayudaDestino)),
-          P.campo(editar ? "Cantidad en proveeduría (ajuste)" : "Cantidad inicial", cantidad, { ayuda: editar ? "Si la cambiás, queda registrado como ajuste manual." : "Stock con el que arranca. Un alquiler por día puede quedar en 0." })),
-        editar ? null : P.campo("Boca donde queda la cantidad inicial", bocaStock, { ayuda: "Normalmente la proveeduría, que recibe las compras. Elegí otra (por ejemplo, Recepción) para cargarle el stock directo, sin traspaso." }),
+          P.campo(editar ? "Cantidad en " + nombreAlmacenDe(detalle) + " (ajuste)" : "Cantidad inicial", cantidad, { ayuda: editar ? "Si la cambiás, queda registrado como ajuste manual." : "Stock con el que arranca. Un alquiler por día puede quedar en 0." })),
+        editar ? null : P.campo("Boca donde queda la cantidad inicial", bocaStock, { ayuda: "Normalmente la que recibe las compras. Elegí otra (por ejemplo, Recepción) para cargarle el stock directo, sin traspaso." }),
         zonaReceta,
         h("div.grilla.grilla-2",
           P.campo("Precio de compra", h("div.campo-con-prefijo", h("span", "$"), sufijosPorKilo[0], compra)),
@@ -418,7 +418,7 @@
             // Guardar nombre, stock u otros datos no debe cambiar un precio ya fijado.
             if (!precioIntervenido) { delete cuerpo.precio_compra; delete cuerpo.margen; delete cuerpo.precio_venta_manual; }
           }
-          // La boca viaja sólo si no es la proveeduría: así un alta común no espera a una notebook sin actualizar.
+          // La boca viaja sólo si no es la que recibe las compras: así un alta común no espera a una notebook sin actualizar.
           if (!editar && cuerpo.cantidad_almacen > 0 && bocaStock.value && !(almacenInicial && Number(bocaStock.value) === Number(almacenInicial.valor))) {
             cuerpo.boca_stock_id = Number(bocaStock.value);
           }
@@ -436,11 +436,9 @@
       return m;
     }).catch(P.error);
   };
-  function stockAlmacenDe(detalle) {
-    if (!detalle) return 0;
-    var fila = detalle.stock.filter(function (s) { return Number(s.es_almacen) === 1; })[0];
-    return fila ? Number(fila.cantidad) : 0;
-  }
+  function almacenDe(detalle) { return detalle ? detalle.stock.filter(function (s) { return Number(s.es_almacen) === 1; })[0] : null; }
+  function stockAlmacenDe(detalle) { var fila = almacenDe(detalle); return fila ? Number(fila.cantidad) : 0; }
+  function nombreAlmacenDe(detalle) { var fila = almacenDe(detalle); return fila ? fila.boca : "la boca que recibe las compras"; }
 
   P.ruta.registrar(/^\/gestion\/productos$/, function (c) {
     P.solapasGestion(c, "/gestion/productos");
@@ -593,9 +591,9 @@
     var nombre = P.input({ valor: base.nombre, max: 80 });
     var sentidoInicial = editar ? (Number(base.es_origen) && Number(base.es_destino) ? "AMBOS" : Number(base.es_origen) ? "ORIGEN" : "DESTINO") : "AMBOS";
     var sentido = P.segmentado([{ valor: "ORIGEN", texto: "Sólo origen" }, { valor: "DESTINO", texto: "Sólo destino" }, { valor: "AMBOS", texto: "Origen y destino" }], sentidoInicial);
-    var esProveeduria = Number(base.es_almacen) === 1;
-    var almacen = P.check("Usar como proveeduría", esProveeduria, esProveeduria ? "Esta boca recibe las compras. Para cambiarla, elegí otra boca como proveeduría." : "Recibirá el stock de las nuevas compras y reemplazará a la proveeduría actual.");
-    almacen.input.disabled = esProveeduria;
+    var recibeCompras = Number(base.es_almacen) === 1;
+    var almacen = P.check("Recibe las compras", recibeCompras, recibeCompras ? "El stock de cada compra entra en esta boca. Para cambiarla, marcá esta opción en otra boca." : "El stock de las próximas compras va a entrar acá, en lugar de la boca que lo recibe hoy.");
+    almacen.input.disabled = recibeCompras;
     var margen = P.input({ inputmode: "decimal", valor: valorEditable(base.margen_venta), placeholder: "Usar precio general" });
     var desc = P.input({ valor: base.descripcion, max: 255, placeholder: "Opcional" });
     var activo = P.check("Boca activa", editar ? Number(base.activo) === 1 : true);

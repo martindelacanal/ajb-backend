@@ -1003,7 +1003,7 @@
         var tabla = h("table.tabla", thead, tbody);
         if (datos.totales) {
           tabla.appendChild(h("tfoot", h("tr", sel ? h("td") : null, cols.map(function (c, i) {
-            if (i === 0) return h("td", "Total (" + P.f.entero(datos.total) + ")");
+            if (i === 0) return h("td.sin-corte", "Total (" + P.f.entero(datos.total) + ")");
             if (c.clave in datos.totales) return h("td" + (ALINEA_DERECHA.indexOf(c.tipo) >= 0 ? ".der" : ""), P.formatoCelda(c, datos.totales[c.clave]));
             return h("td");
           }).concat(opciones.acciones ? [h("td.acciones")] : []))));

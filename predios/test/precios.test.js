@@ -126,7 +126,7 @@ test("la caja usa su margen, respeta una excepción de 0% y vuelve a heredar al 
   assert.ok((await db.all("SELECT DISTINCT op FROM predio_outbox WHERE tabla = 'predio_producto_margen_boca'")).some(f => f.op === "D"));
 });
 
-test("cambiar la proveeduría direcciona las compras y una nueva siembra de Miramar respeta la elección", async (t) => {
+test("cambiar la boca que recibe las compras las direcciona y una nueva siembra de Miramar respeta la elección", async (t) => {
   const { db, ctx, boca, crear, llamar } = await datos(t);
   const anterior = await N.bocaAlmacen(db, ctx);
   assert.equal(anterior.nombre, "Almacén");
@@ -135,7 +135,7 @@ test("cambiar la proveeduría direcciona las compras y una nueva siembra de Mira
   const factura = { proveedor_id: prov.id, factura: "F-3", fecha_factura: "2026-11-01", total_factura: 100,
     items: [{ producto_id: prod.id, cantidad: 1, precio_unitario: 100 }] };
   await llamar("PUT", `/bocas/${boca.id}`, { es_almacen: true });
-  await assert.rejects(llamar("POST", "/compras", { ...factura, boca_id: anterior.id }), /proveeduría/);
+  await assert.rejects(llamar("POST", "/compras", { ...factura, boca_id: anterior.id }), /Las compras entran en Proveeduría/);
   await assert.rejects(llamar("PUT", `/bocas/${boca.id}`, { activo: 0 }), /otra boca/);
   await db.tx(tx => sembrarPredio(tx, ctx, "MIRAMAR"));
   const compra = await llamar("POST", "/compras", factura);

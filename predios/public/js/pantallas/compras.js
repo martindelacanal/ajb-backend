@@ -99,7 +99,7 @@
 
   // ------------------------------------------------------------------ nueva compra
   function formulario(c, detalle) {
-    if (!puedeComprar()) { c.appendChild(P.vacio("candado", "Las compras las carga la proveeduría o un administrador", "")); return; }
+    if (!puedeComprar()) { c.appendChild(P.vacio("candado", "Las compras las carga quien atiende la boca que las recibe, o un administrador", "")); return; }
     var compra = detalle && detalle.compra;
     var CLAVE = compra ? null : "predio.compra-borrador";
     var anterior = P.continuidad.datosPantalla();
@@ -123,11 +123,13 @@
     }
     function guardar() { try { if (CLAVE) sessionStorage.setItem(CLAVE, JSON.stringify(estado)); } catch (e) { /* nada */ } }
 
-    var destinoStock = h("div.texto-3");
+    // Se nombra la boca: puede haber otra que se llame «Proveeduría» y que no reciba las compras.
+    var destinoStock = h("div.texto-3"), recibe = "la boca que recibe las compras";
     if (compra) destinoStock.textContent = "Stock recibido en " + compra.boca + ". Sólo se aplicará la diferencia de cantidades.";
     else P.opciones("bocas", true).then(function (bocas) {
       var destino = bocas.find(function (boca) { return boca.es_almacen; });
-      destinoStock.textContent = destino ? "Proveeduría que recibe el stock: " + destino.texto : "Falta elegir la proveeduría en Gestión → Bocas y cajas.";
+      if (destino) recibe = destino.texto;
+      destinoStock.textContent = destino ? "El stock entra en " + recibe + "." : "Falta elegir qué boca recibe las compras, en Gestión → Bocas y cajas.";
     }).catch(P.error);
     c.appendChild(h("div.pagina-cabecera", h("div",
       h("a.volver", { href: "#/compras" }, P.icono("volver"), "Compras"),
@@ -349,7 +351,7 @@
         titulo: compra ? "Guardar la recepción corregida" : "Recibir mercadería sin factura definitiva",
         reanudar: { id: "compra-revision-temporal" },
         contenido: P.mensaje(compra ? "Se ajustará el stock por las unidades que agregaste o quitaste. La compra seguirá temporal."
-          : "El stock de estos productos quedará disponible en la proveeduría. Podés reemplazar los renglones y completar la factura más adelante."),
+          : "El stock de estos productos quedará disponible en " + recibe + ". Podés reemplazar los renglones y completar la factura más adelante."),
         acciones: [P.btn("Volver", { tipo: "secundario", onclick: function () { m.cerrar(); } }),
           P.btn("Confirmar recepción temporal", { tipo: "primario", onclick: function (ev) { enviar(ev.currentTarget, null, m); } })],
       });
@@ -403,7 +405,7 @@
             redondeo: aceptarRedondeo && aceptarRedondeo.input.checked ? diferencia : null,
           };
         } },
-        subtitulo: (compra ? "El stock se ajustará sólo por las diferencias con la recepción anterior." : "El stock ingresa a la proveeduría.") + " Marcá los precios que deban cambiar en caja.",
+        subtitulo: (compra ? "El stock se ajustará sólo por las diferencias con la recepción anterior." : "El stock entra en " + recibe + ".") + " Marcá los precios que deban cambiar en caja.",
         contenido: h("div.columna",
           diferencia ? P.mensaje("Suma de productos: " + P.f.pesos(suma()) + ". Total facturado: " + P.f.pesos(total) + ". Redondeo: " + P.f.pesos(diferencia) + ".", "aviso") : null,
           aceptarRedondeo,

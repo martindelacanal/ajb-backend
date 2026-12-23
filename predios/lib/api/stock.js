@@ -73,7 +73,7 @@ async function lineasFisicas(t, ctx, lineas) {
 function notaPorciones(observaciones, porciones) {
   if (!porciones.length) return observaciones;
   const nota = porciones.map((x) => x.porciones != null
-    ? `${x.porciones} porciones de ${x.producto} = ${x.cantidad} de ${x.insumo}`
+    ? `${x.porciones} ${x.porciones === 1 ? "porción" : "porciones"} de ${x.producto} = ${x.cantidad} de ${x.insumo}`
     : `${x.producto}: se mandan ${x.cantidad} de ${x.insumo}`).join("; ");
   return [observaciones, nota].filter(Boolean).join(" · ").slice(0, 255);
 }

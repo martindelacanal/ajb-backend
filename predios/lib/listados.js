@@ -1199,7 +1199,7 @@ L.bocas = {
     { clave: "nombre", titulo: "Boca", expr: "b.nombre", buscar: true },
     { clave: "es_origen", titulo: "Origen", expr: "b.es_origen", tipo: "bool" },
     { clave: "es_destino", titulo: "Destino", expr: "b.es_destino", tipo: "bool" },
-    { clave: "es_almacen", titulo: "Proveeduría", expr: "b.es_almacen", tipo: "bool" },
+    { clave: "es_almacen", titulo: "Recibe las compras", expr: "b.es_almacen", tipo: "bool" },
     { clave: "margen_venta", titulo: "Margen de venta", expr: "b.margen_venta", tipo: "pct" },
     { clave: "cajas", titulo: "Cajas", expr: "COALESCE(c.cajas, 0)", tipo: "int" },
     { clave: "activo", titulo: "Activa", expr: "b.activo", tipo: "bool" },
