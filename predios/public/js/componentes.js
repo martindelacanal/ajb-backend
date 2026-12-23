@@ -548,7 +548,7 @@
       placeholder: "Escaneá el código o escribí el nombre del producto",
       elegirUnico: false,
       buscar: function (texto) {
-        return P.get("/productos/buscar" + P.qs({ q: texto, boca_id: opciones.bocaId ? opciones.bocaId() : null, venta: opciones.venta ? 1 : null,
+        return P.get("/productos/buscar" + P.qs({ q: texto, boca_id: opciones.bocaId ? opciones.bocaId() : null, venta: opciones.venta ? 1 : null, contexto: opciones.contexto || null,
           // Vista de una caja desde el sistema general: el servidor responde con lo que se vende en esa caja.
           vista_caja: opciones.vistaCaja ? opciones.vistaCaja() : null })).then(function (r) {
           return r.filter(function (p) {

@@ -101,6 +101,13 @@ test("flujo completo del camping", async () => {
   await ok("POST", "/sesion/clave", { token: cajero, cuerpo: { actual: "clave12", nueva: "Personal-proveeduria" } });
   await ok("POST", "/sesion/puesto", { token: cajero, cuerpo: { boca_id: proveeduria, caja_id: cajaProv } });
 
+  // Para pedir, el cajero encuentra los productos de la boca de origen aunque no sea suya.
+  const aPedir = (await ok("GET", `/productos/buscar?q=${prod.codigo || "7790001"}&boca_id=${almacen}&contexto=pedido`, { token: cajero })).find((x) => x.id === prod.id);
+  assert.ok(aPedir, "el producto de Almacén se puede elegir en el pedido");
+  assert.equal(aPedir.stock_boca, (await ok("GET", `/stock/disponible?boca_id=${almacen}&producto_id=${prod.id}`, { token: cajero })).cantidad);
+  assert.equal(aPedir.precio_compra, undefined, "el pedido no muestra costos");
+  assert.equal((await api("GET", `/productos/buscar?q=7790001&boca_id=${almacen}`, { token: cajero })).status, 403, "fuera del pedido, cada uno ve sus bocas");
+
   // Solicitud: sin autorización -> 403; con la contraseña del administrador en la PC -> ok
   const sinAut = await api("POST", "/solicitudes", { token: cajero, cuerpo: { boca_origen_id: almacen, boca_destino_id: proveeduria, lineas: [{ producto_id: prod.id, cantidad: 5 }] } });
   assert.equal(sinAut.status, 403);

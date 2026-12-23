@@ -66,7 +66,7 @@
       var combo = P.comboProducto({
         abrirAlEnfocar: false,
         placeholder: "Escaneá (también la etiqueta de la balanza) o buscá el producto",
-        bocaId: function () { return Number(origen.value); }, mostrarStock: true,
+        bocaId: function () { return Number(origen.value); }, contexto: "pedido", mostrarStock: true,
         alCambiarTexto: function () { elegido = null; disponible.textContent = ""; prepararCantidad(); },
         alElegir: function (o) { elegido = o.dato; prepararCantidad(); mostrarDisponible(); cantidad.focus(); cantidad.select(); },
       });

@@ -151,7 +151,11 @@ async function buscarProductos(ctx) {
       // producto de código parecido como si el escaneo no hubiera encontrado nada.
       if (["SIN_PRECIO", "SIN_STOCK", "CODIGO_DUPLICADO"].includes(puntual.estado)) return [];
     }
-  } else if (bocaId) exigirBoca(ctx, bocaId);
+  } else if (bocaId && ctx.query.contexto !== "pedido") {
+    // Para pedir productos se busca en la boca de origen (casi siempre Almacén), que no suele ser
+    // una boca propia. Muestra lo mismo que «Disponible en origen» (GET /stock/disponible).
+    exigirBoca(ctx, bocaId);
+  }
   const db = ctx.db;
   const params = [bocaId || -1, ctx.pid];
   const enCaja = soloVenta || catalogoAviso;
