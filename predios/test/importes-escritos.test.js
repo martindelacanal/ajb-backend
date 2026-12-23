@@ -68,6 +68,14 @@ test("importes y cantidades se leen como los escribe la gente", () => {
   assert.ok(Number.isNaN(P.cantidadDe("doce", null)));
 });
 
+test("una cuenta con plata a favor no se lee como una deuda", () => {
+  const { P } = pantalla();
+  assert.equal(P.f.saldo(-90000), "$ 90.000,00 a favor");
+  assert.equal(P.f.saldo("-1250.5"), "$ 1.250,50 a favor");
+  assert.equal(P.f.saldo(8000), "$ 8.000,00");
+  assert.equal(P.f.saldo(0), "$ 0,00");
+});
+
 test("saldo de apertura y ajuste guardan veinte mil pesos cuando se escribe 20.000", async () => {
   const s = pantalla();
   s.cargar("pantallas/caja.js");

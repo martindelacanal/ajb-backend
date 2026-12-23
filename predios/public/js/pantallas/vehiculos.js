@@ -307,8 +307,8 @@
         h("div.columna.vehiculo-resumen", h("div.fila-separada", h("h3", "Deuda de la reserva"), chipDeuda(deuda)),
           deuda.desactualizada ? P.mensaje("El saldo está pendiente de verificación. Consultá con recepción antes de autorizar la salida.", "aviso") : null,
           deuda.replicada && deuda.ultima_sincronizacion ? h("p.texto-2.chico", "Última actualización de consumos: " + P.f.fechaHora(deuda.ultima_sincronizacion)) : null,
-          h("div.rec-grid", P.dato("Saldo de alojamiento", deuda.reserva == null ? "Sin verificar" : P.f.pesos(deuda.reserva)),
-            P.dato("Saldo de consumos", deuda.consumos == null ? "Sin verificar" : P.f.pesos(deuda.consumos))),
+          h("div.rec-grid", P.dato("Saldo de alojamiento", deuda.reserva == null ? "Sin verificar" : P.f.saldo(deuda.reserva)),
+            P.dato("Saldo de consumos", deuda.consumos == null ? "Sin verificar" : P.f.saldo(deuda.consumos))),
           movimientos("Movimientos recientes", deuda.detalle),
           movimientos("Traslados entre integrantes", deuda.traspasos))),
       acciones: [
