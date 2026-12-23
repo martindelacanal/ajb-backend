@@ -121,8 +121,17 @@
         prepararCantidad();
         pintar();
         combo.foco();
+        return true;
       }
       cantidad.addEventListener("keydown", function (ev) { if (ev.key === "Enter") { ev.preventDefault(); agregar(); } });
+      // Escanear el siguiente con el cursor en la cantidad: suma el que estaba y sigue con el nuevo.
+      var dejarDeLeer = P.lectorCodigos(function (leido, lectura) {
+        if (P.ventanasAbiertas().pop() !== m || lectura.admiteTexto) return false;
+        lectura.deshacer();
+        if (!elegido || agregar()) combo.leer(leido);
+        else P.aviso("Revisá la cantidad y volvé a escanear el producto.", "error");
+        return true;
+      });
       function unidadDeLinea(l) { return l.producto.receta ? l.producto.receta.unidad : l.producto.unidad; }
       function pintar() {
         P.vaciar(lista);
@@ -143,6 +152,7 @@
         titulo: esTraspaso ? "Traspaso entre bocas" : "Pedir productos",
         subtitulo: esTraspaso ? "Mueve el stock en el momento: queda despachado y recibido." : "El producto sale de la boca de origen y llega a la de destino. Origen lo despacha; destino confirma que lo recibió.",
         ancho: "ancha",
+        alCerrar: function () { dejarDeLeer(); },
         contenido: h("div.columna",
           h("div.grilla.grilla-2", P.campo("Sale de (boca de origen)", origen), P.campo("Llega a (boca de destino)", destino)),
           h("div.fila-campos", P.campo("Producto", h("div", combo.el, disponible), { clase: "crece" }), P.campo("Cantidad", h("div", h("div.fila.cantidad-con-unidad", cantidad, zonaUnidad), ayudaCantidad)),
@@ -191,8 +201,16 @@
       var motivo = alta ? P.select([{ valor: "DONACION", texto: "Donación" }, { valor: "RECUENTO", texto: "Diferencia de recuento" }, { valor: "OTROS", texto: "Otro motivo" }], "DONACION") : P.select(MOTIVOS, "VENCIMIENTO");
       var obs = P.input({ max: 250, placeholder: alta ? "Ej.: caja donada por un proveedor" : "Ej.: botella rota en el traslado" });
       boca.addEventListener("change", function () { elegido = null; disp.textContent = ""; combo.limpiar(); });
+      // Un código leído con el cursor en la cantidad cambia el producto, no la cantidad.
+      var dejarDeLeer = P.lectorCodigos(function (leido, lectura) {
+        if (P.ventanasAbiertas().pop() !== m || lectura.admiteTexto) return false;
+        lectura.deshacer();
+        combo.leer(leido);
+        return true;
+      });
       var m = P.modal({
         titulo: alta ? "Sumar stock" : "Bajar stock",
+        alCerrar: dejarDeLeer,
         subtitulo: alta ? "Indicá cuántas unidades ingresaron a la boca." : "Para productos que se rompieron, vencieron o se usaron como materia prima o insumo.",
         contenido: h("div.columna", P.campo("Boca", boca), P.campo("Producto", h("div", combo.el, disp)), P.campo("Cantidad", cantidad, { ayuda: "Ej.: 0,5 para media unidad." }), P.campo("Motivo", motivo), P.campo("Observaciones", obs)),
         acciones: [P.btn("Cancelar", { onclick: function () { m.cerrar(); } }), P.btn(alta ? "Registrar alta" : "Dar de baja", { tipo: alta ? "primario" : "peligro-lleno", icono: alta ? "mas" : "baja", onclick: function (ev) {

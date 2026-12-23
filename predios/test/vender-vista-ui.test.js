@@ -20,17 +20,22 @@ const BOCAS = [
     cajas: [{ caja_id: 7, caja: "Caja 1", imprimir_comanda: true, ocupante: "Adrián", ocupada_desde: "2026-12-10 08:15:00" }] },
 ];
 const GASEOSA = { id: 11, nombre: "Gaseosa cola", codigo: "7790001000012", precio_venta: 1500, destino: "VENTA_DIRECTA", unidad: null, stock_boca: 6, exacto: true };
+const QUESO = { id: 12, nombre: "Queso cremoso", codigo: "2000120", precio_venta: 12900, destino: "VENTA_DIRECTA", unidad: "KG", stock_boca: 6 };
+const ETIQUETA_QUESO = "2000120003509"; // 350 g de queso
 const AFILIADO_SIN_DNI = { id: 19, dni: null, legajo: "114", nombre: "Pablo Lago", disponible: 1000000, habilitado_descuento: true };
 
 function pantalla({ modo, rol = "ADMIN", puesto = null, gestionaReservas = false }) {
   const pedidos = [], escrituras = [], ventanas = [], avisos = [], navegaciones = [], rutas = [], teclado = [];
-  let limpiezas = [], documento, contenedor = null;
+  const abiertas = [];
+  let limpiezas = [], documento, contenedor = null, reloj = 1000;
   class Elemento {
     constructor(tag, clases = []) {
       this.tag = tag; this.clases = clases; this.hijos = []; this.attrs = {}; this.events = {}; this.style = {};
       this.value = ""; this.hidden = false; this.disabled = false; this.offsetParent = {}; this.scrollHeight = 100;
       this.classList = { add: (...n) => this.clases.push(...n), remove: (...n) => { this.clases = this.clases.filter((c) => !n.includes(c)); }, contains: (n) => this.clases.includes(n) };
     }
+    get tagName() { return this.tag.toUpperCase(); }
+    dispatchEvent(ev) { this.disparar(ev.type); }
     get isConnected() { for (let n = this; n; n = n.padre) if (n === documento.body) return true; return false; }
     get className() { return this.clases.join(" "); }
     set className(v) { this.clases = String(v).split(" ").filter(Boolean); }
@@ -110,7 +115,11 @@ function pantalla({ modo, rol = "ADMIN", puesto = null, gestionaReservas = false
       pedidos.push(url);
       if (url === "/ventas/puestos") return JSON.parse(JSON.stringify(BOCAS));
       if (url.startsWith("/ventas/alquileres")) return { habilitado: true, fecha: "2026-12-10", productos: [{ id: 21, nombre: "Cabaña para 4", codigo: null, precio_venta: 30000, existentes: 2, ocupados: 0, libres: 2 }] };
-      if (url.startsWith("/productos/buscar")) return [{ ...GASEOSA }];
+      if (url.startsWith("/productos/buscar")) {
+        const q = new URLSearchParams(url.split("?")[1]).get("q");
+        return q === GASEOSA.codigo ? [{ ...GASEOSA }] : q === QUESO.codigo ? [{ ...QUESO, exacto: true }] :
+          q === ETIQUETA_QUESO ? [{ ...QUESO, exacto: true, etiqueta: q, peso: 0.35 }] : [];
+      }
       if (url === "/afiliados/buscar?q=114&identificacion=1") return { resultados: [{ ...AFILIADO_SIN_DNI }] };
       if (url.startsWith("/afiliados/buscar")) return { resultados: url.includes("q=L-77&") ?
         [{ id: 17, dni: "30111222", legajo: "L-77", nombre: "Ana Pérez", disponible: 2000, habilitado_descuento: true }] : [] };
@@ -120,13 +129,21 @@ function pantalla({ modo, rol = "ADMIN", puesto = null, gestionaReservas = false
     post: async (url, cuerpo) => { escrituras.push({ url, cuerpo }); return { id: 9, total: 1500, vuelto: 0, imprimir_comanda: true }; },
     error: (e) => avisos.push("error: " + e.message), aviso: (texto) => avisos.push(texto), icono: () => h("svg"),
     btn(texto, opciones = {}) { const b = h("button", { onclick: opciones.onclick, class: "btn" }, texto || opciones.etiqueta || ""); b.texto = texto || opciones.etiqueta || ""; return b; },
-    modal(opciones) { ventanas.push(opciones); return { cerrar: (v) => opciones.alCerrar && opciones.alCerrar(v) }; },
+    modal(opciones) {
+      const v = { ventana: { contains: (n) => opciones.contenido.contains(n) }, cerrar: (motivo) => {
+        if (abiertas.includes(v)) abiertas.splice(abiertas.indexOf(v), 1);
+        if (opciones.alCerrar) opciones.alCerrar(motivo);
+      } };
+      ventanas.push(opciones); abiertas.push(v);
+      return v;
+    },
+    ventanasAbiertas: () => abiertas.slice(),
     confirmar: async () => true,
     ejecutar: (boton, fn) => { if (boton) boton.disabled = true; return Promise.resolve().then(fn).finally(() => { if (boton) boton.disabled = false; }); },
     cerrarCaja() {}, imprimirTicket: async () => {},
   };
   const entorno = { window: { P, innerHeight: 800, innerWidth: 1200, crypto: webcrypto, addEventListener() {}, removeEventListener() {} },
-    document: documento, sessionStorage, setTimeout, clearTimeout, Uint8Array };
+    document: documento, sessionStorage, setTimeout, clearTimeout, Uint8Array, Event: class { constructor(type) { this.type = type; } } };
   for (const archivo of ["componentes.js", "pantallas/vender.js"]) vm.runInNewContext(fs.readFileSync(path.join(PUBLICO, archivo), "utf8"), entorno, { filename: archivo });
 
   const botones = () => contenedor.todos().filter((n) => n.tag === "button").map((b) => b.textContent.trim()).filter(Boolean);
@@ -139,8 +156,23 @@ function pantalla({ modo, rol = "ADMIN", puesto = null, gestionaReservas = false
     buscador.disparar("keydown", { key: "Enter" });
     await resolver();
   }
+  // Un lector «escribe» donde haya quedado el cursor, a pocos milisegundos por tecla, y termina con Enter.
+  async function lector(codigo, ritmo = 8) {
+    reloj += 1000;
+    for (const [i, key] of [...codigo, "Enter"].entries()) {
+      reloj += typeof ritmo === "function" ? ritmo(i) : ritmo;
+      let frenada = false;
+      const ev = { key, timeStamp: reloj, preventDefault() {}, stopPropagation() { frenada = true; } };
+      teclado.slice().forEach((fn) => fn(ev));
+      const campo = documento.activeElement;
+      if (frenada || !campo) continue;
+      if (key === "Enter") { if (campo.tag === "button") campo.click(); else campo.disparar("keydown", ev); }
+      else if (campo.tag === "input" && campo.type !== "checkbox") { campo.value += key; campo.disparar("input"); }
+    }
+    await resolver();
+  }
   const tecla = async (key) => { teclado.slice().forEach((fn) => fn({ key, preventDefault() {} })); await resolver(); };
-  return { P, abrir, ruta, pedidos, escrituras, ventanas, avisos, navegaciones, botones, boton, textos, escanear, tecla, almacen, contenedor: () => contenedor };
+  return { P, abrir, ruta, pedidos, escrituras, ventanas, avisos, navegaciones, botones, boton, textos, escanear, tecla, lector, almacen, contenedor: () => contenedor, documento, abiertas };
 }
 
 test("desde el sistema general «Vender» deja elegir una caja y la muestra sin cobrar", async () => {
@@ -893,4 +925,159 @@ test("el menú de gestión ofrece «Vender» en el camping y desde el sistema ge
       assert.equal(items.filter((i) => i.ruta === "/vender").length, 1);
     }
   }
+});
+
+// ------------------------------------------------------------------ el lector, esté donde esté el cursor
+const renglones = (s) => s.contenedor().querySelector(".vender-items").querySelectorAll("tr").slice(1)
+  .map((tr) => (tr.querySelector("input") ? tr.querySelector("input").value : tr.querySelector(".numero").textContent) + " " + tr.querySelectorAll("strong").at(-1).textContent);
+const buscador = (s) => s.contenedor().querySelector(".vender-buscador").querySelector("input");
+const campoDe = (s, placeholder) => s.contenedor().todos().find((n) => n.tag === "input" && placeholder.test(n.placeholder || ""));
+
+test("el lector carga el producto aunque el cursor haya quedado en otro campo o en un botón", async () => {
+  const s = await abrirCaja(BOCAS[0]);
+  assert.deepEqual(renglones(s), ["1 Gaseosa cola"]);
+
+  s.boton("Efectivo").click();
+  const recibido = s.documento.activeElement;
+  assert.match(recibido.placeholder, /Monto recibido/);
+  recibido.value = "5000"; recibido.disparar("input");
+  await s.lector(GASEOSA.codigo);
+  assert.deepEqual(renglones(s), ["2 Gaseosa cola"]);
+  assert.equal(recibido.value, "5000", "el código no queda como dinero recibido");
+  assert.equal(s.documento.activeElement, buscador(s), "el cursor queda listo para el siguiente");
+
+  s.boton("QR").click();
+  assert.equal(s.documento.activeElement.tag, "button");
+  await s.lector(GASEOSA.codigo);
+  assert.deepEqual(renglones(s), ["3 Gaseosa cola"]);
+  assert.equal(s.boton("QR").getAttribute("aria-pressed"), "true", "sigue la forma de pago elegida");
+
+  s.documento.activeElement = s.documento.body;
+  await s.lector(GASEOSA.codigo);
+  assert.deepEqual(renglones(s), ["4 Gaseosa cola"]);
+
+  s.contenedor().querySelector(".vender-items").querySelector("input").focus();
+  await s.lector(GASEOSA.codigo);
+  assert.deepEqual(renglones(s), ["5 Gaseosa cola"], "el código no queda como cantidad");
+
+  const codigo = campoDe(s, /número de operación/);
+  codigo.focus(); codigo.value = "778"; codigo.disparar("input");
+  await s.lector(GASEOSA.codigo);
+  assert.deepEqual(renglones(s), ["6 Gaseosa cola"]);
+  assert.equal(codigo.value, "778");
+
+  buscador(s).focus(); buscador(s).value = "gas";
+  await s.lector(GASEOSA.codigo);
+  assert.deepEqual(renglones(s), ["7 Gaseosa cola"], "lo que había a medio escribir no estorba");
+  assert.equal(buscador(s).value, "");
+  await s.lector(GASEOSA.codigo, (i) => (i === 5 ? 250 : 8));
+  assert.deepEqual(renglones(s), ["8 Gaseosa cola"], "una lectura que llegó cortada se lee entera en el buscador");
+  assert.deepEqual(s.escrituras, [], "una lectura nunca cobra");
+  assert.deepEqual(s.avisos, []);
+});
+
+test("un código que no es de un producto se lee como lo que pide el campo, sin cobrar", async () => {
+  const s = await abrirRecepcion();
+  const cliente = s.contenedor().querySelector(".venta-cliente").querySelector("input");
+  cliente.focus(); cliente.value = "20"; cliente.disparar("input");
+  await s.lector(GASEOSA.codigo);
+  assert.deepEqual(renglones(s), ["1 Gaseosa cola", "1 Gaseosa cola"]);
+  assert.equal(cliente.value, "20", "el DNI a medio escribir queda como estaba");
+  await new Promise((r) => setTimeout(r, 200));
+  assert.ok(!s.pedidos.some((u) => u.startsWith("/afiliados/buscar?q=" + GASEOSA.codigo)), "no busca una persona con el código del producto");
+
+  // Un DNI o un legajo leído de un carnet sigue buscando a la persona.
+  cliente.focus(); cliente.value = "";
+  await s.lector("30111222");
+  assert.ok(s.pedidos.some((u) => u.startsWith("/afiliados/buscar?q=30111222")), s.pedidos.join(" | "));
+  assert.deepEqual(renglones(s), ["1 Gaseosa cola", "1 Gaseosa cola"]);
+
+  const nota = campoDe(s, /cabaña, parcela/);
+  nota.focus();
+  await s.lector("CAB-12-B");
+  assert.equal(nota.value, "CAB-12-B");
+  assert.deepEqual(s.escrituras, []);
+});
+
+test("escribir a mano y presionar Enter sigue cobrando como siempre", async () => {
+  const s = await abrirCaja(BOCAS[0]);
+  s.boton("Efectivo").click();
+  await s.lector("20000", 160);
+  assert.equal(s.escrituras.length, 1);
+  assert.equal(s.escrituras[0].cuerpo.recibido, 20000);
+});
+
+test("con la venta registrada a la vista, la lectura empieza la venta siguiente", async () => {
+  const s = await abrirCaja(BOCAS[0]);
+  await s.tecla("F9");
+  assert.equal(s.abiertas.length, 1);
+  await s.lector(GASEOSA.codigo);
+  assert.equal(s.abiertas.length, 0, "la ventana de la venta anterior se cierra");
+  assert.deepEqual(renglones(s), ["1 Gaseosa cola"]);
+  assert.equal(s.escrituras.length, 1);
+});
+
+test("una lectura no contesta otras ventanas ni se pierde sin aviso", async () => {
+  const s = await abrirCaja(BOCAS[0]);
+  s.boton("¿No aparece el producto?").click();
+  await resolver();
+  s.documento.activeElement = s.documento.body;
+  await s.lector(GASEOSA.codigo);
+  assert.equal(s.abiertas.length, 1);
+  assert.deepEqual(renglones(s), ["1 Gaseosa cola"]);
+  assert.match(s.avisos.at(-1), /no se cargó.*respondé la ventana/);
+  s.abiertas[0].cerrar();
+
+  // Mientras el servidor registra la venta anterior.
+  let responder;
+  s.P.post = (url, cuerpo) => { s.escrituras.push({ url, cuerpo }); return new Promise((r) => { responder = r; }); };
+  await s.tecla("F9");
+  s.documento.activeElement = s.documento.body;
+  await s.lector(GASEOSA.codigo);
+  assert.match(s.avisos.at(-1), /todavía se está registrando la venta anterior/);
+  responder({ id: 10, total: 1500, vuelto: 0 });
+  await resolver();
+  assert.deepEqual(renglones(s), []);
+  assert.equal(s.escrituras.length, 1);
+});
+
+test("la etiqueta de la balanza completa el peso que está pidiendo la ventana", async () => {
+  const s = await abrirCaja(BOCAS[0]);
+  await s.escanear(QUESO.codigo);
+  assert.equal(s.ventanas.at(-1).titulo, "¿Cuánto pesa?");
+  const peso = s.ventanas.at(-1).contenido.querySelector("input");
+  peso.focus();
+  await s.lector(GASEOSA.codigo);
+  assert.equal(peso.value, "", "otro código no queda como peso");
+  assert.match(s.avisos.at(-1), /Primero escribí el peso de «Queso cremoso»/);
+  await s.lector(ETIQUETA_QUESO);
+  assert.equal(s.abiertas.length, 0);
+  assert.deepEqual(renglones(s), ["1 Gaseosa cola", "0.35 kg Queso cremoso"]);
+});
+
+test("sólo se toma como lectura una ráfaga de al menos cinco teclas seguida de Enter", async () => {
+  const s = await abrirCaja(BOCAS[0]);
+  const leidos = [], escuchas = [];
+  s.documento.addEventListener = (_tipo, fn, captura) => { assert.equal(captura, true, "antes que el campo o el botón"); escuchas.push(fn); };
+  s.P.lectorCodigos((codigo) => { leidos.push(codigo); return true; });
+  let hora = 5000;
+  const teclear = (teclas, ritmo = 8, pausaEnter = ritmo, corte = -1) => {
+    hora += 1000;
+    const eventos = teclas.map((t) => (typeof t === "string" ? { key: t } : t));
+    let frenada = false;
+    eventos.concat({ key: "Enter" }).forEach((ev, i) => escuchas[0]({ timeStamp: hora += i === eventos.length ? pausaEnter : i === corte ? 200 : typeof ritmo === "function" ? ritmo(i) : ritmo, preventDefault() { frenada = true; }, stopPropagation() {}, ...ev }));
+    return frenada;
+  };
+  assert.equal(teclear([..."7790001"]), true);
+  assert.equal(teclear(["Shift", "C", "Shift", "O", "M", "0", "1"], 12), true);
+  assert.deepEqual(leidos, ["7790001", "COM01"]);
+  assert.equal(teclear([..."1234"]), false, "muy corto");
+  assert.equal(teclear([..."20000"], 90), false, "escrito a mano");
+  assert.equal(teclear([..."20000"], 8, 400), false, "el Enter vino después");
+  assert.equal(teclear([..."7790001000012"], 8, 8, 5), false, "llegó cortado: no se toma la mitad");
+  assert.equal(teclear([..."200007790001"], (i) => (i <= 5 ? 160 : 8), 8), true, "escribir un importe y escanear enseguida");
+  assert.equal(leidos.pop(), "7790001");
+  assert.equal(teclear([..."20000"].map((key, i) => ({ key, repeat: i > 1 })), 30), false, "una tecla sostenida");
+  assert.equal(teclear([{ key: "v", ctrlKey: true }, ..."12345"]), false, "un atajo de teclado");
+  assert.equal(leidos.length, 2);
 });

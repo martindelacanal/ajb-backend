@@ -21,12 +21,24 @@
       doc.head.appendChild(st);
       doc.body.appendChild(doc.importNode(cuerpo, true));
       var listo = false;
-      function terminar() { if (listo) return; listo = true; setTimeout(function () { marco.remove(); resolver(); }, 600); }
+      // La impresión toma el foco. Tiene que volver a donde estaba: si no, «Nueva venta» no responde a
+      // Enter y se pierde lo que se escriba o lea el escáner mientras sale el ticket.
+      var anterior = null;
+      function devolverFoco() {
+        if (document.activeElement !== marco) return;
+        window.focus();
+        if (!anterior || !anterior.isConnected) marco.blur();
+        else if (anterior.restaurarFocoCombo) anterior.restaurarFocoCombo(false);
+        else anterior.focus({ preventScroll: true });
+      }
+      function terminar() { if (listo) return; listo = true; devolverFoco(); setTimeout(function () { marco.remove(); resolver(); }, 600); }
       marco.contentWindow.onafterprint = terminar;
       setTimeout(function () {
         try {
+          anterior = document.activeElement;
           marco.contentWindow.focus();
           marco.contentWindow.print();
+          devolverFoco();
           if (!listo) setTimeout(terminar, 60000);
         } catch (e) {
           if (listo) return;
