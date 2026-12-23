@@ -230,7 +230,7 @@
         function mostrarConsumo() {
           var rinde = Number(rendimiento.value);
           ayuda.textContent = Number.isInteger(rinde) && rinde > 0 && rinde <= 1000
-            ? "Consumo estimado por porción: " + P.f.numero(1 / rinde) + " unidades del insumo."
+            ? "Consumo estimado por porción: " + P.f.numero(1 / rinde) + (rinde === 1 ? " unidad" : " unidades") + " del insumo."
             : "Estimá cuántas porciones de este tamaño salen de una unidad del insumo.";
         }
         rendimiento.addEventListener("input", mostrarConsumo);

@@ -74,14 +74,14 @@
       var k = d.kpi;
       var TIPOS = { GENERAL: "General", PASA_EL_DIA: "Pasa el día", CONTINGENTE: "Contingente", FEDERACION: "Federación" };
       function tarjeta(titulo, contenido) { return h("div.hoja.hoja-cuerpo", { style: { minWidth: 0 } }, h("h3.seccion-titulo", { style: { marginBottom: "14px" } }, titulo), contenido); }
-      var porDia = d.por_dia.map(function (x) { return { etiqueta: P.f.fecha(x.dia) + " (" + x.reservas + " reservas)", corta: x.dia.slice(8, 10) + "/" + x.dia.slice(5, 7), valor: x.personas }; });
+      var porDia = d.por_dia.map(function (x) { return { etiqueta: P.f.fecha(x.dia) + " (" + P.f.cuantos(x.reservas, "reserva", "reservas") + ")", corta: x.dia.slice(8, 10) + "/" + x.dia.slice(5, 7), valor: x.personas }; });
       P.reemplazar(resumen,
         h("div.grilla.grilla-4", { style: { marginBottom: "16px" } },
-          P.cifra("Reservas", P.f.entero(k.reservas), P.f.entero(k.personas) + " personas · " + P.f.entero(k.noches) + " noches en el período"),
+          P.cifra("Reservas", P.f.entero(k.reservas), P.f.cuantos(k.personas, "persona", "personas") + " · " + P.f.cuantos(k.noches, "noche", "noches") + " en el período"),
           P.cifra("Importe de la selección", P.f.pesos(k.importe), "Promedio por reserva " + P.f.pesos(k.promedio)),
           P.cifra("Alquileres y adicionales", P.f.pesos(k.adicionales), "Alojamiento " + P.f.pesos(k.alojamiento)),
-          P.cifra("En el predio ahora", P.f.entero(k.presentes_personas), P.f.entero(k.presentes_reservas) + " reservas con huéspedes · " + P.f.entero(k.atipicas) + " atípicas")),
-        tarjeta("Personas por día", P.graficoBarras(porDia, { formato: function (v) { return P.f.entero(v) + " personas"; }, formatoEje: P.f.numero })),
+          P.cifra("En el predio ahora", P.f.entero(k.presentes_personas), P.f.cuantos(k.presentes_reservas, "reserva", "reservas") + " con huéspedes · " + P.f.cuantos(k.atipicas, "atípica", "atípicas"))),
+        tarjeta("Personas por día", P.graficoBarras(porDia, { formato: function (v) { return P.f.cuantos(v, "persona", "personas"); }, formatoEje: P.f.numero })),
         h("div.grilla.grilla-2", { style: { margin: "16px 0" } },
           tarjeta("Por servicio", P.barrasH(d.por_servicio.map(function (x) { return { etiqueta: x.nombre + " (" + x.reservas + " · " + x.personas + " pers.)", valor: x.importe }; }), { formato: P.f.pesos })),
           tarjeta("Por tipo de reserva", P.barrasH(d.por_tipo.map(function (x) { return { etiqueta: (TIPOS[x.clave] || x.clave) + " (" + x.reservas + ")", valor: x.importe }; }), { formato: P.f.pesos }))));
@@ -198,10 +198,10 @@
       return P.get("/estadisticas" + P.qs({ desde: estado.desde, hasta: estado.hasta, boca_id: estado.boca })).then(function (d) {
         var k = d.kpi;
         P.reemplazar(cifras,
-          P.cifra("Vendido", P.f.pesos(k.total), P.f.entero(k.ventas) + " ventas · ticket promedio " + P.f.pesos(k.promedio)),
+          P.cifra("Vendido", P.f.pesos(k.total), P.f.cuantos(k.ventas, "venta", "ventas") + " · ticket promedio " + P.f.pesos(k.promedio)),
           P.cifra("Ganancia estimada", P.f.pesos(k.ganancia), "Venta menos costo de compra actual"),
-          P.cifra("Compras", P.f.pesos(k.compras_total), P.f.entero(k.compras) + " facturas en el período"),
-          P.cifra("Stock valorizado", P.f.pesos(k.stock_valor), P.f.entero(k.stock_productos) + " productos con stock"));
+          P.cifra("Compras", P.f.pesos(k.compras_total), P.f.cuantos(k.compras, "factura", "facturas") + " en el período"),
+          P.cifra("Stock valorizado", P.f.pesos(k.stock_valor), P.f.cuantos(k.stock_productos, "producto", "productos") + " con stock"));
         var porDia = [];
         for (var dia = d.desde; dia <= d.hasta; dia = P.sumarDias(dia, 1)) {
           var fila = d.por_dia.filter(function (x) { return x.dia === dia; })[0];
