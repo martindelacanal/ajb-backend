@@ -236,13 +236,13 @@ input[type="password"]::-ms-reveal, input[type="password"]::-ms-clear { display:
 .aviso-cerrar { margin-left: auto; border: 0; background: transparent; color: inherit; opacity: .7; cursor: pointer; padding: 0 0 0 8px; font-size: 18px; line-height: 1; }
 
 .mensaje { display: flex; gap: 12px; align-items: flex-start; padding: 13px 16px; border-radius: var(--radio); background: var(--cielo); color: var(--tinta); }
-.mensaje .icono { color: var(--azul); margin-top: 1px; }
+.mensaje > .icono { color: var(--azul); margin-top: 1px; }
 .mensaje-aviso { background: var(--ambar-fondo); }
-.mensaje-aviso .icono { color: var(--ambar); }
+.mensaje-aviso > .icono { color: var(--ambar); }
 .mensaje-error { background: var(--error-fondo); }
-.mensaje-error .icono { color: var(--error); }
+.mensaje-error > .icono { color: var(--error); }
 .mensaje-ok { background: var(--ok-fondo); }
-.mensaje-ok .icono { color: var(--ok); }
+.mensaje-ok > .icono { color: var(--ok); }
 .mensaje ul { margin: 6px 0 0; padding-left: 18px; }
 
 /* ---------------------------------------------------------------- ventanas (modales) */
