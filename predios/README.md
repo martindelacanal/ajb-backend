@@ -415,11 +415,11 @@ pendiente. El descuento de haberes siempre queda pendiente de la departamental.
 
 ## Precios, compras y recordatorios
 
-- Cada compra ingresa en la boca marcada como **proveeduría** en Gestión → Bocas y
-  cajas. Antes de confirmarla, se eligen los productos que actualizarán su precio en
+- Cada compra ingresa en la boca marcada con **Recibe las compras** en Gestión → Bocas y
+  cajas (en Miramar, Almacén). Antes de confirmarla, se eligen los productos que actualizarán su precio en
   caja. Los demás conservan su costo de referencia y su precio de venta. El costo
   efectivamente pagado queda en la factura, también cuando era una oferta.
-- Con **Recibir como temporal** la mercadería queda disponible en la proveeduría.
+- Con **Recibir como temporal** la mercadería queda disponible en esa boca.
   Desde Compras se pueden corregir cantidades, reemplazar productos y completar
   la factura definitiva. Cada corrección ajusta sólo la diferencia de stock.
   Si hay que retirar más de lo que queda en esa boca, se deben revisar primero

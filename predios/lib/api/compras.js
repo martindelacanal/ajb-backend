@@ -1,6 +1,6 @@
 "use strict";
 
-// La factura ingresa stock a la proveeduría; sus costos sólo pasan al catálogo
+// La factura ingresa stock a la boca que recibe las compras; sus costos sólo pasan al catálogo
 // para los productos que la persona eligió al confirmar.
 
 const U = require("../util");
@@ -14,7 +14,7 @@ async function puedeComprar(t, ctx, bocaId) {
   if (esAdmin(ctx)) return;
   const boca = await N.obtener(t, ctx, "predio_boca", bocaId);
   if (!boca || !Number(boca.es_almacen) || !bocasDe(ctx).includes(Number(bocaId))) {
-    throw U.error("Las compras las carga el almacén o un administrador", 403);
+    throw U.error("Las compras las carga quien atiende la boca que las recibe, o un administrador", 403);
   }
 }
 
@@ -34,8 +34,8 @@ async function conciliarRecepcion(t, ctx, bocaId, compraId, anteriores, nuevas, 
     if (!cantidad) continue;
     const saldo = await N.bloquearSaldoStock(t, ctx, bocaId, productoId);
     if (cantidad < 0 && saldo < -cantidad) {
-      const producto = await N.exigir(t, ctx, "predio_producto", productoId);
-      throw U.error(`Para corregir «${producto.nombre}» hay que retirar ${-cantidad} y quedan ${saldo} en la proveeduría. Revisá sus ventas y traspasos antes de modificar la recepción.`, 409);
+      const producto = await N.exigir(t, ctx, "predio_producto", productoId), boca = await N.exigir(t, ctx, "predio_boca", bocaId);
+      throw U.error(`Para corregir «${producto.nombre}» hay que retirar ${-cantidad} y quedan ${saldo} en ${boca.nombre}. Revisá sus ventas y traspasos antes de modificar la recepción.`, 409);
     }
     await N.moverStock(t, ctx, { bocaId, productoId, cantidad, tipo, referenciaTipo: "compra", referenciaId: compraId, detalle });
   }
@@ -119,10 +119,10 @@ async function crearCompra(ctx, temporal = false) {
     if (!Number(proveedor.activo)) throw U.error("El proveedor está dado de baja");
     const anterior = temporalId ? await N.exigir(t, ctx, "predio_compra", temporalId, "No encontramos la compra temporal", { bloquear: true }) : null;
     const almacen = anterior ? await N.exigir(t, ctx, "predio_boca", anterior.boca_id) : await N.bocaAlmacen(t, ctx);
-    if (!almacen) throw U.error("Elegí una proveeduría en Gestión → Bocas para recibir las compras", 409);
+    if (!almacen) throw U.error("Falta elegir qué boca recibe las compras, en Gestión → Bocas y cajas", 409);
     const bocaId = Number(almacen.id);
     if (b.boca_id != null && U.id(b.boca_id, "La boca") !== bocaId)
-      throw U.error(`Las compras ingresan a la proveeduría ${almacen.nombre}. Volvé a revisar la compra.`, 409);
+      throw U.error(`Las compras entran en ${almacen.nombre}. Volvé a revisar la compra.`, 409);
     await puedeComprar(t, ctx, bocaId);
     if (anterior && anterior.estado !== "TEMPORAL") throw U.error("La compra ya se finalizó o se descartó.", 409);
     const recibidos = anterior ? await lineasTemporales(t, ctx, temporalId, b.revision) : [];

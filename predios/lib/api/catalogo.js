@@ -356,7 +356,7 @@ async function crearProducto(ctx) {
   exigirAdmin(ctx);
   const datos = validarProducto(ctx.body);
   const cantidadAlmacen = U.numero(ctx.body.cantidad_almacen ?? 0, { min: 0, max: 9999999, decimales: 3, campo: "La cantidad inicial" });
-  // Boca donde queda la cantidad inicial. Sin elegir, va a la proveeduría (el almacén).
+  // Boca donde queda la cantidad inicial. Sin elegir, va a la que recibe las compras.
   const bocaStockId = U.id(ctx.body.boca_stock_id, "La boca del stock inicial", false);
   datos.precio_venta = ctx.body.precio_venta_manual !== undefined && ctx.body.precio_venta_manual !== null && ctx.body.precio_venta_manual !== ""
     ? PB.redondearVenta(U.numero(ctx.body.precio_venta_manual, { min: 0, campo: "El precio de venta" }))
@@ -383,7 +383,7 @@ async function crearProducto(ctx) {
         if (!Number(bocaStock.activo)) throw U.error("Elegí una boca activa para el stock inicial");
       } else {
         bocaStock = await N.bocaAlmacen(t, ctx);
-        if (!bocaStock) throw U.error("Primero marcá una boca como almacén en Gestión → Bocas", 409);
+        if (!bocaStock) throw U.error("Primero marcá qué boca recibe las compras, en Gestión → Bocas y cajas", 409);
       }
       await N.moverStock(t, ctx, {
         bocaId: bocaStock.id, productoId: id, cantidad: cantidadAlmacen, tipo: "ALTA_INICIAL",
@@ -583,8 +583,8 @@ async function guardarBoca(ctx) {
     const antes = id ? await N.exigir(t, ctx, "predio_boca", id, "No encontramos la boca", { bloquear: true }) : null;
     const datos = validarBoca({ ...antes, ...ctx.body });
     if (ctx.body.activo !== undefined) datos.activo = U.bool(ctx.body.activo);
-    if (antes?.es_almacen && (!datos.es_almacen || datos.activo === 0)) throw U.error("Elegí otra boca como proveeduría antes de quitar la actual.", 409);
-    if (datos.es_almacen && Number(datos.activo ?? antes?.activo ?? 1) === 0) throw U.error("La proveeduría debe estar activa.", 409);
+    if (antes?.es_almacen && (!datos.es_almacen || datos.activo === 0)) throw U.error("Primero elegí otra boca que reciba las compras.", 409);
+    if (datos.es_almacen && Number(datos.activo ?? antes?.activo ?? 1) === 0) throw U.error("La boca que recibe las compras tiene que estar activa.", 409);
     const dup = await t.get("SELECT id FROM predio_boca WHERE predio_id = ? AND LOWER(nombre) = LOWER(?) AND id <> ?", [ctx.pid, datos.nombre, id || -1]);
     if (dup) throw U.error("Ya hay una boca con ese nombre", 409);
     if (datos.es_almacen) {
