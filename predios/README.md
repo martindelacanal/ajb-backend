@@ -516,6 +516,9 @@ pendiente. El descuento de haberes siempre queda pendiente de la departamental.
   la contraseña vacía para conservarla. El permiso permite despachar sin pedido ni
   autorización por envío. No habilita Gestión ni modifica los permisos de caja.
   Para revocarlo se desmarca la casilla. También se revoca al quitar Almacén de la cuenta.
+  Se registra en auditoría y se replica en `predio_config` como `usuario.envio.<id>`.
+  Sólo el valor `1` habilita el envío y se comprueba dentro de la transacción de despacho.
+  No se necesita migrar el esquema ni coordinar cambios del modelo de respaldo LAN.
   El menú local se actualiza al consultar avisos en Solicitudes o Compras una vez cerrados
   los formularios. Si la pestaña estaba abierta antes de la actualización, recargarla.
   Al despachar se descuenta de Almacén todo el envío, que debe tener stock suficiente.

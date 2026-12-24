@@ -124,6 +124,9 @@ test("el permiso de envío es individual, se revoca en la misma sesión y no hab
   await assert.rejects(operar("PUT", "/usuarios/" + id, { ...datos, puede_enviar_mercaderia: true }), { status: 403 });
   await assert.rejects(guardar({ bocas: [2], puede_enviar_mercaderia: true }), /Almacén/);
   await guardar({ puede_enviar_mercaderia: true });
+  const verFicha = async () => (await api.ejecutar(ctx, "GET", "/usuarios/" + id)).usuario.puede_enviar_mercaderia;
+  assert.equal(await verFicha(), true);
+  assert.equal((await N.leerConfig(ctx.db, ctx))["usuario.envio." + id], undefined);
   assert.deepEqual(await acceso(), { id, rol: "CAJERO", bocas: [1], gestionar_reservas: false, puede_anular_ticket: false, puede_enviar_mercaderia: true });
   assert.equal((await operar("GET", "/sesion")).usuario.puede_enviar_mercaderia, true);
   await assert.rejects(operar("POST", "/caja/cierre", { caja_id: 1, efectivo_contado: 0 }), { status: 403 });
@@ -142,6 +145,9 @@ test("el permiso de envío es individual, se revoca en la misma sesión y no hab
   await guardar({});
   assert.equal((await acceso()).puede_enviar_mercaderia, true);
   await guardar({ puede_enviar_mercaderia: false });
+  assert.equal(await verFicha(), false);
+  await api.ejecutar({ ...ctx, body: { ["usuario.envio." + id]: "1" } }, "PUT", "/config");
+  await assert.rejects(post({ id, rol: "CAJERO", bocas: [1], puede_enviar_mercaderia: true }, "/envios", envio), { status: 403 });
   await assert.rejects(operar("POST", "/envios", envio), { status: 403 });
   await guardar({ puede_enviar_mercaderia: true });
   await guardar({ bocas: [2] });
@@ -173,11 +179,15 @@ test("la habilitación de mantenimiento requiere firma, equipo, revisión y solo
   }
   await assert.rejects(aplicar({}, { ...equipo, consultarQuorum: async () => ({ solo_principal: false }) }), { status: 409 });
   await assert.rejects(aplicar({ revision: revision + 1 }), { status: 409 });
-  const leer = () => db.get("SELECT id,rol,activo,gestionar_reservas,puede_anular_ticket,puede_enviar_mercaderia FROM predio_usuario WHERE id=?", [id]);
+  const leer = () => db.get("SELECT id,rol,activo,gestionar_reservas,puede_anular_ticket,fecha_modificacion FROM predio_usuario WHERE id=?", [id]);
+  const envio = () => require("../lib/permiso-envio").puedeEnviar(db, { pid: 1 }, { id, rol: "CAJERO" });
   const antes = await leer();
-  assert.equal(antes.puede_enviar_mercaderia, 0);
+  assert.equal(await envio(), false);
   await aplicar({});
-  assert.deepEqual({ ...await leer() }, { ...antes, puede_enviar_mercaderia: 1 });
+  assert.deepEqual(await leer(), antes);
+  assert.equal(await envio(), true);
+  const fila = await db.get("SELECT id FROM predio_config WHERE predio_id=1 AND clave=?", ["usuario.envio." + id]);
+  assert.ok(await db.get("SELECT seq FROM predio_outbox WHERE tabla='predio_config' AND fila_id=?", [fila.id]));
   await assert.rejects(aplicar({}), { status: 409 });
   const ultima = await db.get("SELECT origen,detalle FROM predio_auditoria WHERE entidad='usuario' AND entidad_id=? ORDER BY id DESC LIMIT 1", [id]);
   assert.equal(ultima.origen, "SISTEMA");

@@ -10,6 +10,7 @@ const N = require("../negocio");
 const Porciones = require("../porciones");
 const PB = require("../precio-boca");
 const OpcionesBoca = require("../opciones-boca");
+const { puedeEnviar, guardarEnvio } = require("../permiso-envio");
 const Balanza = require("../../public/js/balanza");
 const Conteo = require("./conteo");
 const { DESTINOS } = require("../listados");
@@ -672,6 +673,7 @@ async function detalleUsuario(ctx) {
   const id = U.id(ctx.params.id);
   const u = await N.exigir(ctx.db, ctx, "predio_usuario", id, "No encontramos el usuario");
   delete u.password_hash;
+  u.puede_enviar_mercaderia = await puedeEnviar(ctx.db, ctx, u);
   const bocas = await ctx.db.all("SELECT boca_id FROM predio_usuario_boca WHERE predio_id = ? AND usuario_id = ?", [ctx.pid, id]);
   return { usuario: u, bocas: bocas.map((b) => Number(b.boca_id)) };
 }
@@ -706,15 +708,16 @@ async function guardarUsuario(ctx) {
     const antes = id ? await N.exigir(t, ctx, "predio_usuario", id, "No encontramos el usuario", { bloquear: true }) : null;
     // Un formulario anterior puede omitir el permiso. Nunca heredarlo de otro rol
     // ni dejarlo latente cuando se retira la última boca de Almacén.
-    datos.puede_enviar_mercaderia = 0;
+    const envioAnterior = await puedeEnviar(t, ctx, antes);
+    let envio = false;
     if (datos.rol === "CAJERO") {
       const solicitar = b.puede_enviar_mercaderia === undefined
-        ? antes?.rol === "CAJERO" && Number(antes.puede_enviar_mercaderia) === 1
+        ? envioAnterior
         : U.bool(b.puede_enviar_mercaderia);
       if (solicitar) {
         const almacen = await t.get(`SELECT id FROM predio_boca WHERE predio_id = ? AND activo = 1 AND es_almacen = 1
           AND es_origen = 1 AND id IN (${bocas.map(() => "?").join(",")}) LIMIT 1`, [ctx.pid, ...bocas]);
-        if (almacen) datos.puede_enviar_mercaderia = 1;
+        if (almacen) envio = true;
         else if (b.puede_enviar_mercaderia !== undefined) throw U.error("Marcá Almacén en Bocas que atiende para permitir envíos.");
       }
     }
@@ -739,13 +742,15 @@ async function guardarUsuario(ctx) {
         await t.run("DELETE FROM predio_sesion WHERE usuario_id = ?", [id]);
       }
       const cambios = N.diferencias(antes, await N.obtener(t, ctx, "predio_usuario", id));
+      if (envioAnterior !== envio) cambios.puede_enviar_mercaderia = { antes: Number(envioAnterior), despues: Number(envio) };
       if (datos.password_hash) cambios.password = "cambiada";
       await N.auditar(t, ctx, "Modificación de usuario", "usuario", id, cambios);
     } else {
       usuarioId = await N.insertar(t, ctx, "predio_usuario", { ...datos, activo: 1, es_admin_general: 0 });
       await N.auditar(t, ctx, "Alta de usuario", "usuario", usuarioId, { usuario: datos.usuario, nombre: datos.nombre, rol: datos.rol, bocas,
-        puede_enviar_mercaderia: datos.puede_enviar_mercaderia });
+        puede_enviar_mercaderia: Number(envio) });
     }
+    if (envioAnterior !== envio) await guardarEnvio(t, ctx, usuarioId, envio);
     const actuales = (await t.all("SELECT id, boca_id FROM predio_usuario_boca WHERE predio_id = ? AND usuario_id = ?", [ctx.pid, usuarioId]));
     for (const a of actuales) {
       if (!bocas.includes(Number(a.boca_id))) await t.run("DELETE FROM predio_usuario_boca WHERE predio_id = ? AND id = ?", [ctx.pid, a.id]);

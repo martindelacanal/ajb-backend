@@ -10,6 +10,7 @@ const acceso = require("../acceso");
 const { turnoAbierto, turnoUsuario, turnoVacio, exigirCierreOLiberar, liberarTurnoVacio } = require("../turnos-caja");
 const clavesUsuario = require("../claves-usuario");
 const OpcionesBoca = require("../opciones-boca");
+const { puedeEnviar } = require("../permiso-envio");
 const { puedeGestionarCajas } = require("./comun");
 
 async function bocasUsuario(db, ctx, usuario) {
@@ -227,7 +228,10 @@ async function verificarAdministrador(ctx, usuario, password) {
 }
 
 async function armarSesion(ctx, usuario, sesion) {
-  const identidad = identidadUsuario(usuario);
+  // La petición autenticada ya leyó el permiso. En el ingreso aún no hay sesión.
+  const envio = ctx.sesion?.token_hash && ctx.usuario?.id === usuario.id
+    ? ctx.usuario.puede_enviar_mercaderia : undefined;
+  const identidad = identidadUsuario(usuario, envio ?? await puedeEnviar(ctx.db, ctx, usuario));
   if (identidad.debe_cambiar_clave) return { usuario: identidad, puesto: null, puestos: [], predio: {} };
   const bocas = await bocasUsuario(ctx.db, ctx, usuario);
   const puestos = await puestosDisponibles(ctx.db, ctx, bocas);
@@ -255,11 +259,11 @@ async function armarSesion(ctx, usuario, sesion) {
   };
 }
 
-function identidadUsuario(u) {
+function identidadUsuario(u, envio = false) {
   const seguridad = u.rol === "SEGURIDAD";
   return { id: Number(u.id), usuario: u.usuario, nombre: u.nombre, rol: u.rol, es_admin_general: !!Number(u.es_admin_general),
     gestionar_reservas: !seguridad && !!Number(u.gestionar_reservas), puede_cerrar_caja: !seguridad && !!Number(u.puede_cerrar_caja),
-    puede_enviar_mercaderia: u.rol === "CAJERO" && Number(u.puede_enviar_mercaderia) === 1,
+    puede_enviar_mercaderia: u.rol === "CAJERO" && envio === true,
     puede_anular_ticket: !seguridad && !!Number(u.puede_anular_ticket), debe_cambiar_clave: !!Number(u.debe_cambiar_clave) };
 }
 
@@ -453,7 +457,7 @@ async function autenticar(ctx, token) {
   const bocas = await bocasUsuario(ctx.db, ctx, u);
   const vigente = u.rol !== "SUPERVISOR" || !s.boca_id || bocas.includes(Number(s.boca_id));
   return {
-    usuario: { ...identidadUsuario(u), bocas },
+    usuario: { ...identidadUsuario(u, await puedeEnviar(ctx.db, ctx, u)), bocas },
     sesion: vigente ? { token_hash: hash, boca_id: s.boca_id, caja_id: s.caja_id, turno_id: s.turno_id } :
       { token_hash: hash, boca_id: null, caja_id: null, turno_id: null },
   };

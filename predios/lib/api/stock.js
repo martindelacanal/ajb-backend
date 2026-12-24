@@ -7,6 +7,7 @@
 
 const U = require("../util");
 const N = require("../negocio");
+const { puedeEnviar } = require("../permiso-envio");
 const Porciones = require("../porciones");
 const { bloquearPrecios } = require("../precio-boca");
 const { MOTIVOS_BAJA } = require("../listados");
@@ -256,9 +257,6 @@ async function rechazarOAnular(ctx, accion) {
 // El traspaso directo de Administración sigue resolviendo ambos pasos en el acto.
 async function traspaso(ctx, directo) {
   if (directo) exigirAdmin(ctx);
-  else if (ctx.usuario.rol === "CAJERO" && Number(ctx.usuario.puede_enviar_mercaderia) !== 1) {
-    throw U.error("Pedile al administrador que habilite Enviar mercadería desde Almacén en tu cuenta.", 403);
-  }
   const b = ctx.body;
   const origenId = U.id(b.boca_origen_id, "La boca de origen");
   const destinoId = U.id(b.boca_destino_id, "La boca de destino");
@@ -267,6 +265,9 @@ async function traspaso(ctx, directo) {
   const bajaAutomatica = directo ? U.bool(b.baja_automatica) : 0;
   let observaciones = U.texto(b.observaciones, { max: 255 });
   return ctx.db.tx(async (t) => {
+    if (!directo && ctx.usuario.rol === "CAJERO" && !await puedeEnviar(t, ctx, ctx.usuario)) {
+      throw U.error("Pedile al administrador que habilite Enviar mercadería desde Almacén en tu cuenta.", 403);
+    }
     if (t.forUpdate) await bloquearPrecios(t, ctx);
     const { origen, destino } = await validarBocas(t, ctx, origenId, destinoId);
     if (!directo && !Number(origen.es_almacen)) throw U.error("Los envíos salen del Almacén", 403);
