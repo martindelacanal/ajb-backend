@@ -65,7 +65,7 @@ async function corregirCodigosVerificados(db, pid, cuerpo) {
   });
 }
 
-function crearAgente({ db, config, base, version, log, api, alActualizar, alReiniciar, controlEquipo, grupoLocal = () => ({ habilitado: false }), pruebaHa }) {
+function crearAgente({ db, config, base, version, log, api, alActualizar, alReiniciar, controlEquipo, grupoLocal = () => ({ habilitado: false }), pruebaHa, consultarQuorum }) {
   const pid = Number(config.predio_id);
   const equipoId = controlEquipo?.equipoId || identidadEquipo();
   const estado = {
@@ -295,7 +295,8 @@ function crearAgente({ db, config, base, version, log, api, alActualizar, alRein
   }
 
   async function ejecutarComando(c) {
-    const soloDatos = c.tipo !== "SISTEMA" || ["CORREGIR_CODIGOS_VERIFICADOS", "SINCRONIZAR_TODO", "TRASLADAR_EJEMPLOS_MIRAMAR"].includes(c.ruta);
+    const soloDatos = c.tipo !== "SISTEMA" || ["CORREGIR_CODIGOS_VERIFICADOS", "SINCRONIZAR_TODO",
+      "TRASLADAR_EJEMPLOS_MIRAMAR", "INVENTARIO_AJBGESTION_MIRAMAR"].includes(c.ruta);
     if (soloDatos) {
       // Negocio, outbox y deduplicación comparten el mismo COMMIT. Un corte
       // previo al registro revierte el negocio; otro envío no puede duplicarlo.
@@ -345,6 +346,12 @@ function crearAgente({ db, config, base, version, log, api, alActualizar, alRein
       return require("./mantenimiento-ssh").prepararAccesoSsh({ cuerpo: c.cuerpo, config, db, base, equipoId, instanciaId: instancia });
     }
     if (accion === "CORREGIR_CODIGOS_VERIFICADOS") return corregirCodigosVerificados(ejecutor, pid, c.cuerpo);
+    if (accion === "INVENTARIO_AJBGESTION_MIRAMAR") {
+      controlEquipo?.comprobar();
+      return require("./inventario-ajbgestion").ejecutarOrden(ejecutor, c.cuerpo, {
+        config, equipoId, instancia, consultarQuorum, grupo: grupoLocal(),
+      });
+    }
     if (accion === "TRASLADAR_EJEMPLOS_MIRAMAR") {
       return require("./traslado-ejemplos-miramar").trasladarEjemplosMiramar(ejecutor, config, c.cuerpo);
     }

@@ -1,0 +1,72 @@
+"use strict";
+
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const fs = require("node:fs");
+const { crearMysql } = require("../predios/lib/db-mysql");
+const { crearSqlite, asegurarEsquema } = require("../predios/lib/db-sqlite");
+const { ddlTabla } = require("../predios/lib/esquema");
+const { ejecutarOrden } = require("../predios/lib/inventario-ajbgestion");
+const { generarPar } = require("../predios/lib/firma");
+const { IMPORTADOR } = require("../predios/lib/importacion");
+const { preparar } = require("../scripts/importar-inventario-ajbgestion");
+
+// Usa tablas temporales exclusivas de la conexión de desarrollo.
+test("la revisión calculada por Mi AJB coincide con la notebook y la orden no carga stock en la central",
+  { skip: !process.env.PREDIOS_TEST_MYSQL_ENV }, async t => {
+    t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-24T12:00:00-03:00") });
+    const { parsearBloquesEnv, crearOpcionesConexion } = require("../scripts/migrar-webauthn-v1");
+    const config = parsearBloquesEnv(fs.readFileSync(process.env.PREDIOS_TEST_MYSQL_ENV, "utf8")).develop;
+    assert.ok(["localhost", "127.0.0.1", "::1"].includes(config.DB_HOST));
+    const c = await require("mysql2/promise").createConnection({
+      ...crearOpcionesConexion(config), decimalNumbers: true, timezone: "-03:00", dateStrings: ["DATE"],
+    });
+    t.after(() => c.end());
+    const local = crearSqlite(":memory:", { predioId: 1 });
+    t.after(() => local.cerrar());
+    asegurarEsquema(local);
+    const db = crearMysql(c, { predioId: 1 });
+    for (const tabla of ["predio_boca", "predio_config", "predio_producto", "predio_precio_historial",
+      "predio_conteo", "predio_solicitud", "predio_auditoria", "predio_movimiento", "predio_stock"]) {
+      await c.query(ddlTabla(tabla, "mysql").replace("CREATE TABLE IF NOT EXISTS", "CREATE TEMPORARY TABLE"));
+    }
+    await c.query(`CREATE TEMPORARY TABLE predio (id INT, codigo TEXT, activo INT, escritor TEXT, equipo TEXT,
+      equipo_id TEXT, instancia_id TEXT, version_local TEXT, ultima_conexion DATETIME, pendientes_local INT)`);
+    await c.query(`INSERT INTO predio VALUES (1,'MIRAMAR',1,'LOCAL','ajbmiramar','principal','instancia','nueva',NOW(),0)`);
+    await c.query(`CREATE TEMPORARY TABLE predio_comando (id INT PRIMARY KEY AUTO_INCREMENT, predio_id INT,
+      tipo TEXT, ruta TEXT, cuerpo MEDIUMTEXT, descripcion TEXT, estado VARCHAR(20) DEFAULT 'PENDIENTE')`);
+    for (const d of [db, local]) {
+      await d.run("INSERT INTO predio_boca(predio_id,id,nombre,activo,es_almacen) VALUES(1,1,'Almacén',1,1),(1,5,'Proveeduría',1,0)");
+      await d.run(`INSERT INTO predio_producto(predio_id,id,nombre,activo,destino,codigo,precio_compra,precio_venta,margen,creado_por,fecha_modificacion)
+        VALUES (1,9,'Aceite',1,'VENTA_DIRECTA','00015',123.45,200,50,?,'2026-11-05 00:00:00')`, [IMPORTADOR]);
+    }
+    const datos = {
+      origen: "AJBGestion", predio: "MIRAMAR", desde: "2026-12-01", hasta: "2026-12-23 11:20:00",
+      productos: [{ id_anterior: 35, nombre: "Aceite", codigo: "00015", destino: "VENTA_DIRECTA", unidad: "UN", precio_compra: 700, precio_venta: 900 }],
+      movimientos: [
+        { id: "c1", fecha: "2026-12-01", tipo: "INGRESO", destino: "Almacén", estado: "CONFIRMADO", cantidad: 15, unidad: "UN", producto_id: 35 },
+        { id: "s2", fecha: "2026-12-03", tipo: "TRASPASO", origen: "Almacén", destino: "Proveeduría", estado: "CONFIRMADO", cantidad: 3, unidad: "UN", producto_id: 35 },
+      ],
+    };
+    const claves = generarPar();
+    const central = { claveFirma: () => claves, enLinea: () => true, paqueteCodigoParaEquipo: () => ({ version: "nueva" }) };
+    const { revision } = await preparar(db, datos, null, central);
+    await assert.rejects(preparar(db, datos, "a".repeat(64), central), /simulación/);
+    await assert.rejects(preparar(db, datos, revision, { ...central, enLinea: () => false }), /sincronizada/);
+    assert.equal((await db.get("SELECT COUNT(*) n FROM predio_comando")).n, 0);
+    const enviada = await preparar(db, datos, revision, central);
+    await assert.rejects(preparar(db, datos, revision, central), /pendientes/);
+    const orden = await db.get("SELECT cuerpo FROM predio_comando WHERE id = ?", [enviada.orden]);
+    const acuse = await local.tx(tx => ejecutarOrden(tx, JSON.parse(orden.cuerpo), {
+      config: { predio_codigo: "MIRAMAR", predio_id: 1, clave_publica: claves.publica },
+      equipoId: "principal", instancia: "instancia",
+      grupo: { habilitado: true, escritor: true, nodoId: "principal", miembros: [{ id: "principal", preferido: true }] },
+      consultarQuorum: async () => ({ solo_principal: true, regreso_automatico: false, escritor: "principal", votantes: ["principal"] }),
+    }));
+    assert.equal(acuse.aplicado, true);
+    assert.deepEqual(acuse.resumen, enviada.resumen);
+    assert.deepEqual(await local.all("SELECT boca_id,cantidad FROM predio_stock ORDER BY boca_id"),
+      [{ boca_id: 1, cantidad: 12 }, { boca_id: 5, cantidad: 3 }]);
+    assert.equal((await db.get("SELECT COUNT(*) n FROM predio_stock")).n, 0);
+    assert.equal((await db.get("SELECT precio_venta FROM predio_producto WHERE id=9")).precio_venta, 200);
+  });

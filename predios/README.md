@@ -134,6 +134,39 @@ sin precio de venta no se pueden vender hasta que el administrador lo cargue.
 también desde la ficha. Lo que nunca se usó se borra del todo; lo que tiene ventas, compras,
 solicitudes, bajas o movimientos se da de baja para no romper el historial (`lib/api/eliminar.js`).
 
+### Inventario inicial de Miramar desde el 1 de diciembre de 2026
+
+El corte de temporada se calcula con los movimientos de AJBGestion. El catálogo anterior por sí solo
+no informa el stock. Trabajar con una copia de la base vigente, confirmar la hora del último movimiento
+y acordar que la carga continúe sólo en el nuevo sistema. Guardar los archivos de trabajo fuera de Git.
+
+1. Conciliar las entradas de Almacén, las salidas y los traspasos confirmados desde el 1 de diciembre.
+   Excluir el arrastre previo, las anulaciones y lo pendiente. Cada traspaso descuenta del origen y suma
+   al destino una sola vez. Revisar las cantidades por separado en kilos y unidades.
+2. Preparar el JSON de inventario con las fichas y los movimientos necesarios. El ejemplo completo
+   está en `test/inventario-ajbgestion.test.js`. Usar códigos como texto, referencias únicas por renglón,
+   fecha y hora argentina y unidades explícitas (`UN`, `G` o `KG`). La unidad de la ficha se aplica a
+   sus precios. La unidad del movimiento se aplica a su cantidad. Omitir datos personales y de caja.
+3. Desde el directorio del backend publicado, simular y cotejar el resultado con el detalle del sistema
+   anterior y con la notebook. Si hay diferencias de códigos, unidades, saldos o traspasos, resolverlas
+   antes de aplicar. Guardar y verificar una copia de seguridad de la base local.
+
+```sh
+node scripts/importar-inventario-ajbgestion.js --archivo inventario.json --allow-production
+node scripts/importar-inventario-ajbgestion.js --archivo inventario.json --allow-production --aplicar REVISION
+```
+
+El primer comando sólo lee. En el segundo, reemplazar `REVISION` por la revisión completa de la
+simulación. Se puede usar `--archivo -` para leer de la entrada estándar. El campo `orden` indica que
+Mi AJB encoló el pedido firmado. La autorización dura 15 minutos y sólo sirve en la instalación
+titular con la notebook como único servidor con escritura y el regreso automático desactivado.
+
+La notebook vuelve a conciliar todo dentro de una transacción. Registra el saldo neto de cada
+producto en cada boca como alta inicial, sin recrear ventas ni modificar cajas, usuarios o alquileres.
+El comprobante en la auditoría impide aplicar otro inventario sobre el mismo período. Verificar
+la orden en estado `OK`, comparar cada saldo local con la réplica y confirmar que la sincronización
+quedó sin pendientes antes de avisar al predio.
+
 ## Ingreso y red local
 
 - El ingreso es igual al de Mi AJB. Las fotos salen de la galería del login del sistema general

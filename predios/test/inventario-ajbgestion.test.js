@@ -1,0 +1,204 @@
+"use strict";
+
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const { gzipSync } = require("node:zlib");
+const { generarPar, firmar } = require("../lib/firma");
+const { crearAgente } = require("../lib/agente");
+const { crearSqlite, asegurarEsquema } = require("../lib/db-sqlite");
+const { sembrarPredio } = require("../lib/semilla");
+const N = require("../lib/negocio");
+const { IMPORTADOR } = require("../lib/importacion");
+const { importarInventario } = require("../lib/inventario-ajbgestion");
+
+async function caso(t) {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-24T12:00:00-03:00") });
+  const db = crearSqlite(":memory:", { predioId: 1 });
+  t.after(() => db.cerrar());
+  asegurarEsquema(db);
+  const ctx = { db, pid: 1, codigoPredio: "MIRAMAR", modo: "local", usuario: { rol: "ADMIN", nombre: "Administración" } };
+  await db.tx(async c => {
+    await sembrarPredio(c, ctx, "MIRAMAR");
+    const articulo = { codigo: "00012", nombre: "Café", destino: "VENTA_DIRECTA", precio_compra: 500, precio_venta: 900, activo: 1 };
+    await N.insertar(c, ctx, "predio_producto", { ...articulo, creado_por: IMPORTADOR });
+    await c.run("UPDATE predio_producto SET fecha_modificacion='2026-11-01 00:00:00'");
+    await N.insertar(c, ctx, "predio_producto", { ...articulo, codigo: "62", nombre: "Parcela", destino: "ALQUILER" });
+    await N.insertar(c, ctx, "predio_venta", { estado: "CONFIRMADA", total: 40000, forma_pago: "QR", caja_id: 6, boca_id: 6, fecha: "2026-12-22 16:00:00" });
+  });
+  const ingreso = { id: "C19-1", fecha: "2026-12-01 00:00:00", estado: "CONFIRMADO", tipo: "INGRESO", producto_id: 21,
+    cantidad: 20, unidad: "UN", destino: "Almacén" };
+  const traspaso = { ...ingreso, id: "S23", fecha: "2026-12-23 21:00:00", tipo: "TRASPASO", cantidad: 8, origen: "ALMACEN", destino: "Proveeduría" };
+  const datos = {
+    origen: "AJBGestion", predio: "MIRAMAR", desde: "2026-12-01", hasta: "2026-12-23 21:00:00",
+    productos: [
+      { id_anterior: 21, nombre: "CAFE", codigo: "00012", destino: "VENTA_DIRECTA", unidad: "UN", precio_venta: 1200, precio_compra: 750 },
+      { id_anterior: 22, nombre: "Jamón", codigo: "2000123", destino: "VENTA_DIRECTA", unidad: "G", precio_venta: 22, precio_compra: 11.80 },
+      { id_anterior: 23, nombre: "Del año pasado", codigo: "03", destino: "VENTA_DIRECTA", unidad: "UN", precio_venta: 1000 },
+    ],
+    movimientos: [
+      { ...ingreso, id: "C1", producto_id: 23, fecha: "2026-11-30 23:59:59" },
+      { ...ingreso, id: "C2", tipo: "ARRASTRE", cantidad: 200 },
+      ingreso, traspaso, { ...traspaso },
+      { ...traspaso, id: "S24", estado: "PENDIENTE" }, { ...ingreso, id: "C20", estado: "ANULADO" },
+      { ...ingreso, id: "C21", fecha: "2026-12-23 21:00:01" },
+      { ...ingreso, id: "C22", producto_id: 22, cantidad: 2500, unidad: "G" },
+      { ...traspaso, id: "S25", producto_id: 22, cantidad: 0.485, unidad: "KG" },
+      { ...traspaso, id: "V30", tipo: "SALIDA", origen: "Proveeduría", destino: null, cantidad: 1 },
+    ],
+  };
+  const simular = () => importarInventario(ctx, datos);
+  const aplicar = revision => importarInventario(ctx, datos, revision);
+  const foto = () => db.all("SELECT * FROM predio_outbox ORDER BY seq");
+  return { ctx, db, datos, simular, aplicar, foto };
+}
+
+test("Miramar parte de cero y descuenta cada traspaso una sola vez, sin arrastre ni ventas nuevas", async t => {
+  const { db, simular, aplicar, datos, foto } = await caso(t);
+  const antes = await foto();
+  const plan = await simular();
+  assert.deepEqual(await foto(), antes);
+  assert.deepEqual(plan.resumen.excluidos, { anteriores: 1, posteriores: 1, arrastres: 1, anulados: 1, pendientes: 1, repetidos: 1 });
+  assert.equal(plan.resumen.altas, 1);
+  assert.equal(plan.resumen.actualizaciones, 1);
+  assert.deepEqual(plan.resumen.por_boca, [
+    { boca: "Almacén", productos: 2, unidades: 12, kilos: 2.015 },
+    { boca: "Proveeduría", productos: 2, unidades: 7, kilos: 0.485 },
+  ]);
+  const r = await aplicar(plan.revision);
+  assert.equal(r.aplicado, true);
+  assert.deepEqual(await db.all("SELECT codigo,unidad,precio_venta FROM predio_producto ORDER BY id"), [
+    { codigo: "00012", unidad: null, precio_venta: 1200 }, { codigo: "62", unidad: null, precio_venta: 900 },
+    { codigo: "2000123", unidad: "KG", precio_venta: 22000 },
+  ]);
+  assert.deepEqual((await db.all("SELECT producto_id,boca_id,cantidad FROM predio_stock ORDER BY producto_id,boca_id")).map(Object.values),
+    [[1, 1, 12], [1, 5, 7], [3, 1, 2.015], [3, 5, 0.485]]);
+  assert.deepEqual(await db.all("SELECT boca_id,total FROM predio_venta"), [{ boca_id: 6, total: 40000 }]);
+  assert.equal((await db.get("SELECT COUNT(*) n FROM predio_caja_movimiento")).n, 0);
+  assert.equal((await db.get("SELECT COUNT(*) n FROM predio_movimiento WHERE tipo='ALTA_INICIAL'")).n, 4);
+  assert.equal((await db.get("SELECT COUNT(*) n FROM predio_precio_historial")).n, 2);
+  const despues = await foto();
+  assert.equal((await aplicar(plan.revision)).repetido, true);
+  datos.movimientos[2].cantidad = 24;
+  await assert.rejects(simular(), /Ya se migró/);
+  assert.deepEqual(await foto(), despues);
+});
+
+test("se conservan precios locales, códigos con ceros, nuevas fichas sin stock y altas posteriores de Recepción", async t => {
+  const { db, datos, simular, aplicar } = await caso(t);
+  await db.run("UPDATE predio_producto SET precio_venta=1700,fecha_modificacion='2026-12-10' WHERE id=1");
+  datos.productos.push({ id_anterior: 24, codigo: "00099", nombre: "Detergente", destino: "USO_INTERNO", unidad: "UN", fecha_alta: "2026-12-04" });
+  const plan = await simular();
+  assert.equal(plan.resumen.locales_conservados, 1);
+  await db.run("INSERT INTO predio_producto (predio_id,id,nombre,destino,activo) VALUES (1,3,'Dormis','ALQUILER',1)");
+  await db.run("UPDATE predio_secuencia SET ultimo=3 WHERE tabla='predio_producto'");
+  await aplicar(plan.revision);
+  assert.equal((await db.get("SELECT precio_venta FROM predio_producto WHERE id=1")).precio_venta, 1700);
+  assert.equal((await db.get("SELECT COUNT(*) n FROM predio_producto WHERE destino='ALQUILER'")).n, 2);
+  assert.equal((await db.get("SELECT COUNT(*) n FROM predio_producto WHERE codigo='00099'")).n, 1);
+});
+
+test("no aplicar cantidades ambiguas, saldos negativos, referencias contradictorias ni datos de otra boca o predio", async t => {
+  const { datos, simular, foto, ctx } = await caso(t);
+  const antes = await foto();
+  for (const [cambio, mensaje] of [
+    [{ cantidad: 0.0001 }, /Cantidad/], [{ cantidad: 2 }, /saldo/],
+    [{ fecha: "2026-02-30" }, /Fecha/], [{ estado: "DESCONOCIDO" }, /Estado/],
+    [{ id: "S23" }, /versiones/], [{ unidad: "KG" }, /kilos/],
+    [{ destino: "Recepción" }, /Boca/], [{ destino: "No existe" }, /Boca/],
+  ]) {
+    const actual = datos.movimientos[2];
+    datos.movimientos[2] = { ...actual, ...cambio };
+    await assert.rejects(simular(), mensaje);
+    datos.movimientos[2] = actual;
+  }
+  datos.productos[0].codigo = "62";
+  await assert.rejects(simular(), /otro producto/);
+  datos.desde = "2026-11-01";
+  await assert.rejects(simular(), /corte/);
+  ctx.codigoPredio = "PARADOR";
+  await assert.rejects(simular(), /Miramar/);
+  assert.deepEqual(await foto(), antes);
+});
+
+test("si cambia el destino o ya hay movimientos locales no se suma otra vez", async t => {
+  const { db, simular, aplicar } = await caso(t);
+  const plan = await simular();
+  await db.run("UPDATE predio_producto SET precio_venta=1800 WHERE id=1");
+  await assert.rejects(aplicar(plan.revision), /Cambió/);
+  await db.run("INSERT INTO predio_stock (predio_id,id,boca_id,producto_id,cantidad) VALUES(1,1,1,1,7)");
+  await assert.rejects(simular(), /operaciones/);
+  assert.equal((await db.get("SELECT SUM(cantidad) total FROM predio_stock")).total, 7);
+});
+
+test("una falla al registrar el último saldo revierte catálogo, precios, movimientos y sincronización", async t => {
+  const { db, simular, aplicar, foto } = await caso(t);
+  const antes = await foto();
+  const plan = await simular();
+  db.exec("CREATE TRIGGER fallo BEFORE INSERT ON predio_stock WHEN NEW.boca_id=5 BEGIN SELECT RAISE(ABORT,'Ensayo'); END;");
+  await assert.rejects(aplicar(plan.revision), /Ensayo/);
+  assert.deepEqual(await foto(), antes);
+  assert.equal((await db.get("SELECT COUNT(*) n FROM predio_stock")).n, 0);
+  assert.equal((await db.get("SELECT COUNT(*) n FROM predio_producto")).n, 2);
+  assert.equal((await db.get("SELECT precio_venta FROM predio_producto WHERE id=1")).precio_venta, 900);
+});
+
+test("la carga respeta conteos, porciones y pedidos en curso, incluso después de la simulación", async t => {
+  const { db, simular, aplicar, datos } = await caso(t);
+  const plan = await simular();
+  await db.run("INSERT INTO predio_conteo(predio_id,id,boca_id,fecha_inicio,estado) VALUES(1,1,5,'2026-12-24','PENDIENTE')");
+  await assert.rejects(aplicar(plan.revision), /conteo/);
+  await db.run("UPDATE predio_conteo SET estado='COMPLETO'");
+  await db.run("INSERT INTO predio_config(predio_id,id,clave,valor) VALUES(1,999,'porcion.insumo.1','30')");
+  await assert.rejects(aplicar(plan.revision), /porción/);
+  await db.run("DELETE FROM predio_config WHERE clave='porcion.insumo.1'");
+  await db.run(`INSERT INTO predio_solicitud(predio_id,id,producto_id,cantidad,boca_origen_id,boca_destino_id,estado,fecha_solicitud)
+    VALUES(1,1,1,1,1,5,'DESPACHADA','2026-12-24')`);
+  await assert.rejects(aplicar(plan.revision), /operaciones/);
+  datos.movimientos[2].destino = "Proveeduría";
+  await assert.rejects(simular(), /bocas/);
+  assert.equal((await db.get("SELECT COUNT(*) n FROM predio_stock")).n, 0);
+});
+
+test("la orden firmada sólo se ejecuta en la principal de Miramar y registra un único inventario", async t => {
+  const { db, datos, simular } = await caso(t);
+  const claves = generarPar(), equipo = "notebook";
+  const grupo = { habilitado: true, escritor: true, nodoId: equipo, miembros: [{ id: equipo, preferido: true }] };
+  const quorum = { solo_principal: true, regreso_automatico: false, votantes: [equipo], escritor: equipo };
+  const agente = crearAgente({
+    db, base: "", version: "test", log() {},
+    config: { predio_codigo: "MIRAMAR", predio_id: 1, clave_publica: claves.publica },
+    controlEquipo: { equipoId: equipo, comprobar() {} }, grupoLocal: () => grupo, consultarQuorum: async () => quorum,
+  });
+  const instancia = (await db.get("SELECT valor FROM predio_meta WHERE clave='instancia_id'")).valor;
+  const accion = "INVENTARIO_AJBGESTION_MIRAMAR";
+  const orden = { accion, predio: "MIRAMAR", instancia, equipo, vence: Date.now() + 300000, datos, revision: (await simular()).revision };
+  const enviar = (id, cambios = {}, otraClave = false) => {
+    const solicitud = JSON.stringify({ ...orden, ...cambios });
+    const cuerpo = { contenido: solicitud, firma: firmar(solicitud, otraClave ? generarPar().privada : claves.privada) };
+    const comandos = [{ id, tipo: "SISTEMA", ruta: accion, cuerpo }];
+    const contenido = JSON.stringify({ tipo: "predio-paquete", predio_id: 1, comandos });
+    return agente.importarPaquete(gzipSync(JSON.stringify({
+      tipo: "predio-paquete-firmado", contenido, firma: firmar(contenido, claves.privada),
+    })));
+  };
+  assert.equal((await enviar(11, {}, true)).errores, 1);
+  assert.equal((await enviar(12, { instancia: "otra" })).errores, 1);
+  assert.equal((await enviar(13, { vence: Date.now() })).errores, 1);
+  assert.equal((await enviar(14, { revision: null })).errores, 1);
+  quorum.regreso_automatico = true;
+  assert.equal((await enviar(15)).errores, 1);
+  quorum.regreso_automatico = false;
+  grupo.escritor = false;
+  assert.equal((await enviar(16)).errores, 1);
+  grupo.escritor = true;
+  assert.equal((await db.get("SELECT COUNT(*) n FROM predio_stock")).n, 0);
+  assert.equal((await enviar(17)).errores, 0);
+  assert.equal((await enviar(17)).errores, 0);
+  assert.equal((await enviar(18)).errores, 0);
+  const acuse = JSON.parse((await db.get("SELECT respuesta FROM predio_comando_ejecutado WHERE comando_id=18")).respuesta);
+  assert.equal(acuse.repetido, true);
+  assert.equal(acuse.revision, orden.revision);
+  assert.equal((await db.get("SELECT COUNT(*) n FROM predio_movimiento")).n, 4);
+  assert.equal((await db.get("SELECT COUNT(*) n FROM predio_auditoria WHERE entidad='stock' AND origen='SISTEMA'")).n, 1);
+  assert.equal((await db.get("SELECT COUNT(*) n FROM predio_usuario")).n, 0);
+});

@@ -194,6 +194,7 @@ const agente = crearAgente({
   db, config, base: BASE, version: VERSION, log,
   controlEquipo,
   grupoLocal: () => ha ? { ...ha.estado(), relevoManual: !!configHa?.relevoManual } : { habilitado: congelado, escritor: false },
+  consultarQuorum: () => ha?.consultarQuorum(),
   pruebaHa: () => ha.pruebaCentral(),
   api: { ejecutarRemoto },
   alActualizar: () => apagar(75),
