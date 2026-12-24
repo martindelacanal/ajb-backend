@@ -116,7 +116,13 @@ async function avisos(ctx) {
   const pid = ctx.pid;
   const hoy = U.hoy();
   const salida = { permisos: [], solicitudes_despachar: 0, solicitudes_recibir: 0, aperturas: [], cierres_temporales: 0, vencimientos: 0, stock_negativo: 0, mis_permisos: [] };
-  if (ctx.sesion?.token_hash) salida.turno_id = ctx.sesion.turno_id || null;
+  if (ctx.sesion?.token_hash) {
+    salida.turno_id = ctx.sesion.turno_id || null;
+    // La sesión local puede seguir abierta mientras Administración cambia el rol.
+    const u = ctx.usuario;
+    salida.acceso = { id: u.id, rol: u.rol, bocas: bocasDe(ctx),
+      gestionar_reservas: !!Number(u.gestionar_reservas), puede_anular_ticket: !!Number(u.puede_anular_ticket) };
+  }
   salida.notificaciones = await listarAvisos(ctx);
   const historial = await historialAvisos(ctx, { pagina: 1, tam: 10 });
   salida.recientes = historial.filas;

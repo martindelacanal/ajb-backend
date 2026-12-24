@@ -321,7 +321,9 @@
     var puestos = (ses.puestos || []).filter(function (p) { return P.puedeGestionarCajas() ? p.cajas.length : true; });
     contenedor.appendChild(h("div.pagina-cabecera", h("div",
       h("h1.titulo-pagina", P.puedeGestionarCajas() ? "Trabajar en una caja" : "¿Dónde trabajás hoy?"),
-      h("p.subtitulo", P.puedeGestionarCajas() ? "Elegí la caja para operar." : "Elegí tu boca y caja. Si quien estaba antes no la cerró, podés tomarla igual: contás el efectivo y seguís."))));
+      h("p.subtitulo", P.puedeGestionarCajas() ? "Elegí la caja para operar." :
+        (puestos.length > 1 ? "Tu rol es Usuario de boca y se mantiene al cambiar de boca. " : "") +
+        "Elegí tu boca y caja. Si quien estaba antes no la cerró, podés tomarla igual: contás el efectivo y seguís."))));
     if (P.puesto() && P.puesto().caja_id) {
       contenedor.appendChild(P.btn("Cerrar " + P.puesto().caja, { tipo: "primario", icono: "candado", onclick: function () { P.cerrarCaja(P.puesto().caja_id); } }));
       return;

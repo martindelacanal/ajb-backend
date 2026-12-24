@@ -40,7 +40,10 @@ test("Administración edita la cuenta existente y al ingresar conserva la contra
   const usuario = async token => ({ ...ctx, ...await autenticar(ctx, token) });
   await api.ejecutar({ ...await usuario(inicio.token), body: { actual: "Acceso-prueba-77", nueva: "Otra-prueba-881" } }, "POST", "/sesion/clave");
   const guardar = (rol, bocas) => api.ejecutar({ ...ctx, body: { ...datos, rol, bocas, activo: true } }, "PUT", "/usuarios/" + id);
+  const acceso = async token => (await api.ejecutar(await usuario(token), "GET", "/avisos")).acceso;
+  assert.deepEqual(await acceso(inicio.token), { id, rol: "CAJERO", bocas: [1, 2], gestionar_reservas: false, puede_anular_ticket: false });
   await guardar("SUPERVISOR", [1, 2]);
+  assert.equal((await acceso(inicio.token)).rol, "SUPERVISOR");
   const r = await login("Otra-prueba-881");
   assert.equal(r.usuario.id, id);
   assert.equal(r.usuario.rol, "SUPERVISOR");
@@ -49,9 +52,36 @@ test("Administración edita la cuenta existente y al ingresar conserva la contra
   const enviar = async () => api.ejecutar({ ...await usuario(r.token), body: envio }, "POST", "/envios");
   assert.equal((await enviar()).ids.length, 2);
   await guardar("SUPERVISOR", [2]);
+  assert.deepEqual((await acceso(r.token)).bocas, [2]);
   await assert.rejects(enviar(), { status: 403 });
   await guardar("CAJERO", [1, 2]);
+  assert.equal((await acceso(r.token)).rol, "CAJERO");
   await assert.rejects(enviar(), { status: 403 });
+});
+
+test("Usuario de boca con solo Almacén carga compras y despacha pedidos autorizados sin acceder a Gestión", async t => {
+  const { admin, boca, envio, post, lista, saldo } = await escenario(t);
+  const almacen = { id: 93, nombre: "Compras", rol: "CAJERO", bocas: [1] };
+  const proveedor = await post(admin, "/proveedores", { razon_social: "Distribuidora" });
+  const compra = { proveedor_id: proveedor.id, factura: "0001-00000042", fecha_factura: require("../lib/util").hoy(),
+    total_factura: 20, items: [{ producto_id: 1, cantidad: 2, precio_unitario: 10 }] };
+  await assert.rejects(post(boca, "/compras", compra), { status: 403 });
+  await post(almacen, "/compras", compra);
+  assert.equal(await saldo(1, 1), 12);
+  await assert.rejects(post(almacen, "/envios", envio), { status: 403 });
+  const pedido = { ...envio, lineas: [{ producto_id: 1, cantidad: 3 }] };
+  await assert.rejects(post(almacen, "/solicitudes", pedido), { codigo: "SIN_AUTORIZACION" });
+  const permiso = await post(almacen, "/permisos", { tipo: "SOLICITUD_PRODUCTO" });
+  await post(admin, "/permisos/" + permiso.id + "/resolver", { aprobar: true });
+  const { ids } = await post(almacen, "/solicitudes", { ...pedido, permiso_id: permiso.id });
+  const ruta = "/solicitudes/" + ids[0];
+  assert.equal((await lista(almacen, { tarea: "despachar", f_estado: "PENDIENTE" })).total, 1);
+  await assert.rejects(post(boca, ruta + "/despachar", {}), { status: 403 });
+  await post(almacen, ruta + "/despachar", {});
+  assert.deepEqual(await Promise.all([saldo(1, 1), saldo(2, 1)]), [9, 0]);
+  await assert.rejects(post(almacen, ruta + "/recibir", {}), { status: 403 });
+  await post(boca, ruta + "/recibir", {});
+  assert.equal(await saldo(2, 1), 3);
 });
 
 test("un envío descuenta sólo Almacén y cada renglón lo recibe una sola vez el destino", async t => {

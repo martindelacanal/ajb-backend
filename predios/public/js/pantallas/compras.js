@@ -76,7 +76,7 @@
   };
 
   P.ruta.registrar(/^\/compras$/, function (c) {
-    c.appendChild(P.cabeceraConAcciones("Compras", null, h("div.pagina-acciones",
+    c.appendChild(P.cabeceraConAcciones("Compras", P.ayudaAlmacen(), h("div.pagina-acciones",
       puedeComprar() ? P.btn("Cargar compra", { tipo: "primario", icono: "mas", onclick: function () { P.ruta.ir("/compras/nueva"); } }) : null,
       P.botonEnviarMercaderia())));
     var vista = P.esAdmin() ? P.cache["compras:vista"] || "compras" : "compras";

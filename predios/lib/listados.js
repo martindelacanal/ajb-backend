@@ -1213,7 +1213,7 @@ L.usuarios = {
   from: "predio_usuario u",
   where: "u.predio_id = :pid",
   columnas: [
-    { clave: "id", titulo: "ID", expr: "u.id", tipo: "int", oculta: true },
+    { clave: "id", titulo: "Cuenta", expr: "u.id", tipo: "int" },
     { clave: "usuario", titulo: "Usuario", expr: "u.usuario", buscar: true },
     { clave: "nombre", titulo: "Nombre", expr: "u.nombre", buscar: true },
     { clave: "rol", titulo: "Rol", expr: "u.rol", tipo: "opcion", opciones: [{ valor: "ADMIN", texto: "Administrador" }, { valor: "SUPERVISOR", texto: "Supervisor" }, { valor: "CAJERO", texto: "Usuario de boca" }, { valor: "SEGURIDAD", texto: "Seguridad" }] },

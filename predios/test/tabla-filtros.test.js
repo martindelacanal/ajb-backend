@@ -90,6 +90,37 @@ test("el título y la ayuda de un selector no activan el primer rol ni la primer
   assert.equal(P.campo("Nombre", P.input()).tag, "label");
 });
 
+test("Usuarios identifica la cuenta y conserva las bocas y permisos al probar otro rol", async () => {
+  const { P } = pantalla();
+  let abrir, editar, ventana;
+  const casillas = new Map(), check = P.check;
+  P.check = (texto, marcado) => {
+    const control = check(texto, marcado);
+    control.input.checked = !!marcado;
+    casillas.set(texto, control.input);
+    return control;
+  };
+  P.get = async () => ({ usuario: { id: 2, nombre: "Prueba", rol: "CAJERO", activo: 1 }, bocas: [1] });
+  P.opciones = async () => [{ valor: 1, texto: "Almacén" }, { valor: 2, texto: "Comedor" }];
+  P.continuidad = { registrarVentana() {}, campoEditado() {} };
+  P.ruta = { registrar(patron, fn) { if (patron.test("/usuarios")) abrir = fn; } };
+  P.tabla = opts => { editar = opts.alClickFila; return { el: P.h("div") }; };
+  P.modal = opts => { ventana = opts; };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "../public/js/pantallas/gestion.js"), "utf8"), { window: { P } });
+  abrir(P.h("div"));
+  editar({ id: 2 });
+  await resolver();
+  assert.match(ventana.subtitulo, /Cuenta 2 .*Nunca ingresó/);
+  const rol = ventana.contenido.querySelector(".segmentado");
+  for (const posicion of [1, 0]) {
+    rol.childNodes[posicion].disparar("click");
+    assert.equal(rol.valor(), posicion ? "SUPERVISOR" : "CAJERO");
+    assert.equal(casillas.get("Almacén").checked, true);
+    assert.equal(casillas.get("Comedor").checked, false);
+    assert.equal(casillas.get("Anular tickets").checked, false);
+  }
+});
+
 test("todas las secciones comparten buscador y exportación fuera del panel cerrado con controles accesibles únicos", async () => {
   const s = pantalla();
   const ids = new Set();

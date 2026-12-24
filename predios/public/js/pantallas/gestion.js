@@ -833,7 +833,8 @@
       }
       var usuario = P.input({ valor: u.usuario, max: 60, placeholder: "Ej.: maria.comedor" });
       var nombre = P.input({ valor: u.nombre, max: 120 });
-      var supervisorInicializado = u.rol === "SUPERVISOR";
+      // Al editar se conservan las bocas y permisos elegidos, incluso si se prueba otro rol.
+      var supervisorInicializado = editar;
       var rol = P.segmentado([
         { valor: "CAJERO", texto: "Usuario de boca" },
         { valor: "SUPERVISOR", texto: "Supervisor" },
@@ -846,11 +847,11 @@
       var ayudaCierre = h("p.texto-3.chico");
       var permisos = P.campo("Permisos del usuario", h("div.columna", recepcion, anulacion, ayudaCierre), { grupo: true });
       var checks = bocas.map(function (b) { var ch = P.check(b.texto, asignadas.indexOf(b.valor) >= 0); ch.valor = b.valor; return ch; });
-      var zonaBocas = P.campo("Bocas que atiende", h("div.grilla.grilla-2", { style: { gap: "8px" } }, checks), { grupo: true, ayuda: "Al ingresar va directo a su boca. Si tiene varias, elige." });
+      var zonaBocas = P.campo("Bocas que atiende", h("div.grilla.grilla-2", { style: { gap: "8px" } }, checks), { grupo: true, ayuda: "Marcá las bocas donde trabaja. Con Almacén puede cargar compras y despachar pedidos. Para confirmar una entrega necesita la boca de destino." });
       function mostrarPermisos(v) {
         var supervisor = v === "SUPERVISOR";
         zonaBocas.hidden = permisos.hidden = v !== "CAJERO" && !supervisor;
-        ayudaCierre.textContent = supervisor ? "Puede operar y cerrar las cajas asignadas, anular cierres y enviar mercadería si tiene Almacén asignado." :
+        ayudaCierre.textContent = supervisor ? "Puede cerrar cajas y anular cierres en las bocas marcadas. Con Almacén puede enviar mercadería sin pedido previo." :
           "Al terminar su turno cuenta el efectivo y cierra la caja. No ve cuánto esperaba el sistema.";
         if (supervisor && !supervisorInicializado) {
           supervisorInicializado = recepcion.input.checked = anulacion.input.checked = true;
@@ -861,13 +862,13 @@
       var activo = P.check("Usuario habilitado", editar ? Number(u.activo) === 1 : true);
       var m = P.modal({
         titulo: editar ? u.nombre : "Nuevo usuario", ancho: "ancha", reanudar: reanudar,
+        subtitulo: editar ? "Cuenta " + u.id + " · " + (u.ultimo_ingreso ? "Último ingreso " + P.f.fechaHora(u.ultimo_ingreso) : "Nunca ingresó") : null,
         contenido: h("div.columna",
           h("div.grilla.grilla-2", P.campo("Nombre y apellido", nombre, { requerido: true }), P.campo("Usuario (para ingresar)", usuario, { requerido: true })),
-          P.campo("Rol", rol, { ayuda: "Supervisión opera las cajas asignadas y puede hacer envíos desde Almacén. Seguridad consulta vehículos y deudas. Administración gestiona todo el predio." }),
+          P.campo("Rol", rol, { ayuda: "Usuario de boca trabaja en las bocas marcadas. Supervisor y Administrador ven Gestión. Solo Administrador edita usuarios. Seguridad consulta vehículos y deudas." }),
           zonaBocas, permisos,
           P.campo(editar ? "Restablecer contraseña temporal" : "Contraseña temporal", clave, { requerido: !editar, ayuda: editar ? "Dejá este campo vacío para conservar la contraseña actual." : "El usuario deberá elegir su propia contraseña al ingresar." }),
-          editar ? activo : null,
-          editar ? h("p.texto-3.chico", "Último ingreso: " + (u.ultimo_ingreso ? P.f.fechaHora(u.ultimo_ingreso) : "nunca")) : null),
+          editar ? activo : null),
         acciones: [P.btn("Cancelar", { onclick: function () { m.cerrar(); } }), P.btn("Guardar", { tipo: "primario", icono: "check", onclick: function (ev) {
           var cuerpo = {
             usuario: usuario.value, nombre: nombre.value, rol: rol.valor(), password: clave.input.value || undefined,
@@ -878,7 +879,7 @@
           if (editar) cuerpo.activo = activo.input.checked;
           P.ejecutar(ev.currentTarget, function () {
             return (editar ? P.put("/usuarios/" + base.id, cuerpo) : P.post("/usuarios", cuerpo)).then(function (x) {
-              if (!x.encolado) P.aviso(x.mensaje + (editar && cuerpo.rol !== u.rol ? ". Para ver el nuevo rol, el usuario debe volver a ingresar." : ""), "ok");
+              if (!x.encolado) P.aviso(x.mensaje + (editar && cuerpo.rol !== u.rol ? ". El nuevo rol es " + P.nombreRol(cuerpo) + "." : ""), "ok");
               m.cerrar();
               if (alGuardar) alGuardar();
             });
@@ -892,7 +893,7 @@
   P.ruta.registrar(/^\/usuarios$/, function (c) {
     function abrirUsuario(base) { return formUsuario(base, function () { t.recargar(); }); }
     var t = P.tabla({ listado: "usuarios", sinEtiquetaBuscar: true, alClickFila: function (f) { abrirUsuario({ id: f.id }); } });
-    c.appendChild(P.cabeceraConAcciones("Usuarios", null,
+    c.appendChild(P.cabeceraConAcciones("Usuarios", "Para identificar una cuenta, compará su número con el que ve la persona al pie del menú.",
       P.btn("Nuevo usuario", { tipo: "primario", icono: "mas", onclick: function () { abrirUsuario({}); } })));
     c.appendChild(t.el);
     P.continuidad.registrarVentana("gestion-usuario", abrirUsuario);

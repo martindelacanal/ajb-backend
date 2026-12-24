@@ -11,6 +11,7 @@
   var ultimoPermisoVisto = 0;
   var ultimoAvisoVisto = 0;
   var aperturaAvisada = null;
+  var avisoAcceso = null;
 
   P.alSalir = function (fn) { limpiezas.push(fn); };
   P.intervalo = function (fn, ms) { var t = setInterval(fn, ms); limpiezas.push(function () { clearInterval(t); }); return t; };
@@ -135,9 +136,10 @@
 
   function botonUsuario(oscuro) {
     var ses = P.estado.sesion;
-    var b = h("button.usuario-boton", { type: "button", "aria-haspopup": "menu", "aria-label": "Menú de " + ses.usuario.nombre },
+    var rol = P.nombreRol(ses.usuario);
+    var b = h("button.usuario-boton", { type: "button", "aria-haspopup": "menu", "aria-label": "Menú de " + ses.usuario.nombre + " · " + rol },
       h("span.avatar", P.iniciales(ses.usuario.nombre)),
-      h("span.usuario-nombre", ses.usuario.nombre.replace(" (sistema general)", ""), h("small", P.esAdmin() ? (ses.usuario.es_admin_general ? "Administración general" : "Administración") : P.esSupervisor() ? "Supervisión" : esSeguridad() ? "Seguridad" : "Usuario de boca")));
+      h("span.usuario-nombre", ses.usuario.nombre.replace(" (sistema general)", ""), h("small", rol)));
     b.addEventListener("click", function () { menuUsuario(b); });
     return b;
   }
@@ -331,10 +333,32 @@
     try { sessionStorage.setItem(CLAVE_PEDIDOS, JSON.stringify(espera)); } catch (e) { /* sin almacenamiento */ }
   }
 
+  function permisosDelMenu(u) {
+    return JSON.stringify([u.rol, !!Number(u.gestionar_reservas), !!Number(u.puede_anular_ticket),
+      (u.bocas || []).map(Number).sort(function (a, b) { return a - b; })]);
+  }
+
+  // Repintar el marco reemplaza la página. No interrumpir ventas, formularios ni ventanas abiertas.
+  function puedeRenovarMenu() {
+    return ["/inicio", "/puesto", "/solicitudes", "/gestion/solicitudes", "/compras", "/stock", "/gestion/productos", "/usuarios"].indexOf(P.ruta.actual()) >= 0 &&
+      !P.hayVentana() && !P.hayTrabajoEnCurso() && !P.continuidad.aplicandoCampos();
+  }
+
+  function renovarMenu(sesion) {
+    return P.get("/sesion", { sinRedireccion: true }).then(function (actual) {
+      if (P.estado.sesion !== sesion || actual.usuario.id !== sesion.usuario.id || !puedeRenovarMenu() ||
+          permisosDelMenu(actual.usuario) === permisosDelMenu(sesion.usuario)) return;
+      P.alIngresar(actual, null, { conservarPuesto: true });
+      P.aviso("Se actualizaron tus permisos. Tu rol es " + P.nombreRol(actual.usuario) + ".", "ok", 8000);
+    });
+  }
+
   function consultarAvisos() {
     if (!P.estado.sesion) return;
+    var sesion = P.estado.sesion;
     var turnoAlConsultar = P.puesto() && P.puesto().turno_id;
     return P.get("/avisos", { sinRedireccion: true }).then(function (a) {
+      if (P.estado.sesion !== sesion || (a.acceso && a.acceso.id !== sesion.usuario.id)) return;
       if (turnoAlConsultar && P.puesto() && P.puesto().turno_id === turnoAlConsultar && a.turno_id === null) {
         P.estado.sesion.puesto = null;
         P.repintarMarco();
@@ -370,6 +394,14 @@
         }
       }
       if (P.alAvisos) P.alAvisos(a);
+      // Procesar siempre los avisos aunque la consulta de sesión tarde o falle.
+      if (P.modo === "local" && a.acceso && permisosDelMenu(a.acceso) !== permisosDelMenu(sesion.usuario)) {
+        if (puedeRenovarMenu()) return renovarMenu(sesion);
+        if (avisoAcceso !== sesion) {
+          avisoAcceso = sesion;
+          P.aviso("Cambiaron tus permisos. Cuando termines, abrí Solicitudes o volvé a ingresar para ver el menú actualizado.", "info", 10000);
+        }
+      } else avisoAcceso = null;
     }).catch(function () {});
   }
   P.consultarAvisos = consultarAvisos;
@@ -414,7 +446,8 @@
         var contador = clave ? h("span.nav-contador", { "data-contador": clave, hidden: true }) : null;
         return h("a.nav-item", { href: "#" + it.ruta, "data-ruta": it.ruta, onclick: function () { cerrarMenu(); } }, P.icono(it.icono), it.texto, contador);
       })),
-      h("div.riel-pie", P.modo === "remoto" ? "Abierto desde Mi AJB" : "Funciona en la red del camping"));
+      h("div.riel-pie", P.modo === "remoto" ? "Abierto desde Mi AJB" : [
+        h("div", h("strong", P.nombreRol(ses.usuario) + " · Cuenta " + ses.usuario.id)), "Funciona en la red del camping"]));
     // En el celular el menú es un cajón: se cierra tocando afuera, arrastrándolo a la izquierda o con Escape.
     var veloMenu = h("div.riel-velo", { "aria-hidden": "true", onclick: function () { cerrarMenu(); } });
     function abrirMenu() { riel.classList.add("abierto"); veloMenu.classList.add("abierto"); botonMenu.setAttribute("aria-expanded", "true"); }
@@ -467,7 +500,7 @@
     return h("div.estructura", riel, veloMenu, h("div.contenido",
       P.modo === "remoto" && !seguridad ? h("div.remoto#banda-remota") : null,
       h("header.barra", botonMenu,
-        etiquetaPuesto ? h("span.puesto-chip", { title: etiquetaPuesto }, P.icono("caja"), h("span", etiquetaPuesto)) : null,
+        etiquetaPuesto ? h("span.puesto-chip", { title: "Boca de trabajo · " + etiquetaPuesto }, P.icono("caja"), h("span", h("small", "Boca · "), etiquetaPuesto)) : null,
         h("div.espacio"), seguridad && P.modo === "remoto" ? null : chipConexion(), seguridad ? null : campana(), botonUsuario()),
       pagina));
   }
@@ -499,6 +532,11 @@
     if (esSeguridad() && ruta !== "/vehiculos") {
       P.ruta.ir("/vehiculos");
       return;
+    }
+    // Un acceso directo o una pestaña que cambió de rol puede tener la ruta anterior.
+    if (ruta === "/solicitudes" || ruta === "/gestion/solicitudes") {
+      var solicitudes = P.puedeGestionarCajas() ? "/gestion/solicitudes" : "/solicitudes";
+      if (ruta !== solicitudes) { location.replace("#" + solicitudes); return; }
     }
     if (ruta === "/vehiculos" && !esSeguridad() && !(P.puedeGestionarCajas() && P.puedeGestionarReservas())) {
       P.ruta.ir("/");
@@ -563,7 +601,9 @@
     iniciar();
   };
 
-  P.alIngresar = function (r, claveDeIngreso) {
+  P.alIngresar = function (r, claveDeIngreso, opciones) {
+    P.olvidarOpciones();
+    avisoAcceso = null;
     P.estado.avisos = null;
     P.estado.estadiasVencidas = 0;
     P.estado.adicionalesPendientes = 0;
@@ -581,7 +621,7 @@
     var ses = r;
     if (ses.usuario.rol === "CAJERO" && !ses.puesto) {
       var puestos = ses.puestos || [];
-      if (puestos.length === 1 && puestos[0].cajas.length <= 1) {
+      if (!opciones?.conservarPuesto && puestos.length === 1 && puestos[0].cajas.length <= 1) {
         return P.elegirPuesto(puestos[0].boca_id, puestos[0].cajas[0] ? puestos[0].cajas[0].caja_id : null).then(function () {
           arrancarMarco();
           if (P.puesto().caja_id) { P.ruta.ir("/vender"); setTimeout(function () { P.verificarApertura(false); }, 400); }
@@ -603,7 +643,7 @@
     else if (!location.hash || location.hash === "#" || location.hash === "#/") P.ruta.ir(P.puedeGestionarCajas() ? "/inicio" : "/vender");
     else navegar();
     // Quien vuelve a su caja sin haber declarado el cambio inicial lo ve una vez al entrar.
-    if (!P.puedeGestionarCajas() && P.puesto() && P.puesto().caja_id) {
+    if (!opciones?.conservarPuesto && !P.puedeGestionarCajas() && P.puesto() && P.puesto().caja_id) {
       setTimeout(function () { if (P.verificarApertura && !P.hayVentana()) P.verificarApertura(false); }, 600);
     }
   };

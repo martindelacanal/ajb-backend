@@ -13,8 +13,17 @@
 
   function misBocas() { return (P.estado.sesion.usuario.bocas || []).map(Number); }
 
+  function tieneAlmacenDeOrigen() {
+    return (P.estado.sesion.puestos || []).some(function (p) { return p.es_almacen && p.es_origen; });
+  }
+
+  P.ayudaAlmacen = function () {
+    if (P.estado.sesion.usuario.rol !== "CAJERO" || !tieneAlmacenDeOrigen()) return null;
+    return "Como Usuario de boca podés despachar pedidos en Solicitudes → Para despachar. Si falta el pedido, usá Pedir productos con autorización del administrador.";
+  };
+
   P.botonEnviarMercaderia = function (alTerminar) {
-    if (!P.puedeGestionarCajas() || !(P.estado.sesion.puestos || []).some(function (p) { return p.es_almacen && p.es_origen; })) return null;
+    if (!P.puedeGestionarCajas() || !tieneAlmacenDeOrigen()) return null;
     return P.btn("Enviar mercadería", { tipo: "primario", icono: "despachar", onclick: function () {
       P.formSolicitud("envio", alTerminar);
     } });
@@ -318,7 +327,7 @@
   P.ruta.registrar(/^\/solicitudes$/, function (c) {
     var v = null;
     c.appendChild(h("div.pagina-cabecera",
-      h("div", h("h1.titulo-pagina", "Solicitudes"), h("p.subtitulo", "Pedidos de productos entre bocas. La boca de origen despacha y la de destino confirma que lo recibió.")),
+      h("div", h("h1.titulo-pagina", "Solicitudes"), h("p.subtitulo", P.ayudaAlmacen() || "Pedidos de productos entre bocas. La boca de origen despacha y la de destino confirma que lo recibió.")),
       h("div.pagina-acciones", P.btn("Pedir productos", { tipo: "primario", icono: "mas", onclick: function () { P.pedirProductos(function () { v.recargar(); }); } }))));
     v = P.vistaSolicitudes(c);
   }, { titulo: "Solicitudes" });
