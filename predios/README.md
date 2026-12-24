@@ -178,6 +178,20 @@ El comprobante en la auditoría impide aplicar otro inventario sobre el mismo pe
 la orden en estado `OK`, comparar cada saldo local con la réplica y confirmar que la sincronización
 quedó sin pendientes antes de avisar al predio.
 
+### Despachos de AJBGestion sin recepción
+
+Después del inventario, usar el **mismo archivo** y la lista explícita de pedidos autorizados.
+Agregar `--despachar-pendientes NUMERO1,NUMERO2` a los dos comandos anteriores. Primero revisar
+los renglones, las unidades y la boca de cada pedido. Usar la revisión de esa simulación al
+aplicar. Esta etapa acepta sólo pedidos en unidades de Almacén a Comedor y Proveeduría.
+Verifica el alta original por producto y código, los saldos y las posibles solicitudes duplicadas.
+Si un pedido no se puede despachar completo, se revierte el conjunto.
+
+Cada pedido conserva su número en Observaciones. El resultado incluye el lote nuevo y las
+solicitudes por producto. Verificar en la notebook y la réplica que se descontó una vez del
+origen y que los renglones esperan la confirmación de la boca. Repetir la misma orden devuelve
+el comprobante guardado. Las facturas históricas se tratan por separado.
+
 ## Ingreso y red local
 
 - El ingreso es igual al de Mi AJB. Las fotos salen de la galería del login del sistema general
@@ -495,6 +509,15 @@ pendiente. El descuento de haberes siempre queda pendiente de la departamental.
   ajo, papas fritas y pan de hamburguesa, y sin precio prueba, pollo y los de La Chocolata.
   Para otros: elegirlos en Gestión → Productos y «Vender por kilo» («está por gramo» = precios
   × 1.000 y stock/stock mínimo ÷ 1.000, movimiento «Paso a kilos»). `POST /productos/peso[/previa]`.
+- **Enviar mercadería** aparece en Compras y Solicitudes para Administración y para
+  Supervisión con Almacén asignado como origen. En Usuarios, Administración puede cambiar el
+  rol de una cuenta existente, revisar las bocas y guardar con la contraseña vacía para
+  conservarla. Volver a ingresar para actualizar el menú.
+  Al despachar se descuenta de Almacén todo el envío, que debe tener stock suficiente.
+  Cada boca suma lo que confirma en **Solicitudes → Para recibir → Recibí**, producto por
+  producto. La vista abarca las bocas asignadas y permite buscar por las observaciones.
+  **Pedir productos** inicia una solicitud que aún necesita despacho. El **Traspaso directo**
+  de Administración registra la salida y la recepción en el momento.
 - **Traspasos y pedidos entre bocas**: cualquier producto se puede partir (0,5 = la mitad) y
   las dos bocas quedan con stock: 1 kg de queso en el almacén, 0,5 kg a la confitería → 0,5 kg
   en cada una. Los pesables se pasan en kilos o gramos (o escaneando la etiqueta). Un compuesto

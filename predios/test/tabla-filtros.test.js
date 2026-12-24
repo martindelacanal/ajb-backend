@@ -72,6 +72,24 @@ function pantalla() {
 }
 const resolver = () => new Promise(resolve => setImmediate(resolve));
 
+test("el título y la ayuda de un selector no activan el primer rol ni la primera boca", () => {
+  const { P } = pantalla();
+  const rol = P.segmentado([{ valor: "CAJERO", texto: "Usuario de boca" }, { valor: "SUPERVISOR", texto: "Supervisor" }], "CAJERO");
+  const campo = P.campo("Rol", rol, { ayuda: "Permisos" });
+  assert.equal(campo.tag, "div");
+  assert.equal(rol.getAttribute("aria-label"), "Rol");
+  const supervisor = rol.childNodes[1];
+  supervisor.disparar("click");
+  assert.equal(rol.valor(), "SUPERVISOR");
+  assert.equal(rol.childNodes[1], supervisor);
+  assert.equal(supervisor.getAttribute("aria-pressed"), "true");
+  assert.equal(rol.childNodes[0].getAttribute("aria-pressed"), "false");
+  const bocas = P.campo("Bocas", P.h("div", P.check("Almacén"), P.check("Comedor")), { grupo: true });
+  assert.equal(bocas.tag, "div");
+  assert.equal(bocas.getAttribute("role"), "group");
+  assert.equal(P.campo("Nombre", P.input()).tag, "label");
+});
+
 test("todas las secciones comparten buscador y exportación fuera del panel cerrado con controles accesibles únicos", async () => {
   const s = pantalla();
   const ids = new Set();

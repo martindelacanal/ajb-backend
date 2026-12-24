@@ -460,8 +460,10 @@ L.solicitudes = {
     JOIN predio_boca bo ON bo.predio_id = s.predio_id AND bo.id = s.boca_origen_id
     JOIN predio_boca bd ON bd.predio_id = s.predio_id AND bd.id = s.boca_destino_id`,
   where: "s.predio_id = :pid",
-  alcance: (ctx) => {
+  alcance: (ctx, query) => {
     if (esAdmin(ctx)) return null;
+    if (query?.tarea === "recibir") return alcanceBocas("s.boca_destino_id")(ctx);
+    if (query?.tarea === "despachar") return alcanceBocas("s.boca_origen_id")(ctx);
     const bocas = bocasDe(ctx);
     if (!bocas.length) return { sql: "1 = 0", params: [] };
     const l = bocas.map(() => "?").join(", ");
@@ -473,6 +475,8 @@ L.solicitudes = {
     { clave: "cantidad", titulo: "Cantidad", expr: "s.cantidad", tipo: "qty" },
     { clave: "origen", titulo: "Boca origen", expr: "bo.nombre", buscar: true },
     { clave: "destino", titulo: "Boca destino", expr: "bd.nombre", buscar: true },
+    { clave: "observaciones", titulo: "Observaciones", expr: "s.observaciones", buscar: true },
+    { clave: "lote", titulo: "Lote", expr: "s.lote", tipo: "int", buscar: true, oculta: true },
     { clave: "fecha_solicitud", titulo: "Solicitada", expr: "s.fecha_solicitud", tipo: "dt" },
     { clave: "usuario_solicitud", titulo: "Pidió", expr: "s.usuario_solicitud", buscar: true },
     { clave: "fecha_despacho", titulo: "Despachada", expr: "s.fecha_despacho", tipo: "dt" },

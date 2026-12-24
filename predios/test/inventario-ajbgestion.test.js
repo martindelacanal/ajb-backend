@@ -9,7 +9,7 @@ const { crearSqlite, asegurarEsquema } = require("../lib/db-sqlite");
 const { sembrarPredio } = require("../lib/semilla");
 const N = require("../lib/negocio");
 const { IMPORTADOR } = require("../lib/importacion");
-const { importarInventario } = require("../lib/inventario-ajbgestion");
+const { importarInventario, simularDespachos, ejecutarOrden } = require("../lib/inventario-ajbgestion");
 
 async function caso(t) {
   t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-24T12:00:00-03:00") });
@@ -237,6 +237,57 @@ test("la corrección de escala exige dos importes históricos, código y edició
   await db.run("INSERT OR IGNORE INTO predio_secuencia(predio_id,tabla,ultimo) VALUES (1,'predio_precio_historial',2)");
   await aplicar(plan.revision);
   assert.equal((await db.get("SELECT precio_venta FROM predio_producto WHERE id=1")).precio_venta, 1200);
+});
+
+test("los pendientes salen del archivo aplicado, por pedido expreso y una sola vez, sin aceptar en destino", async t => {
+  const { db, datos, aplicar, simular, foto } = await caso(t);
+  const m = datos.movimientos.find(m => m.estado === "PENDIENTE");
+  Object.assign(m, { id: "S-7340-21", cantidad: 5 });
+  datos.movimientos.push({ ...m, id: "S-7341-21", cantidad: 7 }, { ...m, id: "S-7267-21", cantidad: 14 });
+  const pedidos = [7340, 7341];
+  const plan = () => simularDespachos(db, datos, pedidos);
+  await assert.rejects(plan(), /Primero/);
+  await aplicar((await simular()).revision);
+  const antes = await foto();
+  const p = await plan();
+  assert.equal(p.aplicado, false);
+  assert.deepEqual(p.resumen.map(s => s.unidades), [5, 7]);
+  await assert.rejects(simularDespachos(db, datos, [7340, 7340]), /sin repetir/);
+  await assert.rejects(simularDespachos(db, datos, [7267]), /insuficiente/);
+  await assert.rejects(simularDespachos(db, datos, [7340, 7342]), /renglones/);
+  await assert.rejects(simularDespachos(db, { ...datos, hasta: "2026-12-23 22:00:00" }, pedidos), /otro archivo/);
+  assert.deepEqual(await foto(), antes);
+  const claves = generarPar(), equipo = "principal";
+  const orden = async (revision, seleccion = pedidos) => {
+    const contenido = JSON.stringify({ accion: "INVENTARIO_AJBGESTION_MIRAMAR", equipo, instancia: "prueba",
+      predio: "MIRAMAR", datos, despachar: seleccion, revision, vence: Date.now() + 60000 });
+    return db.tx(tx => ejecutarOrden(tx, { contenido, firma: firmar(contenido, claves.privada) }, {
+      config: { predio_id: 1, predio_codigo: "MIRAMAR", clave_publica: claves.publica }, equipoId: equipo, instancia: "prueba",
+      grupo: { habilitado: true, escritor: true, nodoId: equipo, miembros: [{ id: equipo, preferido: true }] },
+      consultarQuorum: async () => ({ solo_principal: true, regreso_automatico: false, votantes: [equipo], escritor: equipo }),
+    }));
+  };
+  await assert.rejects(orden(p.revision, [7340]), /simulación/);
+  await db.run("UPDATE predio_stock SET cantidad=13 WHERE boca_id=1 AND producto_id=1");
+  await assert.rejects(orden(p.revision), /simulación/);
+  await db.run("UPDATE predio_stock SET cantidad=12 WHERE boca_id=1 AND producto_id=1");
+  await db.run(`CREATE TRIGGER falla BEFORE INSERT ON predio_solicitud WHEN NEW.cantidad=7
+      BEGIN SELECT RAISE(ABORT, 'falla simulada'); END`);
+  const antesDelFallo = await foto();
+  await assert.rejects(orden(p.revision), /falla simulada/);
+  assert.deepEqual(await foto(), antesDelFallo);
+  assert.equal((await db.get("SELECT COUNT(*) n FROM predio_solicitud")).n, 0);
+  await db.run("DROP TRIGGER falla");
+  const resultado = await orden(p.revision);
+  assert.equal(resultado.repetido, false);
+  assert.equal(resultado.lotes.length, 2);
+  const luego = await foto();
+  assert.equal((await orden(p.revision)).repetido, true);
+  assert.deepEqual(await foto(), luego);
+  await assert.rejects(simularDespachos(db, datos, [7340]), /ya despachados/);
+  assert.equal((await db.get("SELECT COUNT(*) n FROM predio_solicitud WHERE estado='DESPACHADA'")).n, 2);
+  assert.deepEqual(await db.all("SELECT boca_id,cantidad FROM predio_stock WHERE producto_id=1 ORDER BY boca_id"),
+    [{ boca_id: 1, cantidad: 0 }, { boca_id: 5, cantidad: 7 }]);
 });
 
 test("la orden firmada sólo se ejecuta en la principal de Miramar y registra un único inventario", async t => {

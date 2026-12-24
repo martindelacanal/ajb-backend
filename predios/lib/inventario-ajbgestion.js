@@ -338,6 +338,93 @@ async function importarInventario(ctx, datos, revision = null) {
   return revision === null ? operar(db) : db.tx(operar);
 }
 
+// Segunda etapa del corte. Sólo procesa pedidos indicados expresamente del
+// mismo archivo ya aplicado. No reconstruye compras ni ajusta saldos a mano.
+const DESPACHOS = "Despachos pendientes de AJBGestion desde el 01/12/2026";
+async function simularDespachos(t, datos, pedidos) {
+  exigir(Array.isArray(pedidos) && pedidos.length > 0 && new Set(pedidos).size === pedidos.length &&
+    pedidos.every(n => Number.isSafeInteger(n) && n > 0), "Indicá los números de pedido sin repetir");
+  const corte = await simularInventario(t, datos);
+  exigir(corte.aplicado, "Primero debe estar aplicado el inventario del mismo corte");
+  const numeros = [...pedidos].sort((a, b) => a - b);
+  const previas = await t.all("SELECT detalle FROM predio_auditoria WHERE predio_id = 1 AND entidad = 'stock' AND accion = ?", [DESPACHOS]);
+  for (const fila of previas) {
+    const anterior = JSON.parse(fila.detalle);
+    if (anterior.archivo !== corte.archivo) continue;
+    if (JSON.stringify(anterior.pedidos) === JSON.stringify(numeros)) return { ...anterior, aplicado: true, repetido: true };
+    exigir(!anterior.pedidos.some(n => numeros.includes(n)), "Hay pedidos ya despachados del mismo corte");
+  }
+
+  const bocas = unicos(await t.all("SELECT id,nombre,es_origen,es_destino,es_almacen FROM predio_boca WHERE predio_id=1 AND activo=1"), "nombre", clave);
+  const fichas = unicos(datos.productos, "id_anterior", String);
+  const pendientes = datos.movimientos.filter(m => m.tipo === "TRASPASO" && m.estado === "PENDIENTE");
+  const disponibles = new Map(), envios = [], resumen = [];
+  for (const pedido of numeros) {
+    const filas = pendientes.filter(m => String(m.id).startsWith("S-" + pedido + "-"));
+    exigir(filas.length && filas.length <= 100, "Revisá los renglones pendientes del pedido " + pedido);
+    const origen = bocas(filas[0].origen), destino = bocas(filas[0].destino);
+    exigir(origen?.es_almacen && origen.es_origen && destino?.es_destino && !destino.es_almacen &&
+      ["comedor", "proveeduria"].includes(clave(destino.nombre)), "Revisá las bocas del pedido " + pedido);
+    const o = Number(origen.id), d = Number(destino.id);
+    exigir(!await t.get("SELECT id FROM predio_conteo WHERE predio_id=1 AND estado='PENDIENTE' AND boca_id IN (?,?) LIMIT 1", [o,d]),
+      "Hay un conteo abierto en una boca del pedido " + pedido);
+    const lineas = [];
+    for (const m of filas) {
+      const ficha = fichas(m.producto_id);
+      exigir(m.id === `S-${pedido}-${m.producto_id}` && m.origen === filas[0].origen && m.destino === filas[0].destino &&
+        m.fecha === filas[0].fecha && fecha(m.fecha) >= DESDE && fecha(m.fecha) <= corte.resumen.hasta &&
+        ficha?.codigo && ficha.unidad === "UN" && m.unidad === "UN" && Number.isSafeInteger(m.cantidad) && m.cantidad > 0,
+        "Revisá el producto y la fecha del pedido " + pedido);
+      // El alta del corte vincula la referencia de Access con el producto local.
+      const alta = ACCION + " hasta " + corte.resumen.hasta + " · producto " + m.producto_id;
+      const coincidencias = await t.all(`SELECT p.id,p.codigo,p.unidad,p.destino,p.activo,s.cantidad
+        FROM predio_movimiento m JOIN predio_producto p ON p.predio_id=m.predio_id AND p.id=m.producto_id
+        JOIN predio_stock s ON s.predio_id=m.predio_id AND s.producto_id=m.producto_id AND s.boca_id=m.boca_id
+        WHERE m.predio_id=1 AND m.tipo='ALTA_INICIAL' AND m.motivo='IMPORTACION' AND m.boca_id=? AND m.detalle=?`, [o,alta]);
+      const p = coincidencias[0];
+      exigir(coincidencias.length === 1 && p.activo && p.codigo === ficha.codigo && (p.unidad || "UN") === "UN" &&
+        ["VENTA_DIRECTA", "VENTA_COMPUESTA"].includes(p.destino), "No se pudo verificar el alta en Almacén de " + m.id);
+      const id = Number(p.id);
+      const receta = await t.get("SELECT id FROM predio_config WHERE predio_id=1 AND clave=?", ["porcion.insumo." + id]);
+      exigir(!lineas.some(l => l.producto_id === id) && !receta,
+        "Producto repetido o convertido en porciones en " + m.id);
+      exigir(!await t.get(`SELECT id FROM predio_solicitud WHERE predio_id=1 AND boca_origen_id=? AND boca_destino_id=?
+        AND producto_id=? AND estado IN ('PENDIENTE','DESPACHADA','RECIBIDA') LIMIT 1`, [o,d,id]),
+        "Ya existe una solicitud de ese producto al destino de " + m.id);
+      const saldo = disponibles.get(id) ?? Number(p.cantidad);
+      exigir(saldo >= m.cantidad, "Stock insuficiente en Almacén para " + m.id);
+      disponibles.set(id, saldo - m.cantidad);
+      lineas.push({ producto_id: id, cantidad: m.cantidad, saldo });
+    }
+    envios.push({ pedido, boca_origen_id: o, boca_destino_id: d, lineas,
+      observaciones: `AJBGestion · Pedido N° ${pedido} · ${filas[0].fecha.slice(0, 10)}` });
+    resumen.push({ pedido, destino: destino.nombre, renglones: lineas.length, unidades: lineas.reduce((n, l) => n + l.cantidad, 0) });
+  }
+  return { aplicado: false, archivo: corte.archivo, pedidos: numeros, envios, resumen,
+    revision: U.sha256(JSON.stringify([DESPACHOS, corte.archivo, envios, resumen])) };
+}
+
+async function despacharPendientes(ctx, datos, pedidos, revision) {
+  const t = ctx.db;
+  exigir(t.dialecto === "sqlite" && ctx.origen === "SISTEMA", "Los despachos se aplican en la notebook");
+  const plan = await simularDespachos(t, datos, pedidos);
+  if (plan.aplicado) return plan;
+  exigir(plan.revision === revision, "Cambió el stock o el pedido desde la simulación");
+  const lotes = [];
+  for (const envio of plan.envios) {
+    const { lote, ids } = await require("./api").ejecutar({ ...ctx, body: envio }, "POST", "/envios");
+    exigir(ids.length === envio.lineas.length, "Cambió la composición del envío");
+    for (const l of envio.lineas) {
+      const saldo = await N.stockActual(t, ctx, envio.boca_origen_id, l.producto_id);
+      exigir(saldo === l.saldo - l.cantidad, "El despacho no coincide con el saldo previsto");
+    }
+    lotes.push({ pedido: envio.pedido, lote, ids });
+  }
+  const comprobante = { archivo: plan.archivo, pedidos: plan.pedidos, revision, resumen: plan.resumen, lotes };
+  await N.auditar(t, ctx, DESPACHOS, "stock", null, comprobante);
+  return { aplicado: true, repetido: false, ...comprobante };
+}
+
 // La orden viaja por el canal existente de Mi AJB. No hay un endpoint de carga en
 // la LAN. La firma cubre los datos, la revisión, la instalación y la vigencia.
 async function ejecutarOrden(t, cuerpo, { config, equipoId, instancia, consultarQuorum, grupo }) {
@@ -364,7 +451,8 @@ async function ejecutarOrden(t, cuerpo, { config, equipoId, instancia, consultar
     "El inventario requiere la notebook como único servidor con escritura");
   const ctx = { db: t, pid: 1, codigoPredio: config.predio_codigo, modo: "local", origen: "SISTEMA",
     usuario: { id: null, rol: "ADMIN", nombre: "Migración de AJBGestion" } };
+  if (orden.despachar !== undefined) return despacharPendientes(ctx, orden.datos, orden.despachar, orden.revision);
   return importarInventario(ctx, orden.datos, orden.revision);
 }
 
-module.exports = { DESDE, calcularSaldos, conciliar, simularInventario, importarInventario, ejecutarOrden };
+module.exports = { DESDE, calcularSaldos, conciliar, simularInventario, simularDespachos, importarInventario, ejecutarOrden };

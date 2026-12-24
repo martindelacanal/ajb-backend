@@ -541,6 +541,7 @@
     c.appendChild(h("div.gestion-acciones",
       h("div.gestion-acciones-grupo",
       P.btn("Administrar solicitudes", { tipo: "suave", chico: true, icono: "solicitud", onclick: function () { P.ruta.ir("/gestion/solicitudes"); } }),
+      P.botonEnviarMercaderia(function () { tabla.recargar(); }),
       P.esAdmin() ? P.btn("Traspasos entre bocas", { tipo: "suave", chico: true, icono: "traspaso", onclick: function () { P.formSolicitud("traspaso", function () { tabla.recargar(); }); } }) : null,
       P.esAdmin() ? P.btn("Sumar stock", { tipo: "suave", chico: true, icono: "mas", onclick: function () { P.formAjusteStock(true, function () { tabla.recargar(); }); } }) : null,
       P.esAdmin() ? P.btn("Bajar stock", { tipo: "suave", chico: true, icono: "baja", onclick: function () { P.formAjusteStock(false, function () { tabla.recargar(); }); } }) : null,
@@ -568,8 +569,9 @@
     var v = null;
     subpagina(c, "Solicitudes", P.esAdmin() ? "Todas las solicitudes entre bocas. Como administrador podés despachar y recibir cualquiera." :
       "Solicitudes de las bocas que atendés.", [
-      P.esAdmin() ? P.btn("Traspaso directo", { tipo: "primario", icono: "traspaso", onclick: function () { P.formSolicitud("traspaso", function () { v.recargar(); }); } }) : null,
-      P.btn("Nueva solicitud", { tipo: "secundario", icono: "mas", onclick: function () { P.formSolicitud("pedido", function () { v.recargar(); }); } }),
+      P.botonEnviarMercaderia(function () { v.recargar(); }),
+      P.esAdmin() ? P.btn("Traspaso directo", { tipo: "secundario", icono: "traspaso", onclick: function () { P.formSolicitud("traspaso", function () { v.recargar(); }); } }) : null,
+      P.btn("Pedir productos", { tipo: "secundario", icono: "mas", onclick: function () { P.pedirProductos(function () { v.recargar(); }); } }),
     ]);
     v = P.vistaSolicitudes(c, { admin: P.esAdmin() });
   }, { cajas: true, titulo: "Solicitudes" });
@@ -842,13 +844,13 @@
       var recepcion = P.check("Gestionar reservas, ingresos, salidas y saldos", !!Number(u.gestionar_reservas));
       var anulacion = P.check("Anular tickets", !!Number(u.puede_anular_ticket));
       var ayudaCierre = h("p.texto-3.chico");
-      var permisos = P.campo("Permisos del usuario", h("div.columna", recepcion, anulacion, ayudaCierre));
+      var permisos = P.campo("Permisos del usuario", h("div.columna", recepcion, anulacion, ayudaCierre), { grupo: true });
       var checks = bocas.map(function (b) { var ch = P.check(b.texto, asignadas.indexOf(b.valor) >= 0); ch.valor = b.valor; return ch; });
-      var zonaBocas = P.campo("Bocas que atiende", h("div.grilla.grilla-2", { style: { gap: "8px" } }, checks), { ayuda: "Al ingresar va directo a su boca. Si tiene varias, elige." });
+      var zonaBocas = P.campo("Bocas que atiende", h("div.grilla.grilla-2", { style: { gap: "8px" } }, checks), { grupo: true, ayuda: "Al ingresar va directo a su boca. Si tiene varias, elige." });
       function mostrarPermisos(v) {
         var supervisor = v === "SUPERVISOR";
         zonaBocas.hidden = permisos.hidden = v !== "CAJERO" && !supervisor;
-        ayudaCierre.textContent = supervisor ? "Puede operar, cerrar las cajas de sus bocas y anular un cierre mal hecho." :
+        ayudaCierre.textContent = supervisor ? "Puede operar y cerrar las cajas asignadas, anular cierres y enviar mercadería si tiene Almacén asignado." :
           "Al terminar su turno cuenta el efectivo y cierra la caja. No ve cuánto esperaba el sistema.";
         if (supervisor && !supervisorInicializado) {
           supervisorInicializado = recepcion.input.checked = anulacion.input.checked = true;
@@ -861,9 +863,9 @@
         titulo: editar ? u.nombre : "Nuevo usuario", ancho: "ancha", reanudar: reanudar,
         contenido: h("div.columna",
           h("div.grilla.grilla-2", P.campo("Nombre y apellido", nombre, { requerido: true }), P.campo("Usuario (para ingresar)", usuario, { requerido: true })),
-          P.campo("Rol", rol, { ayuda: "Supervisión opera las cajas asignadas. Seguridad consulta vehículos y deudas. Administración gestiona todo el predio." }),
+          P.campo("Rol", rol, { ayuda: "Supervisión opera las cajas asignadas y puede hacer envíos desde Almacén. Seguridad consulta vehículos y deudas. Administración gestiona todo el predio." }),
           zonaBocas, permisos,
-          P.campo(editar ? "Restablecer contraseña temporal" : "Contraseña temporal", clave, { requerido: !editar, ayuda: "El usuario deberá elegir su propia contraseña al ingresar." }),
+          P.campo(editar ? "Restablecer contraseña temporal" : "Contraseña temporal", clave, { requerido: !editar, ayuda: editar ? "Dejá este campo vacío para conservar la contraseña actual." : "El usuario deberá elegir su propia contraseña al ingresar." }),
           editar ? activo : null,
           editar ? h("p.texto-3.chico", "Último ingreso: " + (u.ultimo_ingreso ? P.f.fechaHora(u.ultimo_ingreso) : "nunca")) : null),
         acciones: [P.btn("Cancelar", { onclick: function () { m.cerrar(); } }), P.btn("Guardar", { tipo: "primario", icono: "check", onclick: function (ev) {
@@ -875,7 +877,11 @@
           };
           if (editar) cuerpo.activo = activo.input.checked;
           P.ejecutar(ev.currentTarget, function () {
-            return (editar ? P.put("/usuarios/" + base.id, cuerpo) : P.post("/usuarios", cuerpo)).then(function (x) { if (!x.encolado) P.aviso(x.mensaje, "ok"); m.cerrar(); if (alGuardar) alGuardar(); });
+            return (editar ? P.put("/usuarios/" + base.id, cuerpo) : P.post("/usuarios", cuerpo)).then(function (x) {
+              if (!x.encolado) P.aviso(x.mensaje + (editar && cuerpo.rol !== u.rol ? ". Para ver el nuevo rol, el usuario debe volver a ingresar." : ""), "ok");
+              m.cerrar();
+              if (alGuardar) alGuardar();
+            });
           }).catch(function () {});
         } })],
       });

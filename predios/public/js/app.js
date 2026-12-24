@@ -29,6 +29,7 @@
       { ruta: "/vender", texto: "Vender", icono: "vender" },
       { ruta: "/caja", texto: "Caja", icono: "caja", contador: "caja" },
       { ruta: "/compras", texto: "Compras", icono: "compras" },
+      { ruta: "/gestion/solicitudes", texto: "Solicitudes", icono: "solicitud", contador: "solicitudes" },
       { ruta: "/gestion", texto: "Gestión", icono: "gestion" },
       P.puedeGestionarReservas() ? { ruta: "/recepcion", texto: "Reservas y estadías", icono: "usuarios" } : null,
       P.esAdmin() ? { ruta: "/contable", texto: "Contable", icono: "planilla" } : null,
@@ -55,6 +56,7 @@
 
   function activo(ruta) {
     var actual = P.ruta.actual();
+    if (actual === "/gestion/solicitudes") return ruta === actual;
     if (actual === "/mis-ventas" || actual === "/mi-caja") return ruta === (P.puedeGestionarCajas() ? "/caja" : "/mi-caja");
     return actual === ruta || actual.indexOf(ruta + "/") === 0 || (ruta === "/gestion" && /^\/(afiliados|productos)/.test(actual));
   }
@@ -170,8 +172,8 @@
     });
     if (a.cierres_temporales) items.push({ texto: P.f.cuantos(a.cierres_temporales, "cierre de caja anterior", "cierres de caja anteriores") + " por completar", icono: "caja", accion: function () { P.ruta.ir("/caja"); } });
     if (a.conteos_diferencia) items.push({ texto: a.conteos_diferencia + (a.conteos_diferencia === 1 ? " conteo de stock tiene" : " conteos de stock tienen") + " diferencias para revisar", icono: "stock", accion: function () { P.ruta.ir("/gestion/conteos?estado=CON_DIFERENCIAS"); } });
-    if (a.solicitudes_despachar) items.push({ texto: P.f.cuantos(a.solicitudes_despachar, "solicitud", "solicitudes") + " para despachar", icono: "despachar", accion: function () { P.ruta.ir(P.puedeGestionarCajas() ? "/gestion/solicitudes" : "/solicitudes"); } });
-    if (a.solicitudes_recibir) items.push({ texto: P.f.cuantos(a.solicitudes_recibir, "solicitud", "solicitudes") + " para recibir", icono: "recibir", accion: function () { P.ruta.ir(P.puedeGestionarCajas() ? "/gestion/solicitudes" : "/solicitudes"); } });
+    if (a.solicitudes_despachar) items.push({ texto: P.f.cuantos(a.solicitudes_despachar, "solicitud", "solicitudes") + " para despachar", icono: "despachar", accion: function () { P.irASolicitudes("despachar"); } });
+    if (a.solicitudes_recibir) items.push({ texto: P.f.cuantos(a.solicitudes_recibir, "solicitud", "solicitudes") + " para recibir", icono: "recibir", accion: function () { P.irASolicitudes("recibir"); } });
     if (a.vencimientos) items.push({ texto: P.f.cuantos(a.vencimientos, "producto vencido", "productos vencidos") + " o por vencer", icono: "reloj", accion: function () { P.cache["tabla:productos"] = { filtros: { vencimiento: "aviso" } }; P.ruta.ir("/gestion/productos"); } });
     if (a.stock_negativo) items.push({ texto: P.f.cuantos(a.stock_negativo, "producto", "productos") + " con stock negativo en alguna boca", icono: "alerta", accion: function () { P.cache["tabla:stock"] = { filtros: { estado: "negativo" } }; P.ruta.ir("/gestion/stock"); } });
     (a.mis_permisos || []).filter(function (p) { return p.tipo === "ANULAR_VENTA"; }).forEach(function (p) {

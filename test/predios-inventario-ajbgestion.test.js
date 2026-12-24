@@ -37,7 +37,7 @@ test("la revisión calculada por Mi AJB coincide con la notebook y la orden no c
     await c.query(`CREATE TEMPORARY TABLE predio_comando (id INT PRIMARY KEY AUTO_INCREMENT, predio_id INT,
       tipo TEXT, ruta TEXT, cuerpo MEDIUMTEXT, descripcion TEXT, estado VARCHAR(20) DEFAULT 'PENDIENTE')`);
     for (const d of [db, local]) {
-      await d.run("INSERT INTO predio_boca(predio_id,id,nombre,activo,es_almacen) VALUES(1,1,'Almacén',1,1),(1,5,'Proveeduría',1,0)");
+      await d.run("INSERT INTO predio_boca(predio_id,id,nombre,activo,es_almacen,es_origen,es_destino) VALUES(1,1,'Almacén',1,1,1,1),(1,5,'Proveeduría',1,0,1,1)");
       await d.run(`INSERT INTO predio_producto(predio_id,id,nombre,activo,destino,codigo,precio_compra,precio_venta,margen,creado_por,fecha_modificacion)
         VALUES (1,9,'Aceite',1,'VENTA_DIRECTA','00015',123.45,200,50,?,'2026-11-05 00:00:00')`, [IMPORTADOR]);
     }
@@ -48,6 +48,7 @@ test("la revisión calculada por Mi AJB coincide con la notebook y la orden no c
       movimientos: [
         { id: "c1", fecha: "2026-12-01", tipo: "INGRESO", destino: "Almacén", estado: "CONFIRMADO", cantidad: 15, unidad: "UN", producto_id: 35 },
         { id: "s2", fecha: "2026-12-03", tipo: "TRASPASO", origen: "Almacén", destino: "Proveeduría", estado: "CONFIRMADO", cantidad: 3, unidad: "UN", producto_id: 35 },
+        { id: "S-7340-35", fecha: "2026-12-04", tipo: "TRASPASO", origen: "Almacén", destino: "Proveeduría", estado: "PENDIENTE", cantidad: 4, unidad: "UN", producto_id: 35 },
       ],
     };
     const claves = generarPar();
@@ -59,12 +60,13 @@ test("la revisión calculada por Mi AJB coincide con la notebook y la orden no c
     const enviada = await preparar(db, datos, revision, central);
     await assert.rejects(preparar(db, datos, revision, central), /pendientes/);
     const orden = await db.get("SELECT cuerpo FROM predio_comando WHERE id = ?", [enviada.orden]);
-    const acuse = await local.tx(tx => ejecutarOrden(tx, JSON.parse(orden.cuerpo), {
+    const aplicar = cuerpo => local.tx(tx => ejecutarOrden(tx, JSON.parse(cuerpo), {
       config: { predio_codigo: "MIRAMAR", predio_id: 1, clave_publica: claves.publica },
       equipoId: "principal", instancia: "instancia",
       grupo: { habilitado: true, escritor: true, nodoId: "principal", miembros: [{ id: "principal", preferido: true }] },
       consultarQuorum: async () => ({ solo_principal: true, regreso_automatico: false, escritor: "principal", votantes: ["principal"] }),
     }));
+    const acuse = await aplicar(orden.cuerpo);
     assert.equal(acuse.aplicado, true);
     assert.equal((await local.get("SELECT nombre FROM predio_producto WHERE id=9")).nombre, "Aceite refinado");
     assert.deepEqual(acuse.resumen, enviada.resumen);
@@ -72,4 +74,27 @@ test("la revisión calculada por Mi AJB coincide con la notebook y la orden no c
       [{ boca_id: 1, cantidad: 12 }, { boca_id: 5, cantidad: 3 }]);
     assert.equal((await db.get("SELECT COUNT(*) n FROM predio_stock")).n, 0);
     assert.equal((await db.get("SELECT precio_venta FROM predio_producto WHERE id=9")).precio_venta, 200);
+
+    // Simulamos que la réplica ya recibió el inventario. Sólo la notebook debe despachar.
+    await db.run("UPDATE predio_comando SET estado='OK'");
+    for (const tabla of ["predio_movimiento", "predio_stock", "predio_auditoria"]) {
+      for (const fila of await local.all("SELECT * FROM " + tabla)) {
+        const campos = Object.keys(fila);
+        await db.run(`INSERT INTO ${tabla} (${campos.join(",")}) VALUES (${db.lista(campos.length)})`, Object.values(fila));
+      }
+    }
+    const prepararEnvios = r => preparar(db, datos, r, central, [7340]);
+    const simulacion = await prepararEnvios(null);
+    assert.deepEqual(simulacion.resumen, [{ pedido: 7340, destino: "Proveeduría", renglones: 1, unidades: 4 }]);
+    await assert.rejects(prepararEnvios(revision), /simulación/);
+    const nueva = await prepararEnvios(simulacion.revision);
+    const despachos = await db.get("SELECT cuerpo FROM predio_comando WHERE id = ?", [nueva.orden]);
+    const respuesta = await aplicar(despachos.cuerpo);
+    assert.equal(respuesta.aplicado, true);
+    assert.deepEqual(respuesta.resumen, simulacion.resumen);
+    assert.deepEqual(await local.all("SELECT boca_id,cantidad FROM predio_stock ORDER BY boca_id"),
+      [{ boca_id: 1, cantidad: 8 }, { boca_id: 5, cantidad: 3 }]);
+    assert.equal((await local.get("SELECT estado FROM predio_solicitud")).estado, "DESPACHADA");
+    assert.equal((await db.get("SELECT cantidad FROM predio_stock WHERE boca_id=1")).cantidad, 12);
+    assert.equal((await db.get("SELECT COUNT(*) n FROM predio_solicitud")).n, 0);
   });

@@ -14,7 +14,16 @@
   // ------------------------------------------------------------------ campos
   P.campo = function (etiqueta, control, opciones) {
     opciones = opciones || {};
-    return h("label.campo" + (opciones.clase ? "." + opciones.clase : ""), { style: opciones.estilo },
+    // Un label sobre varios botones activa el primero al tocar el título o la ayuda.
+    // En un grupo cada botón o casilla ya tiene su propio nombre.
+    var segmento = control && typeof control.restaurarSegmento === "function";
+    var grupo = segmento || opciones.grupo;
+    var atributos = { style: opciones.estilo };
+    if (grupo && etiqueta) {
+      if (segmento) control.setAttribute("aria-label", etiqueta);
+      else { atributos.role = "group"; atributos["aria-label"] = etiqueta; }
+    }
+    return h((grupo ? "div.campo" : "label.campo") + (opciones.clase ? "." + opciones.clase : ""), atributos,
       etiqueta ? h("span.campo-etiqueta", etiqueta, opciones.requerido ? h("span", { "aria-hidden": "true", style: { color: "var(--error)" } }, " *") : null) : null,
       control,
       opciones.ayuda ? h("span.campo-ayuda", opciones.ayuda) : null);
@@ -86,18 +95,20 @@
   };
   P.segmentado = function (opciones, valor, alCambiar) {
     var cont = h("div.segmentado", { role: "group" });
+    var botones = opciones.map(function (o) {
+      return cont.appendChild(h("button", { type: "button", onclick: function () {
+        if (P.continuidad) P.continuidad.campoEditado(cont);
+        elegir(o.valor);
+      } }, o.texto));
+    });
     function elegir(v) {
       valor = v;
       pintar();
       if (alCambiar) alCambiar(v);
     }
     function pintar() {
-      P.vaciar(cont);
-      opciones.forEach(function (o) {
-        cont.appendChild(h("button", { type: "button", "aria-pressed": String(String(o.valor) === String(valor)), onclick: function () {
-          if (P.continuidad) P.continuidad.campoEditado(cont);
-          elegir(o.valor);
-        } }, o.texto));
+      botones.forEach(function (boton, i) {
+        boton.setAttribute("aria-pressed", String(String(opciones[i].valor) === String(valor)));
       });
     }
     pintar();

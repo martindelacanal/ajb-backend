@@ -13,16 +13,29 @@
 
   function misBocas() { return (P.estado.sesion.usuario.bocas || []).map(Number); }
 
+  P.botonEnviarMercaderia = function (alTerminar) {
+    if (!P.puedeGestionarCajas() || !(P.estado.sesion.puestos || []).some(function (p) { return p.es_almacen && p.es_origen; })) return null;
+    return P.btn("Enviar mercadería", { tipo: "primario", icono: "despachar", onclick: function () {
+      P.formSolicitud("envio", alTerminar);
+    } });
+  };
+
   // ------------------------------------------------------------------ formulario de solicitud / traspaso
-  // modo: "pedido" (cualquier usuario, con autorización), "traspaso" (admin: se mueve en el momento)
+  // Pedido con autorización, envío de Almacén a confirmar o traspaso directo de Administración.
   P.formSolicitud = function (modo, alTerminar, autorizacion) {
     var esTraspaso = modo === "traspaso";
+    var esEnvio = modo === "envio";
     Promise.all([P.opciones("bocas_origen"), P.opciones("bocas_destino")]).then(function (r) {
       var origenes = r[0], destinos = r[1];
+      if (esEnvio) {
+        origenes = origenes.filter(function (b) { return b.es_almacen && (P.esAdmin() || misBocas().indexOf(Number(b.valor)) >= 0); });
+        if (!origenes.length) { P.aviso("Revisá la asignación de Almacén en Usuarios.", "error"); return; }
+        destinos = destinos.filter(function (b) { return !b.es_almacen; });
+      }
       var puesto = P.puesto() || {};
       var almacen = origenes.filter(function (b) { return b.es_almacen; })[0];
       var origenDefecto = almacen ? almacen.valor : (origenes[0] || {}).valor;
-      var destinoDefecto = puesto.boca_id && destinos.some(function (d) { return d.valor === puesto.boca_id; }) && puesto.boca_id !== origenDefecto ? puesto.boca_id : null;
+      var destinoDefecto = !esEnvio && puesto.boca_id && destinos.some(function (d) { return d.valor === puesto.boca_id; }) && puesto.boca_id !== origenDefecto ? puesto.boca_id : null;
       var origen = P.select(origenes, origenDefecto);
       var destino = P.select(destinos, destinoDefecto, { vacio: "Elegí el destino" });
       var lineas = [];
@@ -149,8 +162,9 @@
       var baja = P.check("Dar de baja automáticamente en el stock", false, "Para destinos que consumen todo (por ejemplo, Limpieza): al recibirlo se descuenta del stock del destino.");
       var obs = P.input({ max: 250, placeholder: "Opcional" });
       var m = P.modal({
-        titulo: esTraspaso ? "Traspaso entre bocas" : "Pedir productos",
-        subtitulo: esTraspaso ? "Mueve el stock en el momento: queda despachado y recibido." : "El producto sale de la boca de origen y llega a la de destino. Origen lo despacha; destino confirma que lo recibió.",
+        titulo: esEnvio ? "Enviar mercadería" : esTraspaso ? "Traspaso entre bocas" : "Pedir productos",
+        subtitulo: esEnvio ? "Al despachar se descuenta de Almacén. El destino suma el stock al confirmar en Solicitudes → Para recibir." :
+          esTraspaso ? "Mueve el stock en el momento: queda despachado y recibido." : "El producto sale de la boca de origen y llega a la de destino. Origen lo despacha; destino confirma que lo recibió.",
         ancho: "ancha",
         alCerrar: function () { dejarDeLeer(); },
         contenido: h("div.columna",
@@ -158,9 +172,9 @@
           h("div.fila-campos", P.campo("Producto", h("div", combo.el, disponible), { clase: "crece" }), P.campo("Cantidad", h("div", h("div.fila.cantidad-con-unidad", cantidad, zonaUnidad), ayudaCantidad)),
             h("div.campo", h("span.campo-etiqueta", " "), P.btn("Agregar", { tipo: "celeste", icono: "mas", onclick: agregar }))),
           lista,
-          P.esAdmin() ? baja : null,
+          P.esAdmin() && !esEnvio ? baja : null,
           P.campo("Observaciones", obs)),
-        acciones: [P.btn("Cancelar", { onclick: function () { m.cerrar(); } }), P.btn(esTraspaso ? "Registrar traspaso" : "Enviar solicitud", { tipo: "primario", icono: esTraspaso ? "traspaso" : "despachar", onclick: function (ev) {
+        acciones: [P.btn("Cancelar", { onclick: function () { m.cerrar(); } }), P.btn(esEnvio ? "Despachar" : esTraspaso ? "Registrar traspaso" : "Enviar solicitud", { tipo: "primario", icono: esTraspaso ? "traspaso" : "despachar", onclick: function (ev) {
           if (elegido && P.numeroDe(cantidad.value) > 0) agregar();
           if (!destino.value) { P.aviso("Elegí la boca de destino", "error"); destino.focus(); return; }
           if (!lineas.length) { P.aviso("Agregá al menos un producto", "error"); return; }
@@ -169,9 +183,10 @@
             lineas: lineas.map(function (l) { return { producto_id: l.producto.id, cantidad: l.cantidad, porciones: l.porciones || undefined }; }),
           }, autorizacion || {});
           P.ejecutar(ev.currentTarget, function () {
-            return P.conConfirmacionStock(function (confirmar) {
+            var envio = esEnvio ? P.post("/envios", cuerpo) : P.conConfirmacionStock(function (confirmar) {
               return P.post(esTraspaso ? "/traspasos" : "/solicitudes", Object.assign({}, cuerpo, esTraspaso ? { confirmar_fraccionado: confirmar } : { confirmar_sin_stock: confirmar }));
-            }, esTraspaso ? "Confirmar saldo negativo" : "Pedir igual").then(function (x) {
+            }, esTraspaso ? "Confirmar saldo negativo" : "Pedir igual");
+            return envio.then(function (x) {
               if (!x.encolado) P.aviso(x.mensaje, "ok");
               m.cerrar();
               if (alTerminar) alTerminar();
@@ -229,26 +244,25 @@
   };
 
   // ------------------------------------------------------------------ vista de solicitudes
+  P.irASolicitudes = function (vista) {
+    P.cache["solicitudes:vista"] = vista;
+    delete P.cache["tabla:solicitudes-tarea-" + vista];
+    P.ruta.ir(P.puedeGestionarCajas() ? "/gestion/solicitudes" : "/solicitudes");
+  };
+
   P.vistaSolicitudes = function (c, opciones) {
     opciones = opciones || {};
-    var puesto = P.puesto() || {};
     var vista = P.cache["solicitudes:vista"] || "todas";
     var zona = h("div", { style: { marginTop: "14px" } });
     var tabla = null;
-    function filtrosDe(v) {
-      if (v === "despachar") return Object.assign({ estado: "PENDIENTE" }, !P.esAdmin() && puesto.boca_id ? { origen: String(puesto.boca_id) } : {});
-      if (v === "recibir") return Object.assign({ estado: "DESPACHADA" }, !P.esAdmin() && puesto.boca_id ? { destino: String(puesto.boca_id) } : {});
-      if (v === "no_recibidas") return { recibida: "0" };
-      return {};
-    }
     function acciones(f, recargar) {
       var mias = misBocas();
       var botones = [];
-      if (f.estado === "PENDIENTE" && (P.esAdmin() || mias.indexOf(f.boca_origen_id) >= 0)) {
+      if (f.estado === "PENDIENTE" && (P.esAdmin() || mias.indexOf(Number(f.boca_origen_id)) >= 0)) {
         botones.push(P.btn("Despachar", { tipo: "primario", chico: true, icono: "despachar", onclick: function (ev) { despachar(ev.currentTarget, f, recargar); } }));
         botones.push(P.btn("", { tipo: "texto", chico: true, icono: "cerrar", etiqueta: "Rechazar", onclick: function () { cambiar(f, "rechazar", recargar); } }));
       }
-      if (f.estado === "DESPACHADA" && (P.esAdmin() || mias.indexOf(f.boca_destino_id) >= 0)) {
+      if (f.estado === "DESPACHADA" && (P.esAdmin() || mias.indexOf(Number(f.boca_destino_id)) >= 0)) {
         botones.push(P.btn("Recibí", { tipo: "ok", chico: true, icono: "recibir", onclick: function (ev) {
           P.ejecutar(ev.currentTarget, function () { return P.post("/solicitudes/" + f.id + "/recibir", {}).then(function (r) { if (!r.encolado) P.aviso(r.mensaje, "ok"); recargar(); }); }).catch(function () {});
         } }));
@@ -278,8 +292,13 @@
       });
     }
     function pintar() {
+      var tarea = vista === "despachar" || vista === "recibir";
       tabla = P.tabla({
-        listado: "solicitudes", claveEstado: "solicitudes-" + vista, filtrosIniciales: filtrosDe(vista),
+        listado: "solicitudes", claveEstado: (tarea ? "solicitudes-tarea-" : "solicitudes-") + vista,
+        filtrosFijos: tarea ? { tarea: vista, f_estado: vista === "despachar" ? "PENDIENTE" : "DESPACHADA" } : {},
+        filtrosOcultos: tarea ? ["estado", "recibida"] : [],
+        filtrosIniciales: vista === "no_recibidas" ? { recibida: "0" } : {},
+        placeholderBuscar: "Producto, boca o pedido",
         acciones: acciones,
         celdas: { cantidad: function (v, f) { return P.f.cantidad(v, f.unidad); } },
         tituloVacio: vista === "despachar" ? "No hay nada para despachar" : vista === "recibir" ? "No hay nada en camino" : "No hay solicitudes",

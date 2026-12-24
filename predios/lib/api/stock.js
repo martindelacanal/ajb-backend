@@ -10,7 +10,7 @@ const N = require("../negocio");
 const Porciones = require("../porciones");
 const { bloquearPrecios } = require("../precio-boca");
 const { MOTIVOS_BAJA } = require("../listados");
-const { exigirAdmin, esAdmin, bocasDe, autorizar } = require("./comun");
+const { exigirAdmin, esAdmin, exigirBoca, bocasDe, autorizar, ROLES_GESTION_CAJA } = require("./comun");
 const Conteo = require("./conteo");
 
 const MOTIVOS = MOTIVOS_BAJA.map((m) => m.valor);
@@ -78,10 +78,11 @@ function notaPorciones(observaciones, porciones) {
   return [observaciones, nota].filter(Boolean).join(" · ").slice(0, 255);
 }
 
-async function verificarDisponibles(t, ctx, bocaId, lineas, { mover = false } = {}) {
+async function verificarDisponibles(t, ctx, bocaId, lineas, { mover = false, soloActivos = false } = {}) {
   const faltantes = [];
   for (const l of [...lineas].sort((a, b) => a.producto_id - b.producto_id)) {
     const p = await N.exigir(t, ctx, "predio_producto", l.producto_id, "Uno de los productos no existe");
+    if (soloActivos && !Number(p.activo)) throw U.error(`«${p.nombre}» está dado de baja`, 409);
     const disponible = mover ? await N.bloquearSaldoStock(t, ctx, bocaId, l.producto_id) : await N.stockActual(t, ctx, bocaId, l.producto_id);
     l.nombre = p.nombre;
     if (l.cantidad > disponible) faltantes.push({ producto_id: l.producto_id, producto: p.nombre, destino: p.destino, unidad: p.unidad || null, pedido: l.cantidad, disponible });
@@ -251,30 +252,38 @@ async function rechazarOAnular(ctx, accion) {
   });
 }
 
-// Traspaso directo del administrador: queda despachado y recibido en el mismo momento.
-async function traspaso(ctx) {
-  exigirAdmin(ctx);
+// El envío desde Almacén sólo acredita el destino cuando éste confirma la recepción.
+// El traspaso directo de Administración sigue resolviendo ambos pasos en el acto.
+async function traspaso(ctx, directo) {
+  if (directo) exigirAdmin(ctx);
   const b = ctx.body;
   const origenId = U.id(b.boca_origen_id, "La boca de origen");
   const destinoId = U.id(b.boca_destino_id, "La boca de destino");
+  if (!directo) exigirBoca(ctx, origenId, "Necesitás tener asignado el Almacén para enviar mercadería");
   const pedidas = leerLineas(b);
-  const bajaAutomatica = U.bool(b.baja_automatica);
+  const bajaAutomatica = directo ? U.bool(b.baja_automatica) : 0;
   let observaciones = U.texto(b.observaciones, { max: 255 });
   return ctx.db.tx(async (t) => {
     if (t.forUpdate) await bloquearPrecios(t, ctx);
+    const { origen, destino } = await validarBocas(t, ctx, origenId, destinoId);
+    if (!directo && !Number(origen.es_almacen)) throw U.error("Los envíos salen del Almacén", 403);
     const { lineas, porciones } = await lineasFisicas(t, ctx, pedidas);
     observaciones = notaPorciones(observaciones, porciones);
-    await validarBocas(t, ctx, origenId, destinoId);
-    const faltantes = await controlarSalida(t, ctx, origenId, lineas, b.confirmar_fraccionado);
+    const faltantes = directo ? await controlarSalida(t, ctx, origenId, lineas, b.confirmar_fraccionado)
+      : await verificarDisponibles(t, ctx, origenId, lineas, { mover: true, soloActivos: true });
+    if (!directo && faltantes.length) {
+      const f = faltantes[0];
+      throw U.error(`Stock insuficiente de «${f.producto}». Hay ${f.disponible} y se necesitan ${f.pedido}.`, 409, { codigo: "SIN_STOCK", faltantes });
+    }
     const ahora = U.fechaHora();
     const ids = [];
     let lote = null;
     for (const l of lineas) {
       const id = await N.insertar(t, ctx, "predio_solicitud", {
         lote, producto_id: l.producto_id, cantidad: l.cantidad, boca_origen_id: origenId, boca_destino_id: destinoId,
-        estado: "DESPACHADA", baja_automatica: bajaAutomatica, observaciones: observaciones || "Traspaso directo del administrador",
+        estado: "DESPACHADA", baja_automatica: bajaAutomatica, observaciones: observaciones || (directo ? "Traspaso directo del administrador" : null),
         fecha_solicitud: ahora, usuario_solicitud_id: ctx.usuario.id, usuario_solicitud: N.nombreActor(ctx),
-        fecha_despacho: ahora, usuario_despacho_id: ctx.usuario.id, usuario_despacho: N.nombreActor(ctx), autorizacion: "ADMIN",
+        fecha_despacho: ahora, usuario_despacho_id: ctx.usuario.id, usuario_despacho: N.nombreActor(ctx), autorizacion: ctx.usuario.rol,
       });
       if (lote === null) {
         lote = id;
@@ -282,14 +291,17 @@ async function traspaso(ctx) {
       }
       await N.moverStock(t, ctx, {
         bocaId: origenId, productoId: l.producto_id, cantidad: -l.cantidad, tipo: "TRASPASO_SALIDA",
-        referenciaTipo: "solicitud", referenciaId: id, detalle: `Traspaso directo N° ${id}`,
+        referenciaTipo: "solicitud", referenciaId: id, detalle: directo ? `Traspaso directo N° ${id}` : `Envío N° ${id} a ${destino.nombre}`,
       });
-      const s = await N.obtener(t, ctx, "predio_solicitud", id);
-      await recibirInterno(t, ctx, s, { permitirCualquiera: true });
+      if (directo) {
+        const s = await N.obtener(t, ctx, "predio_solicitud", id);
+        await recibirInterno(t, ctx, s, { permitirCualquiera: true });
+      }
       ids.push(id);
     }
-    await N.auditar(t, ctx, "Traspaso directo entre bocas", "solicitud", lote, { origen: origenId, destino: destinoId, lineas, baja_automatica: bajaAutomatica,
+    await N.auditar(t, ctx, directo ? "Traspaso directo entre bocas" : "Envío desde Almacén", "solicitud", lote, { origen: origenId, destino: destinoId, lineas, baja_automatica: bajaAutomatica,
       sin_stock: faltantes.length ? faltantes : undefined, porciones: porciones.length ? porciones : undefined });
+    if (!directo) return { ids, lote, mensaje: `Envío N° ${lote} despachado. Falta que ${destino.nombre} confirme la recepción.` };
     return { ids, lote, mensaje: `Traspaso registrado (${ids.length} producto${ids.length === 1 ? "" : "s"})` };
   });
 }
@@ -377,7 +389,8 @@ module.exports = {
     { m: "POST", p: "/solicitudes/:id/recibir", h: recibir, escritura: true },
     { m: "POST", p: "/solicitudes/:id/rechazar", h: (ctx) => rechazarOAnular(ctx, "RECHAZADA"), escritura: true },
     { m: "POST", p: "/solicitudes/:id/anular", h: (ctx) => rechazarOAnular(ctx, "ANULADA"), escritura: true },
-    { m: "POST", p: "/traspasos", h: traspaso, escritura: true, roles: ["ADMIN"] },
+    { m: "POST", p: "/envios", h: ctx => traspaso(ctx, false), escritura: true, roles: ROLES_GESTION_CAJA },
+    { m: "POST", p: "/traspasos", h: ctx => traspaso(ctx, true), escritura: true, roles: ["ADMIN"] },
     { m: "POST", p: "/bajas", h: bajar, escritura: true, roles: ["ADMIN"] },
     { m: "POST", p: "/altas", h: registrarAlta, escritura: true, roles: ["ADMIN"] },
   ],

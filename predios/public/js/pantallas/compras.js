@@ -76,8 +76,9 @@
   };
 
   P.ruta.registrar(/^\/compras$/, function (c) {
-    c.appendChild(P.cabeceraConAcciones("Compras", null,
-      puedeComprar() ? P.btn("Cargar compra", { tipo: "primario", icono: "mas", onclick: function () { P.ruta.ir("/compras/nueva"); } }) : null));
+    c.appendChild(P.cabeceraConAcciones("Compras", null, h("div.pagina-acciones",
+      puedeComprar() ? P.btn("Cargar compra", { tipo: "primario", icono: "mas", onclick: function () { P.ruta.ir("/compras/nueva"); } }) : null,
+      P.botonEnviarMercaderia())));
     var vista = P.esAdmin() ? P.cache["compras:vista"] || "compras" : "compras";
     var zona = h("div", { style: { marginTop: "14px" } });
     var tabla;
