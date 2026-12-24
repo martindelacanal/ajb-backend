@@ -871,6 +871,34 @@ test("Recepción permite una parte por planilla con un legajo fuera del padrón"
   assert.deepEqual(Array.from(pagos, (p) => [p.forma, p.importe]), [["EFECTIVO", 400], ["DESCUENTO", 1100]]);
 });
 
+test("el resto y el vuelto se leen junto al total y a «Cobrar», que están siempre a la vista", async () => {
+  const s = await abrirRecepcion();
+  await s.identificar("L-77");
+  const franja = () => s.contenedor().querySelector(".cuenta-cobro").textContent;
+  const recibido = () => s.contenedor().todos().find((n) => n.placeholder === "Monto recibido");
+  recibido().value = "2000"; recibido().disparar("input");
+  assert.match(franja(), /Total\$ 1500.*Vuelto\$ 500.*Cobrar/);
+  assert.equal(s.boton("Cobrar").disabled, false);
+  recibido().value = "1000"; recibido().disparar("input");
+  assert.match(franja(), /Falta\$ 500/);
+  assert.equal(s.boton("Cobrar").disabled, true, "no alcanza lo recibido");
+
+  const dividir = s.contenedor().querySelector("#dividir-pago");
+  dividir.checked = true; dividir.disparar("change");
+  assert.match(franja(), /Escribí cuánto paga con Efectivo\./);
+  assert.doesNotMatch(franja(), /Vuelto|Falta|Resto/, "todavía no hay nada para calcular");
+  const parte = s.contenedor().querySelector("#parte-pago");
+  parte.value = "5000"; parte.disparar("input");
+  assert.match(franja(), /menor que el total/);
+  assert.doesNotMatch(franja(), /Resto/);
+  parte.value = "600"; parte.disparar("input");
+  assert.match(franja(), /Resto con QR\$ 900/);
+  recibido().value = "1000"; recibido().disparar("input");
+  assert.match(franja(), /Resto con QR\$ 900.*Vuelto\$ 400.*Cobrar/, "el vuelto es de la parte en efectivo");
+  assert.equal(s.contenedor().todos().filter((n) => n.id === "vuelto").length, 1);
+  assert.equal(s.boton("Cobrar").disabled, false);
+});
+
 test("la planilla de Recepción usa los datos del afiliado sin exigirle cupo ni habilitación de Gestión", async () => {
   const s = await abrirRecepcion();
   assert.ok(!s.boton("Orden de compra"));

@@ -814,6 +814,8 @@
     dividir.input.id = "dividir-pago";
     var zonaPago = h("div");
     var zonaTotal = h("div");
+    // El resto y el vuelto van junto al total: se leen mientras se escribe, sin bajar la pantalla.
+    var zonaCuentas = h("div", { "aria-live": "polite" });
     var botonCobrar = P.btn("Cobrar", { tipo: "primario", grande: true, icono: "check", tecla: "F9", onclick: function () { cobrar(); } });
     botonCobrar.style.width = "100%";
     var comanda = P.check("Imprimir comanda", !!puesto.imprimir_comanda,
@@ -913,10 +915,10 @@
         var parte=P.dinero({valor:estado.parte,placeholder:"0,00",id:"parte-pago"});
         parte.addEventListener("input",function(){estado.parte=parte.value;pintarTotales();guardarBorrador();});
         zonaPago.appendChild(h("div.cuenta-bloque.columna", P.campo("Importe con " + formas.find(function(f){return f.valor===estado.forma;}).texto, parte),
-          P.campo("Segunda forma de pago", segundo), h("p#resto-pago", {"aria-live":"polite"})));
+          P.campo("Segunda forma de pago", segundo)));
       }
       if(estado.forma==="EFECTIVO"||estado.segunda==="EFECTIVO"){
-        recibido.value=estado.recibido;zonaPago.appendChild(h("div.cuenta-bloque",P.campo("Efectivo recibido",recibido,{ayuda:"Dejalo vacío si recibís el importe justo."}),h("div#vuelto")));
+        recibido.value=estado.recibido;zonaPago.appendChild(h("div.cuenta-bloque",P.campo("Efectivo recibido",recibido,{ayuda:"Dejalo vacío si recibís el importe justo."})));
       }
       if (pideCodigo()) { codigo.value = estado.codigo; zonaPago.appendChild(P.campo("Código de pago (opcional)", codigo)); }
       if (usaTurismo()) zonaPago.appendChild(h("div.campo-ayuda", "Usá Descuento Turismo sólo por lo ya pagado en otra departamental. Ese importe queda fuera de la planilla de Recepción."));
@@ -924,31 +926,30 @@
     function pintarTotales() {
       var t = total();
       P.reemplazar(zonaTotal, h("div.total", h("span", "Total"), h("strong", P.f.pesos(t))));
-      var v = document.getElementById("vuelto");
+      P.vaciar(zonaCuentas);
       var habilitado = estado.items.length > 0;
       var pagos=partes();var cash=pagos.find(function(p){return p.forma==="EFECTIVO";});
-      var resto = document.getElementById("resto-pago");
-      if (resto) {
-        var segundoMedio = formas.find(function (f) { return f.valor === estado.segunda; }).texto;
-        resto.textContent = !Number.isFinite(pagos[0].importe) ? "Ingresá el primer importe para calcular el resto." :
-          pagos[1].importe < 0 ? "El primer importe supera el total." : "Resto con " + segundoMedio + ": " + P.f.pesos(pagos[1].importe);
+      function medio(valor) { return formas.find(function (f) { return f.valor === valor; }).texto; }
+      if (estado.segunda && pagos.every(function (p) { return p.importe > 0; })) {
+        zonaCuentas.appendChild(h("div.cuenta-resto#resto-pago", h("span", "Resto con " + medio(estado.segunda)), h("strong", P.f.pesos(pagos[1].importe))));
       }
       if(pagos.some(function(p){return !(p.importe>0)||(p.forma==="SALDO"&&(!estado.huesped||p.importe>Number(estado.huesped.saldo)));}))habilitado=false;
       var problema="";
-      if (estado.segunda && pagos.some(function (p) { return !(p.importe > 0); })) problema = "Ingresá un importe mayor que cero y menor que el total, con hasta dos decimales.";
+      if (estado.segunda && pagos.some(function (p) { return !(p.importe > 0); })) problema = String(estado.parte || "").trim()
+        ? "Ingresá un importe mayor que cero y menor que el total, con hasta dos decimales."
+        : "Escribí cuánto paga con " + medio(estado.forma) + ".";
       pagos.forEach(function(p){if(p.forma!=="SALDO")return;
         var disponible=estado.huesped ? Number(estado.huesped.saldo) : 0;
         if(!estado.huesped)problema="Elegí un huésped para completar el cobro.";
         else if(p.importe>disponible)problema="Faltan "+P.f.pesos(p.importe-disponible)+" en el saldo de la estadía. Podés cambiar la distribución.";
       });
-      if (v && cash) {
-        P.vaciar(v);
-        v.className = "";
+      if (cash) {
         var r = P.importeDe(estado.recibido);
         if (estado.recibido && !Number.isFinite(r)) problema = "Corregí el efectivo recibido: usá un importe con hasta dos decimales.";
         else if (estado.recibido && Number.isFinite(cash.importe)) {
-          if (r >= cash.importe) { v.className = "vuelto"; v.appendChild(h("span", "Vuelto")); v.appendChild(h("strong", P.f.pesos(r - cash.importe))); }
-          else { v.className = "vuelto falta"; v.appendChild(h("span", "Falta")); v.appendChild(h("strong", P.f.pesos(cash.importe - r))); habilitado = false; }
+          var alcanza = r >= cash.importe;
+          zonaCuentas.appendChild(h("div.vuelto#vuelto" + (alcanza ? "" : ".falta"), h("span", alcanza ? "Vuelto" : "Falta"), h("strong", P.f.pesos(Math.abs(r - cash.importe)))));
+          if (!alcanza) habilitado = false;
         }
       }
       if (pideCliente() && !vista) {
@@ -984,7 +985,7 @@
     cuenta.appendChild(h("div.cuenta-bloque", comanda));
     // El total y «Cobrar» quedan siempre a la vista, sin bajar la pantalla en cada venta.
     if (vista) botonCobrar.title = "El cobro se registra en las PCs del camping";
-    cuenta.appendChild(h("div.cuenta-cobro", zonaTotal, botonCobrar,
+    cuenta.appendChild(h("div.cuenta-cobro", zonaTotal, zonaCuentas, botonCobrar,
       vista ? h("p.texto-3.chico.vender-vista-nota", "Vista desde Mi AJB: acá no se cobra. La venta se registra en las PCs del camping.") : null));
 
     c.appendChild(h("div.vender", izquierda, cuenta));
