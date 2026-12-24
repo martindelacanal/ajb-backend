@@ -143,10 +143,21 @@ y acordar que la carga continúe sólo en el nuevo sistema. Guardar los archivos
 1. Conciliar las entradas de Almacén, las salidas y los traspasos confirmados desde el 1 de diciembre.
    Excluir el arrastre previo, las anulaciones y lo pendiente. Cada traspaso descuenta del origen y suma
    al destino una sola vez. Revisar las cantidades por separado en kilos y unidades.
+   Si el predio incluye una recepción confirmada que no tiene compra dentro del período, identificar
+   sólo la parte sin cobertura como `RECIBO_SIN_COMPRA` con `pedido`, `fecha_despacho` y fecha de
+   recepción. Ambos días deben pertenecer al corte. Acreditar esa cantidad sólo al destino y
+   controlar que la misma parte del pedido no entre también como traspaso.
 2. Preparar el JSON de inventario con las fichas y los movimientos necesarios. El ejemplo completo
    está en `test/inventario-ajbgestion.test.js`. Usar códigos como texto, referencias únicas por renglón,
    fecha y hora argentina y unidades explícitas (`UN`, `G` o `KG`). La unidad de la ficha se aplica a
    sus precios. La unidad del movimiento se aplica a su cantidad. Omitir datos personales y de caja.
+   Si cambió el nombre, el destino o la unidad de una ficha ya importada, verificar primero el
+   artículo y su presentación. Sólo si sigue siendo el mismo, incluir en `ficha_previa` los valores
+   exactos de `id`, `codigo`, `nombre`, `destino` y `unidad` (`UN` o `KG`) de la ficha del sistema nuevo.
+   Deben coincidir el código y esos cinco campos. Se rechazan fichas con actividad local. Para pasar
+   a kilos indicar gramos en el origen y verificar que el mínimo esté en cero.
+   Usar `corregir_escala: true` sólo para una edición de prueba anterior al corte que dividió por mil
+   el costo y el precio de un artículo por unidad. El historial debe acreditar ambos importes.
 3. Desde el directorio del backend publicado, simular y cotejar el resultado con el detalle del sistema
    anterior y con la notebook. Si hay diferencias de códigos, unidades, saldos o traspasos, resolverlas
    antes de aplicar. Guardar y verificar una copia de seguridad de la base local.

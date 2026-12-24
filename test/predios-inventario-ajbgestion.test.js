@@ -27,7 +27,8 @@ test("la revisión calculada por Mi AJB coincide con la notebook y la orden no c
     asegurarEsquema(local);
     const db = crearMysql(c, { predioId: 1 });
     for (const tabla of ["predio_boca", "predio_config", "predio_producto", "predio_precio_historial",
-      "predio_conteo", "predio_solicitud", "predio_auditoria", "predio_movimiento", "predio_stock"]) {
+      "predio_conteo", "predio_solicitud", "predio_auditoria", "predio_movimiento", "predio_stock",
+      "predio_venta_item", "predio_compra_item"]) {
       await c.query(ddlTabla(tabla, "mysql").replace("CREATE TABLE IF NOT EXISTS", "CREATE TEMPORARY TABLE"));
     }
     await c.query(`CREATE TEMPORARY TABLE predio (id INT, codigo TEXT, activo INT, escritor TEXT, equipo TEXT,
@@ -42,7 +43,8 @@ test("la revisión calculada por Mi AJB coincide con la notebook y la orden no c
     }
     const datos = {
       origen: "AJBGestion", predio: "MIRAMAR", desde: "2026-12-01", hasta: "2026-12-23 11:20:00",
-      productos: [{ id_anterior: 35, nombre: "Aceite", codigo: "00015", destino: "VENTA_DIRECTA", unidad: "UN", precio_compra: 700, precio_venta: 900 }],
+      productos: [{ id_anterior: 35, nombre: "Aceite refinado", codigo: "00015", destino: "VENTA_DIRECTA", unidad: "UN", precio_compra: 700, precio_venta: 900,
+        ficha_previa: { id: 9, nombre: "Aceite", codigo: "00015", destino: "VENTA_DIRECTA", unidad: "UN" } }],
       movimientos: [
         { id: "c1", fecha: "2026-12-01", tipo: "INGRESO", destino: "Almacén", estado: "CONFIRMADO", cantidad: 15, unidad: "UN", producto_id: 35 },
         { id: "s2", fecha: "2026-12-03", tipo: "TRASPASO", origen: "Almacén", destino: "Proveeduría", estado: "CONFIRMADO", cantidad: 3, unidad: "UN", producto_id: 35 },
@@ -64,6 +66,7 @@ test("la revisión calculada por Mi AJB coincide con la notebook y la orden no c
       consultarQuorum: async () => ({ solo_principal: true, regreso_automatico: false, escritor: "principal", votantes: ["principal"] }),
     }));
     assert.equal(acuse.aplicado, true);
+    assert.equal((await local.get("SELECT nombre FROM predio_producto WHERE id=9")).nombre, "Aceite refinado");
     assert.deepEqual(acuse.resumen, enviada.resumen);
     assert.deepEqual(await local.all("SELECT boca_id,cantidad FROM predio_stock ORDER BY boca_id"),
       [{ boca_id: 1, cantidad: 12 }, { boca_id: 5, cantidad: 3 }]);

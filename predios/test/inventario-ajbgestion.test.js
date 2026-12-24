@@ -159,6 +159,86 @@ test("la carga respeta conteos, porciones y pedidos en curso, incluso después d
   assert.equal((await db.get("SELECT COUNT(*) n FROM predio_stock")).n, 0);
 });
 
+test("una coincidencia revisada conserva el ID, cambia el nombre y convierte gramos y precios juntos", async t => {
+  const { db, simular, aplicar, datos } = await caso(t);
+  const p = datos.productos[0];
+  Object.assign(p, { nombre: "Café molido", destino: "VENTA_COMPUESTA", unidad: "G", precio_compra: 12, precio_venta: 18 });
+  for (const m of datos.movimientos.filter(m => m.producto_id === 21)) m.unidad = "G";
+  await assert.rejects(simular(), /otro producto/);
+  p.ficha_previa = { id: 1, nombre: "Café", codigo: "00012", destino: "VENTA_DIRECTA", unidad: "UN" };
+  for (const [k, v] of Object.entries({ id: 9, nombre: "Café nuevo", codigo: "12", destino: "USO_INTERNO", unidad: "KG" })) {
+    const antes = p.ficha_previa[k];
+    p.ficha_previa[k] = v;
+    await assert.rejects(simular(), /ficha previa/);
+    p.ficha_previa[k] = antes;
+  }
+  const plan = await simular();
+  assert.equal(plan.resumen.altas, 1);
+  await aplicar(plan.revision);
+  assert.deepEqual(await db.get("SELECT nombre,codigo,unidad,destino,precio_compra,precio_venta FROM predio_producto WHERE id=1"),
+    { nombre: "Café molido", codigo: "00012", unidad: "KG", destino: "VENTA_COMPUESTA", precio_compra: 12000, precio_venta: 18000 });
+  assert.equal((await db.get("SELECT cantidad FROM predio_stock WHERE producto_id=1 AND boca_id=5")).cantidad, 0.007);
+  const auditoria = await db.get("SELECT detalle FROM predio_auditoria WHERE accion='Actualización desde AJBGestion'");
+  assert.equal(JSON.parse(auditoria.detalle).anterior.nombre, "Café");
+});
+
+test("un código confirmado nunca redefine una ficha local, con stock mínimo, ventas o recetas", async t => {
+  const { db, datos, simular } = await caso(t);
+  const p = datos.productos[0];
+  p.nombre = "Café molido";
+  p.ficha_previa = { id: 1, nombre: "Café", codigo: "00012", destino: "VENTA_DIRECTA", unidad: "UN" };
+  const plan = await simular();
+  assert.equal(plan.productos[0].cambios.nombre, p.nombre);
+  await db.run("UPDATE predio_producto SET fecha_modificacion='2026-12-02' WHERE id=1");
+  await assert.rejects(simular(), /actividad local/);
+  await db.run("UPDATE predio_producto SET fecha_modificacion='2026-11-05',stock_minimo=1 WHERE id=1");
+  p.unidad = "G";
+  for (const m of datos.movimientos.filter(m => m.producto_id === 21)) m.unidad = "G";
+  await assert.rejects(simular(), /pasar a kilos/);
+  await db.run("UPDATE predio_producto SET stock_minimo=0 WHERE id=1");
+  await db.run("INSERT INTO predio_config(predio_id,id,clave,valor) VALUES(1,999,'porcion.insumo.40','1')");
+  await assert.rejects(simular(), /actividad local/);
+  await db.run("DELETE FROM predio_config WHERE clave='porcion.insumo.40'");
+  await db.run("INSERT INTO predio_venta_item(predio_id,id,venta_id,producto_id,cantidad,precio_unitario,subtotal) VALUES(1,1,1,1,1,500,500)");
+  await assert.rejects(simular(), /actividad local/);
+});
+
+test("un recibo sin compra del corte requiere pedido y despacho de este mes y sólo acredita su destino", async t => {
+  const { datos, simular } = await caso(t);
+  const recibo = { ...datos.movimientos[3], tipo: "RECIBO_SIN_COMPRA", pedido: 36, fecha_despacho: "2026-12-19", id: "S36" };
+  datos.movimientos.push(recibo);
+  assert.deepEqual((await simular()).resumen.por_boca.map(b => b.unidades), [12, 15]);
+  for (const cambio of [{ pedido: null }, { fecha_despacho: "2026-11-29" }, { fecha_despacho: "2026-12-24" },
+    { origen: "Proveeduría" }, { destino: "Almacén" }]) {
+    datos.movimientos[datos.movimientos.length - 1] = { ...recibo, ...cambio };
+    await assert.rejects(simular(), /pedido recibido/);
+  }
+  datos.movimientos[datos.movimientos.length - 1] = { ...recibo, estado: "PENDIENTE" };
+  assert.deepEqual((await simular()).resumen.por_boca.map(b => b.unidades), [12, 7]);
+});
+
+test("la corrección de escala exige dos importes históricos, código y edición previa al corte", async t => {
+  const { db, datos, simular, aplicar } = await caso(t);
+  await db.run("UPDATE predio_producto SET precio_compra=0.5,precio_venta=0.9 WHERE id=1");
+  await db.run("INSERT INTO predio_precio_historial(predio_id,id,producto_id,fecha,origen) VALUES(1,1,1,'2026-11-15','EDICION')");
+  assert.deepEqual((await simular()).productos[0].cambios, {});
+  datos.productos[0].corregir_escala = true;
+  await assert.rejects(simular(), /escala/);
+  await db.run(`INSERT INTO predio_precio_historial(predio_id,id,producto_id,fecha,origen,precio_compra,precio_venta)
+    VALUES(1,2,1,'2026-10-01','IMPORTACION',500,950)`);
+  await assert.rejects(simular(), /escala/);
+  await db.run("UPDATE predio_precio_historial SET precio_venta=900 WHERE id=2");
+  await db.run("UPDATE predio_producto SET fecha_modificacion='2026-12-05' WHERE id=1");
+  await assert.rejects(simular(), /escala/);
+  await db.run("UPDATE predio_producto SET fecha_modificacion='2026-11-15' WHERE id=1");
+  const plan = await simular();
+  assert.deepEqual(plan.productos[0].cambios, { precio_compra: 750, precio_venta: 1200 });
+  await db.run("UPDATE predio_secuencia SET ultimo=2 WHERE tabla='predio_precio_historial'");
+  await db.run("INSERT OR IGNORE INTO predio_secuencia(predio_id,tabla,ultimo) VALUES (1,'predio_precio_historial',2)");
+  await aplicar(plan.revision);
+  assert.equal((await db.get("SELECT precio_venta FROM predio_producto WHERE id=1")).precio_venta, 1200);
+});
+
 test("la orden firmada sólo se ejecuta en la principal de Miramar y registra un único inventario", async t => {
   const { db, datos, simular } = await caso(t);
   const claves = generarPar(), equipo = "notebook";

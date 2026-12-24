@@ -85,7 +85,7 @@ function calcularSaldos(datos, bocas) {
     if (f < DESDE) { excluidos.anteriores++; continue; }
     if (f > hasta) { excluidos.posteriores++; continue; }
     const ref = identificador(m.id);
-    const firma = JSON.stringify([f, m.tipo, m.estado, m.producto_id, m.cantidad, m.unidad, m.origen, m.destino]);
+    const firma = JSON.stringify([f, m.tipo, m.estado, m.producto_id, m.cantidad, m.unidad, m.origen, m.destino, m.pedido, m.fecha_despacho]);
     if (referencias.has(ref)) {
       exigir(referencias.get(ref) === firma, "Dos versiones diferentes del movimiento " + ref);
       excluidos.repetidos++;
@@ -100,6 +100,16 @@ function calcularSaldos(datos, bocas) {
     usados.set(id, u);
     const salida = m.origen ? boca(m.origen) : null;
     const entrada = m.destino ? boca(m.destino) : null;
+    // La boca puede acreditar un despacho de diciembre sin que la compra forme
+    // parte del corte. El recibo sólo acredita esa parte en la boca. Nunca se
+    // reconstruye el saldo anterior del depósito ni se le genera un descubierto.
+    if (m.tipo === "RECIBO_SIN_COMPRA") {
+      const despacho = fecha(m.fecha_despacho);
+      exigir(Number.isSafeInteger(m.pedido) && m.pedido > 0 && despacho >= DESDE && despacho <= f &&
+        salida?.es_almacen && entrada && !entrada.es_almacen, "Revisá el pedido recibido " + ref);
+      mover(id, entrada, qty);
+      continue;
+    }
     exigir((m.tipo === "INGRESO" && !salida && entrada?.es_almacen) || (m.tipo === "SALIDA" && salida && !entrada) ||
       (m.tipo === "TRASPASO" && salida && entrada && salida.id !== entrada.id), "Revisá las bocas del movimiento " + ref);
     if (salida) mover(id, salida, -qty);
@@ -133,11 +143,20 @@ function conciliar(datos, destino) {
   const porCodigo = unicos(destino.productos, "codigo", v => String(v).trim().toUpperCase());
   const elegidos = new Set(), codigos = new Set(), nombres = new Set();
   const operados = new Set([...destino.movimientos, ...destino.stock, ...(destino.pedidos || [])].map(r => Number(r.producto_id)));
+  const conHistorial = new Set([...(destino.ventas || []), ...(destino.compras || []), ...(destino.solicitudes || [])]
+    .map(r => Number(r.producto_id)));
   const porciones = new Set((destino.recetas || []).filter(r => r.clave.startsWith("porcion.insumo."))
     .map(r => Number(r.clave.slice("porcion.insumo.".length))));
+  const insumos = new Set((destino.recetas || []).map(r => Number(r.valor)));
   const conteos = new Set((destino.conteos || []).map(r => Number(r.boca_id)));
   for (const fila of calculo.filas) exigir(!conteos.has(fila.boca_id), "Hay un conteo abierto en " + fila.boca);
   const editados = new Set(destino.editados.map(r => Number(r.producto_id)));
+  const importados = new Map();
+  for (const h of destino.preciosImportados || []) {
+    const id = Number(h.producto_id);
+    if (!importados.has(id)) importados.set(id, []);
+    importados.get(id).push(h);
+  }
   const productos = [];
   for (const [ref, u] of calculo.usados) {
     const p = porId(ref);
@@ -147,7 +166,16 @@ function conciliar(datos, destino) {
     exigir(p.codigo == null || typeof p.codigo === "string", "El código debe ser texto para conservar los ceros iniciales");
     const codigo = U.texto(p.codigo, { max: 60, campo: "Código" });
     const destinoProducto = U.opcion(p.destino, ["VENTA_DIRECTA", "VENTA_COMPUESTA", "USO_INTERNO"], "Destino de " + nombre);
-    const a = porNombre(nombre), b = codigo ? porCodigo(codigo) : null;
+    const coincidente = porNombre(nombre), b = codigo ? porCodigo(codigo) : null;
+    // En Access se reutilizaron fichas de la temporada pasada. Un código por sí
+    // solo no autoriza a renombrar una ficha o cambiar cómo se mide el stock.
+    const previa = p.ficha_previa;
+    if (previa != null) {
+      exigir(b && codigo !== "0" && b.id === previa.id && b.codigo === codigo && b.codigo === previa.codigo &&
+        b.nombre === previa.nombre && b.destino === previa.destino && (b.unidad || "UN") === previa.unidad &&
+        (!coincidente || coincidente.id === b.id), "Revisá la ficha previa de " + nombre);
+    }
+    const a = previa != null ? b : coincidente;
     exigir(!b || b.id === a?.id, "El código de " + nombre + " ya identifica otro producto");
     exigir(!a?.codigo || !codigo || a.codigo === codigo, "El código de " + nombre + " cambió");
     exigir(!nombres.has(clave(nombre)) && (!codigo || !codigos.has(codigo.toUpperCase())), "Producto o código repetido: " + nombre);
@@ -155,19 +183,45 @@ function conciliar(datos, destino) {
     if (codigo) codigos.add(codigo.toUpperCase());
     const costo = precio(p, "precio_compra"), venta = precio(p, "precio_venta");
     const margen = p.margen == null ? null : U.numero(p.margen, { min: -100, max: 10000, campo: "Margen" });
+    // Una edición de prueba pudo dividir por 1000 el precio de un producto
+    // por unidad. Exigir constancia de ambos montos originales en el historial.
+    const correccion = p.corregir_escala === true;
+    if (correccion) {
+      exigir(a && !previa && codigo && a.codigo === codigo && a.creado_por === IMPORTADOR &&
+        a.fecha_modificacion && a.fecha_modificacion < DESDE && editados.has(a.id) && !conHistorial.has(a.id) &&
+        !insumos.has(a.id) && u === "UN" && a.destino === "VENTA_DIRECTA" && a.precio_compra > 0 && a.precio_venta > 0 &&
+        costo > a.precio_compra * 100 && venta > a.precio_venta * 100 &&
+        importados.get(a.id)?.some(h => h.precio_compra === U.redondear(a.precio_compra * 1000, 2) &&
+          h.precio_venta === U.redondear(a.precio_venta * 1000, 2)), "Revisá la escala de precios de " + nombre);
+    }
     if (!a) {
       productos.push({ ref, alta: { nombre, codigo, destino: destinoProducto, unidad: u === "KG" ? "KG" : null,
         precio_compra: costo || 0, precio_venta: venta || 0, margen: margen ?? 0, perecedero: U.bool(p.perecedero) } });
       continue;
     }
-    exigir(a.activo && a.destino !== "ALQUILER" && (a.unidad || "UN") === u && a.destino === destinoProducto,
+    exigir(a.activo && a.destino !== "ALQUILER" && (previa != null || ((a.unidad || "UN") === u && a.destino === destinoProducto)),
       "Cambió la unidad, el destino o el estado de " + nombre);
     exigir(!porciones.has(a.id), "La porción " + nombre + " descuenta stock de su insumo");
     exigir(!elegidos.has(a.id) && !operados.has(a.id), "Ya hay operaciones de stock para " + nombre);
     elegidos.add(a.id);
     const cambios = {};
     // No deshacer un cambio de precio, código o unidad realizado en el sistema nuevo.
-    const local = a.creado_por !== IMPORTADOR || editados.has(a.id) || a.fecha_modificacion >= DESDE;
+    const local = a.creado_por !== IMPORTADOR || (editados.has(a.id) && !correccion) || a.fecha_modificacion >= DESDE;
+    if (previa != null) {
+      exigir(!local && !conHistorial.has(a.id) && !insumos.has(a.id),
+        "La ficha tiene actividad local y no se puede redefinir: " + a.nombre);
+      if (nombre !== a.nombre) cambios.nombre = nombre;
+      if (destinoProducto !== a.destino) cambios.destino = destinoProducto;
+      if (p.perecedero != null && Number(a.perecedero) !== U.bool(p.perecedero)) cambios.perecedero = U.bool(p.perecedero);
+      if ((a.unidad || "UN") !== u) {
+        exigir(!a.unidad && !Number(a.stock_minimo) && p.unidad === "G" && costo > 0 &&
+          (venta > 0 || !a.precio_venta || (destinoProducto === "USO_INTERNO" && venta === 0)),
+          "Faltan condiciones para pasar a kilos " + nombre);
+        cambios.unidad = "KG";
+        // Un insumo sin venta no puede conservar un precio por gramo como precio por kilo.
+        if (a.precio_venta && venta === 0) cambios.precio_venta = 0;
+      }
+    }
     if (!local) {
       if (!a.codigo && codigo) cambios.codigo = codigo;
       if (costo > 0 && costo !== a.precio_compra) cambios.precio_compra = costo;
@@ -176,6 +230,7 @@ function conciliar(datos, destino) {
     }
     productos.push({ ref, id: a.id, nombre: a.nombre, local, cambios, anterior: {
       precio_compra: a.precio_compra, precio_venta: a.precio_venta, codigo: a.codigo, margen: a.margen,
+      ...(previa != null ? { nombre: a.nombre, destino: a.destino, unidad: a.unidad || null, perecedero: a.perecedero } : {}),
     } });
   }
   // La revisión debe ser idéntica con las configuraciones regionales de Windows y Linux.
@@ -203,13 +258,18 @@ async function estado(db, pid) {
   const filas = (tabla, campos, filtro = "") => db.all("SELECT " + campos + " FROM " + tabla + " WHERE predio_id = ? " + filtro, [pid]);
   return {
     bocas: await filas("predio_boca", "id,nombre,activo,es_almacen"),
-    productos: await filas("predio_producto", "id,nombre,codigo,precio_compra,margen,precio_venta,unidad,activo,destino,creado_por,fecha_modificacion"),
+    productos: await filas("predio_producto", "id,nombre,codigo,precio_compra,margen,precio_venta,unidad,activo,destino,perecedero,stock_minimo,creado_por,fecha_modificacion"),
     stock: await filas("predio_stock", "DISTINCT producto_id"),
     movimientos: await filas("predio_movimiento", "DISTINCT producto_id"),
     pedidos: await filas("predio_solicitud", "DISTINCT producto_id", "AND estado IN ('PENDIENTE','DESPACHADA')"),
+    ventas: await filas("predio_venta_item", "DISTINCT producto_id"),
+    compras: await filas("predio_compra_item", "DISTINCT producto_id"),
+    solicitudes: await filas("predio_solicitud", "DISTINCT producto_id"),
     conteos: await filas("predio_conteo", "DISTINCT boca_id", "AND estado = 'PENDIENTE'"),
-    recetas: await filas("predio_config", "clave", "AND clave LIKE 'porcion.insumo.%'"),
+    recetas: await filas("predio_config", "clave,valor", "AND clave LIKE 'porcion.insumo.%'"),
     editados: await filas("predio_precio_historial", "DISTINCT producto_id", "AND origen NOT IN ('IMPORTACION','VENTA_POR_KILO')"),
+    preciosImportados: await filas("predio_precio_historial", "producto_id,precio_compra,precio_venta",
+      "AND origen='IMPORTACION' AND boca_id IS NULL"),
   };
 }
 
@@ -221,7 +281,7 @@ async function guardarProducto(t, c, item) {
   const id = alta ? await N.insertar(t, c, "predio_producto", {
     ...alta, stock_minimo: 0, fecha_revision_precio: ahora, activo: 1, creado_por: IMPORTADOR,
   }) : item.id;
-  const precioNuevo = alta || Object.keys(cambios).some(k => k !== "codigo");
+  const precioNuevo = alta || ["precio_compra", "precio_venta", "margen", "unidad"].some(k => k in cambios);
   if (!alta) {
     await N.actualizar(t, c, "predio_producto", id, precioNuevo ? { ...cambios, fecha_revision_precio: ahora } : cambios);
     await N.auditar(t, c, "Actualización desde AJBGestion", "producto", id, { origen: item.ref, anterior, cambios });
