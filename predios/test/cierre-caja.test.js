@@ -45,9 +45,11 @@ async function escenario(t) {
 async function temporalAnterior(e, actor, { ventas, cambio, esperado }) {
   const fecha = U.fechaHora();
   const total = ventas + cambio;
+  const abierto = await e.db.get(`SELECT SUM(CASE WHEN tipo='INGRESO' THEN importe ELSE 0 END) AS ingresos, SUM(CASE WHEN tipo='EGRESO' THEN importe ELSE 0 END) AS egresos
+    FROM predio_caja_movimiento WHERE caja_id=? AND cierre_id IS NULL`, [e.caja.id]);
   const id = await N.insertar(e.db, actor, "predio_cierre", {
     caja_id: e.caja.id, boca_id: e.caja.boca_id, fecha, usuario_id: actor.usuario.id, usuario_nombre: actor.usuario.nombre,
-    saldo_inicial: 0, ingresos: esperado, egresos: 0, ventas_cantidad: 1, ventas_total: esperado, ventas_efectivo: esperado, ventas_detalle: "[]",
+    saldo_inicial: 0, ...abierto, ventas_cantidad: 1, ventas_total: esperado, ventas_efectivo: esperado, ventas_detalle: "[]",
     saldo_esperado: esperado, efectivo_contado: total, diferencia: total - esperado, retiro: total, queda_en_caja: 0,
     tipo: "TEMPORAL", estado: "PENDIENTE", turno_id: actor.sesion.turno_id, turno_usuario_nombre: actor.usuario.nombre,
     esperado_ventas: esperado - cambio, esperado_cambio: cambio, efectivo_ventas: ventas, efectivo_cambio: cambio, efectivo_detalle: "{}",
@@ -191,14 +193,21 @@ test("el arqueo no se expone por movimientos, listados ni exportaciones del caje
   const movimientosGestion = await get(admin, "/listados/caja", { f_caja: caja.id });
   assert.ok(movimientosGestion.filas.some(m => m.saldo === 250));
   assert.ok(movimientosGestion.filas.some(m => /Faltante/.test(m.observaciones)));
-  // Una corrección posterior tampoco le revela a nadie cuánto era la diferencia.
-  await post(admin, `/caja/cierres/${cierre.id}/anular`, { modo: "CONTAR", motivo: "Contó mal", efectivo_contado: 245, queda_en_caja: 50 });
+  // Hacerlo de nuevo tampoco le revela a nadie cuánto era la diferencia ni lo que contó Administración.
+  const nuevo = await post(admin, `/caja/cierres/${cierre.id}/anular`, { modo: "CONTAR", motivo: "Contó mal", efectivo_contado: 245, queda_en_caja: 50 });
   for (const quien of [ana, beto]) {
-    const visto = await get(quien, "/listados/caja", { formato: "csv" });
-    assert.doesNotMatch(visto.csv, /Saldo|Faltante|Sobrante|Correcci/);
-    const copia = await get(quien, `/caja/cierres/${cierre.id}`);
-    assert.equal(copia.cierre.estado, "CERRADO");
-    assert.doesNotMatch(JSON.stringify(copia), /esperado|diferencia|ventas_total|ventas_detalle|efectivo_detalle|correcci|Contó mal/);
+    for (const vista of [{}, { f_vista: "anulados" }]) {
+      const visto = await get(quien, "/listados/caja", { formato: "csv", ...vista });
+      assert.doesNotMatch(visto.csv, /Saldo|Faltante|Sobrante|Anulaci|Retiro/);
+      assert.match(visto.csv, /Venta en efectivo/, "sus ventas siguen en la lista");
+    }
+    assert.ok((await get(quien, "/listados/caja/meta")).filtros.find((f) => f.clave === "vista").opciones.every((o) => o.valor !== "anulados"));
+    for (const [id, estado] of [[cierre.id, "ANULADO"], [nuevo.id, "CERRADO"]]) {
+      const copia = await get(quien, `/caja/cierres/${id}`);
+      assert.equal(copia.cierre.estado, estado);
+      assert.doesNotMatch(JSON.stringify(copia), /esperado|diferencia|ventas_total|ventas_detalle|efectivo_detalle|correcci|Contó mal/);
+    }
+    assert.equal((await get(quien, `/caja/cierres/${nuevo.id}`)).cierre.efectivo_contado, undefined);
   }
   assert.equal((await get(ana, `/caja/cierres/${cierre.id}`)).cierre.efectivo_contado, 240, "ella ve lo que contó");
 });
@@ -272,13 +281,13 @@ test("un supervisor completa a distancia un cierre temporal de los que se hacía
   assert.deepEqual((await get(supervisor, "/caja/temporales")).cierres, []);
   assert.equal((await get(admin, "/avisos")).cierres_temporales, 0);
   assert.equal(await e.saldo(), 0, "completarlo no toca la caja: el efectivo ya había salido");
-  // Si lo recibido se anotó mal, se corrige igual que cualquier cierre.
-  const corregido = await post(admin, `/caja/cierres/${id}/anular`, { modo: "CONTAR", motivo: "Anoté mal", efectivo_contado: 290 });
-  assert.equal(corregido.diferencia, 0);
-  assert.equal(await e.saldo(), 0);
-  const despues = await get(admin, `/caja/cierres/${id}`);
-  assert.deepEqual([despues.cierre.recibido_ventas, despues.cierre.diferencia_recepcion].map(Number), [290, 0]);
-  assert.deepEqual(despues.correcciones.map((c) => [c.contado, c.diferencia]), [[280, -10]]);
+  // Si quedó mal se hace de nuevo igual que cualquier cierre, y el nuevo ya es un cierre común.
+  const nuevo = await post(admin, `/caja/cierres/${id}/anular`, { modo: "CONTAR", motivo: "Anoté mal", efectivo_contado: 295, queda_en_caja: 100 });
+  assert.deepEqual([nuevo.anulado, nuevo.diferencia, nuevo.retiro], [id, -5, 195]);
+  assert.equal(await e.saldo(), 100);
+  const despues = await get(admin, `/caja/cierres/${nuevo.id}`);
+  assert.deepEqual([despues.reemplaza, despues.cierre.tipo, despues.cierre.estado, despues.cierre.recibido_ventas, despues.cierre.efectivo_ventas], [id, "DEFINITIVO", "CERRADO", null, null]);
+  assert.deepEqual([(await get(admin, `/caja/cierres/${id}`)).cierre.estado, (await get(admin, "/avisos")).cierres_temporales], ["ANULADO", 0]);
 });
 
 test("el supervisor resuelve sólo las anulaciones de sus bocas cuando tiene permiso", async (t) => {

@@ -5,10 +5,8 @@
 const U = require("../util");
 const N = require("../negocio");
 const OpcionesBoca = require("../opciones-boca");
+const Cierres = require("../cierres");
 const { esAdmin, bocasDe, ROLES_GESTION_CAJA } = require("./comun");
-
-// Lo que deja asentado un cierre al hacerlo. El temporal ya no se hace, pero hay anteriores.
-const ACCIONES_CIERRE = ["Cierre de caja", "Cierre temporal de caja"];
 
 async function bocasPermitidas(ctx) {
   const ids = await OpcionesBoca.bocasRecepcion(ctx.db, ctx);
@@ -18,27 +16,17 @@ async function bocasPermitidas(ctx) {
 // Los límites son los mismos que usa el cierre. Un turno puede cruzar la
 // medianoche y el primer ticket del turno siguiente caer en el mismo segundo.
 async function corteCierre(ctx, id, bocas) {
-  const c = await ctx.db.get(`SELECT ci.id, ci.fecha, ci.caja_id, ci.boca_id, ci.estado, ci.ventas_cantidad, ci.ventas_total, ca.nombre AS caja
+  const c = await ctx.db.get(`SELECT ci.id, ci.fecha, ci.caja_id, ci.boca_id, ci.estado, ci.ventas_cantidad, ci.ventas_total, ci.efectivo_detalle, ca.nombre AS caja
     FROM predio_cierre ci JOIN predio_caja ca ON ca.predio_id=ci.predio_id AND ca.id=ci.caja_id
     WHERE ci.predio_id=? AND ci.id=?`, [ctx.pid, id]);
   if (!c) throw U.error("No encontramos el cierre", 404);
   if (!bocas.includes(Number(c.boca_id))) throw U.error("No tenés acceso a un cierre de Recepción con ese número.", 403);
   if (c.estado === "ANULADO") throw U.error(`El cierre N° ${id} está anulado.`, 409);
   if (c.estado && c.estado !== "CERRADO") throw U.error("Primero completá el cierre.", 409);
-  const anterior = await ctx.db.get(`SELECT id, fecha FROM predio_cierre
-    WHERE predio_id=? AND caja_id=? AND id<? AND COALESCE(estado,'CERRADO')<>'ANULADO' ORDER BY id DESC LIMIT 1`, [ctx.pid, c.caja_id, id]);
-  const registros = await ctx.db.all(`SELECT detalle FROM predio_auditoria
-    WHERE predio_id=? AND entidad='caja' AND entidad_id=? AND accion IN (?, ?) AND fecha>=? AND fecha<?`,
-  [ctx.pid, c.caja_id, ...ACCIONES_CIERRE, anterior?.fecha || c.fecha, U.sumarDias(c.fecha, 2)]);
-  const limites = new Map();
-  for (const fila of registros) {
-    let d;
-    try { d = JSON.parse(fila.detalle); } catch (_e) { continue; }
-    if (Number.isSafeInteger(d?.ultima_venta_id)) limites.set(Number(d.cierre_id), d.ultima_venta_id);
-  }
+  const anterior = await Cierres.cierreAnterior(ctx.db, ctx.pid, c);
   // Los cierres anteriores a la incorporación de ultima_venta_id usaban la fecha.
-  const inicio = anterior ? limites.get(Number(anterior.id)) : 0;
-  const fin = limites.get(id);
+  const inicio = anterior ? await Cierres.ultimaVenta(ctx.db, ctx.pid, anterior) : 0;
+  const fin = await Cierres.ultimaVenta(ctx.db, ctx.pid, c);
   return {
     cierre: c,
     sql: `v.caja_id=? AND v.boca_id=? AND ${inicio == null ? "v.fecha" : "v.id"}>? AND ${fin == null ? "v.fecha" : "v.id"}<=?`,
@@ -99,6 +87,6 @@ async function listado(ctx) {
 }
 
 module.exports = {
-  ACCIONES_CIERRE, bocasPermitidas,
+  bocasPermitidas,
   rutas: [{ m: "GET", p: "/caja/ventas-recepcion", h: listado, roles: ROLES_GESTION_CAJA }],
 };

@@ -222,14 +222,20 @@ test("el listado de Recepción respeta el corte, los pagos divididos y el cierre
   // Forzar la coincidencia de segundos de todos los tickets con el cierre, sin depender del reloj del test.
   const { fecha } = await db.get("SELECT fecha FROM predio_cierre WHERE id=?", [cierre.id]);
   await db.run("UPDATE predio_venta SET fecha=?", [fecha]);
-  // Corregir lo contado no cambia qué ventas entran.
-  await post(admin, "/caja/cierres/" + cierre.id + "/anular", { modo: "CONTAR", motivo: "Contó mal", efectivo_contado: 275.45 });
+  // Hacerlo de nuevo no cambia qué ventas entran, aunque ya haya otro cierre después: ni en él,
+  // ni en el que sigue.
+  const siguiente = await post(tres, "/caja/cierre", { efectivo_contado: 0 });
+  const nuevo = await post(admin, "/caja/cierres/" + cierre.id + "/anular", { modo: "CONTAR", motivo: "Contó mal", efectivo_contado: 275.45 });
+  assert.ok(nuevo.id > siguiente.id);
+  await assert.rejects(get(admin, ruta, query), /está anulado/);
+  query.cierre_id = nuevo.id;
+  assert.deepEqual((await get(admin, ruta, { cierre_id: siguiente.id })).ventas.map(v => v.id), [ultima.id]);
   const supervisor = { ...admin, usuario: { rol: "SUPERVISOR", bocas: [e.recepcion.id] } };
-  assert.equal((await get(supervisor, "/caja/cierres/" + cierre.id)).listado_recepcion, true);
-  assert.equal((await get(dos, "/caja/cierres/" + cierre.id)).listado_recepcion, undefined);
+  assert.equal((await get(supervisor, "/caja/cierres/" + nuevo.id)).listado_recepcion, true);
+  assert.equal((await get(dos, "/caja/cierres/" + nuevo.id)).listado_recepcion, undefined);
   await assert.rejects(get(dos, ruta, query), { status: 403 });
   const lista = await get(supervisor, ruta, query);
-  assert.equal(lista.cierre.id, cierre.id);
+  assert.equal(lista.cierre.id, nuevo.id);
   assert.deepEqual(lista.ventas.map(v => v.id), [mixta.id, anulada.id, planilla.id]);
   assert.equal(lista.ventas[0].legajo, "M-22");
   assert.equal(lista.ventas[1].anulada, true);

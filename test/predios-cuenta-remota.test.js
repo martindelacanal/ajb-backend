@@ -254,9 +254,11 @@ test("cuando CENTRAL es dueño, cerrar una caja y anular ese cierre la bloquean 
   };
   const previa = await (await pedir(s, token, base + "cierre/previa?caja_id=4")).json();
   const cierre = await pedirConLaCajaTomada("cierre", { caja_id: 4, revision: previa.revision, turno_id: null, ultimo_cierre_id: null, efectivo_contado: 50, queda_en_caja: 0 });
-  const { anulacion } = await (await pedir(s, token, base + "cierres/" + cierre.id)).json();
-  await pedirConLaCajaTomada(`cierres/${cierre.id}/anular`, { modo: "REABRIR", motivo: "Faltaba un cero", revision: anulacion.revision });
-  assert.equal(s.db.conexion.prepare("SELECT estado FROM predio_cierre WHERE id=?").get(cierre.id).estado, "ANULADO");
+  const revisionDe = async id => (await (await pedir(s, token, base + "cierres/" + id)).json()).anulacion.revision;
+  const nuevo = await pedirConLaCajaTomada(`cierres/${cierre.id}/anular`, { modo: "CONTAR", motivo: "Faltaba un cero", efectivo_contado: 500, revision: await revisionDe(cierre.id) });
+  assert.deepEqual([nuevo.anulado, nuevo.diferencia], [cierre.id, 0]);
+  await pedirConLaCajaTomada(`cierres/${nuevo.id}/anular`, { modo: "REABRIR", motivo: "Se cerró antes de tiempo", revision: await revisionDe(nuevo.id) });
+  assert.deepEqual(s.db.conexion.prepare("SELECT estado FROM predio_cierre ORDER BY id").all().map(c => c.estado), ["ANULADO", "ANULADO"]);
   assert.equal((await (await pedir(s, token, base + "cierre/previa?caja_id=4")).json()).resumen.saldo_esperado, 500);
 });
 

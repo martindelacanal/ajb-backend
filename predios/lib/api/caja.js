@@ -11,7 +11,8 @@
 //
 // Si alguien se fue sin cerrar, quien llega cuenta el efectivo al tomar la caja y con ese
 // conteo queda cerrado el turno anterior (relevar). Un cierre mal hecho lo anula
-// Administración o Supervisión para hacerlo de nuevo (anularCierre).
+// Administración o Supervisión para hacerlo de nuevo (anularCierre): el anulado queda como si
+// no se hubiera hecho y en su lugar vale el nuevo, con otro número. Las ventas no se tocan.
 //
 // Hasta diciembre de 2026 el cajero hacía un cierre temporal, con el efectivo en dos
 // bolsas. Los que quedaron por completar se completan con definitivoDeTemporal.
@@ -24,7 +25,8 @@ const { emitirAviso } = require("../avisos");
 const { turnoAbierto, verificarOperador, liberarTurnoVacio } = require("../turnos-caja");
 
 const CONCEPTOS_AJUSTE = ["CIERRE_CAJA", "INGRESO_DINERO", "RETIRO_DINERO", "OTROS"];
-const { ACCIONES_CIERRE, bocasPermitidas: recepciones } = require("./ventas-recepcion");
+const { leerJson, lugarDe, ultimaVenta, ultimoCierre, cierreQueReemplaza, cierrePorRehacer } = require("../cierres");
+const { bocasPermitidas: recepciones } = require("./ventas-recepcion");
 
 // Un saldo de apertura deja de describir la caja cuando hay un cierre posterior: el
 // cajero que sigue no hereda lo que cargó o confirmó el anterior. Las fechas tienen
@@ -67,27 +69,6 @@ function alcanceCajas(ctx, columna) {
   const bocas = bocasDe(ctx);
   if (!bocas.length) return { sql: " AND 1=0", params: [] };
   return { sql: ` AND ${columna} IN (${bocas.map(() => "?").join(",")})`, params: bocas };
-}
-
-// Desde dónde cuenta el período abierto. Un cierre anulado no lo corta: la caja sigue
-// desde el cierre anterior.
-async function ultimoCierre(t, pid, cajaId) {
-  const cierre = await t.get(
-    `SELECT id, fecha FROM predio_cierre WHERE predio_id=? AND caja_id=? AND COALESCE(estado,'CERRADO')<>'ANULADO'
-     ORDER BY id DESC LIMIT 1`, [pid, cajaId]);
-  if (!cierre) return null;
-  // La última venta del período quedó en la auditoría de ese cierre. Después pudo haber
-  // otro, ya anulado: hay que buscar la de este número.
-  const registros = await t.all(
-    `SELECT detalle FROM predio_auditoria WHERE predio_id=? AND entidad='caja' AND entidad_id=?
-     AND accion IN (?, ?) AND fecha>=? ORDER BY id LIMIT 20`, [pid, cajaId, ...ACCIONES_CIERRE, cierre.fecha]);
-  for (const registro of registros) {
-    const detalle = leerJson(registro.detalle, null); // los históricos guardaban texto
-    if (Number(detalle?.cierre_id) !== Number(cierre.id)) continue;
-    if (Number.isSafeInteger(detalle.ultima_venta_id)) cierre.ultima_venta_id = detalle.ultima_venta_id;
-    break;
-  }
-  return cierre;
 }
 
 // Separa el efectivo esperado en dos: el cambio (saldo inicial y el dinero que se agregó
@@ -195,6 +176,7 @@ async function estado(ctx) {
   return {
     caja, jornada, responsable, boca: boca ? { id: boca.id, nombre: boca.nombre } : null, apertura: apertura || null,
     resumen: resumenVisible(ctx, resumen), turno, cambio_inicial: resumen.efectivo.saldo_inicial,
+    por_rehacer: await cierrePorRehacer(db, ctx.pid, cajaId),
     operador, puede_declarar_apertura: operador && !apertura,
   };
 }
@@ -398,6 +380,7 @@ async function previaCierre(ctx) {
     caja, turno, resumen: resumenVisible(ctx, resumen), revision: revisionResumen(resumen),
     // El cambio lo cargó o lo contó quien atiende la caja: no revela lo que espera el sistema.
     cambio: resumen.efectivo.cambio,
+    por_rehacer: await cierrePorRehacer(ctx.db, ctx.pid, cajaId),
     puede_cerrar: puedeGestionarCajas(ctx) || esOperador(ctx, cajaId, turno),
   };
 }
@@ -427,15 +410,31 @@ async function exigirSinAnulacionesPendientes(t, ctx, cajaId, anterior, mensaje)
   }
 }
 
-// Movimiento que genera un cierre: la diferencia, el retiro, una corrección o su anulación.
-// Queda dentro del propio cierre y no cuenta para el turno que sigue. El texto termina con
-// el número del cierre: así se los distingue de los movimientos del turno (reabrirCierre).
+// Movimiento que genera un cierre: la diferencia, el retiro o su anulación. Queda dentro del
+// propio cierre y no cuenta para el turno que sigue. El texto termina con el número del
+// cierre: así se los distingue de los movimientos del turno (deshacerCierre).
 function movimientoDeCierre(t, ctx, cierre, { concepto, importe, observaciones, fecha, turnoId = null }) {
   return N.insertar(t, ctx, "predio_caja_movimiento", {
     caja_id: cierre.caja_id, boca_id: cierre.boca_id, fecha, concepto, tipo: importe > 0 ? "INGRESO" : "EGRESO",
     importe: Math.abs(importe), observaciones: `${observaciones} N° ${cierre.id}`,
     cierre_id: cierre.id, turno_id: turnoId, usuario_id: ctx.usuario.id, usuario_nombre: N.nombreActor(ctx),
   });
+}
+
+// Los que generó el propio cierre: terminan con su número.
+const GENERADOS_POR_CIERRE = "concepto IN ('OTROS', 'CIERRE_CAJA', 'CIERRE_TEMPORAL') AND fecha >= ? AND COALESCE(observaciones, '') LIKE ?";
+const propiosDe = (ctx, c) => [ctx.pid, c.caja_id, c.id, c.fecha, `%N° ${c.id}`];
+
+// La diferencia y lo que se retira, para que la caja quede con lo que se dejó.
+async function generarMovimientos(t, ctx, cierre, { diferencia, retiro, fecha, turnoId }) {
+  if (diferencia !== 0) {
+    await movimientoDeCierre(t, ctx, cierre, {
+      concepto: "OTROS", importe: diferencia, fecha, turnoId, observaciones: `${diferencia > 0 ? "Sobrante" : "Faltante"} en el cierre`,
+    });
+  }
+  if (retiro > 0) {
+    await movimientoDeCierre(t, ctx, cierre, { concepto: "CIERRE_CAJA", importe: -retiro, fecha, turnoId, observaciones: "Retiro de la recaudación · cierre" });
+  }
 }
 
 // Asienta un cierre: lo registra, ajusta la diferencia, saca de la caja lo que se lleva,
@@ -447,6 +446,9 @@ async function asentarCierre(t, ctx, { caja, turno, r, contado, queda, observaci
   const retiro = U.redondear(contado - queda, 2);
   const ahora = U.fechaHora();
   const quien = N.nombreActor(ctx);
+  // Si el último cierre se anuló y la caja había quedado abierta, este es el que lo reemplaza.
+  const anulado = await cierrePorRehacer(t, ctx.pid, cajaId);
+  const relacion = anulado ? { reemplaza: anulado.id, lugar: anulado.lugar } : {};
   const cierreId = await N.insertar(t, ctx, "predio_cierre", {
     caja_id: cajaId, boca_id: caja.boca_id, fecha: ahora, usuario_id: ctx.usuario.id, usuario_nombre: quien,
     saldo_inicial: r.saldo_inicial, ingresos: r.ingresos, egresos: r.egresos, ventas_cantidad: r.ventas_cantidad,
@@ -454,21 +456,13 @@ async function asentarCierre(t, ctx, { caja, turno, r, contado, queda, observaci
     saldo_esperado: r.saldo_esperado, efectivo_contado: contado, diferencia, retiro, queda_en_caja: queda, observaciones,
     tipo: "DEFINITIVO", estado: "CERRADO",
     turno_id: turnoId, turno_inicio: turno?.inicio || null, turno_usuario_nombre: turno?.usuario_nombre || null,
-    esperado_ventas: r.efectivo.esperado_ventas, esperado_cambio: r.efectivo.esperado_cambio, efectivo_detalle: JSON.stringify(r.efectivo),
+    esperado_ventas: r.efectivo.esperado_ventas, esperado_cambio: r.efectivo.esperado_cambio, efectivo_detalle: JSON.stringify({ ...relacion, ...r.efectivo }),
     autorizacion: autorizacion.metodo,
     definitivo_fecha: ahora, definitivo_usuario_id: ctx.usuario.id || null, definitivo_usuario_nombre: quien,
   });
-  const cierre = { id: cierreId, caja_id: cajaId, boca_id: caja.boca_id };
-  if (diferencia !== 0) {
-    await movimientoDeCierre(t, ctx, cierre, {
-      concepto: "OTROS", importe: diferencia, fecha: ahora, turnoId, observaciones: `${diferencia > 0 ? "Sobrante" : "Faltante"} en el cierre`,
-    });
-  }
-  if (retiro > 0) {
-    await movimientoDeCierre(t, ctx, cierre, { concepto: "CIERRE_CAJA", importe: -retiro, fecha: ahora, turnoId, observaciones: "Retiro de la recaudación · cierre" });
-  }
+  await generarMovimientos(t, ctx, { id: cierreId, caja_id: cajaId, boca_id: caja.boca_id }, { diferencia, retiro, fecha: ahora, turnoId });
   await t.run("UPDATE predio_caja_movimiento SET cierre_id = ? WHERE predio_id = ? AND caja_id = ? AND cierre_id IS NULL", [cierreId, ctx.pid, cajaId]);
-  const ultimaVenta = await t.get("SELECT COALESCE(MAX(id),0) AS id FROM predio_venta WHERE predio_id=? AND caja_id=?", [ctx.pid, cajaId]);
+  const ultima = await t.get("SELECT COALESCE(MAX(id),0) AS id FROM predio_venta WHERE predio_id=? AND caja_id=?", [ctx.pid, cajaId]);
   // Un conteo de stock que quedó sin enviar ya no se puede completar después del cierre.
   await require("./conteo").anularPendientes(t, ctx, { cajaId });
   const conteo = turno ? await t.get("SELECT id FROM predio_conteo WHERE predio_id = ? AND turno_id = ? AND estado <> 'ANULADO' ORDER BY id DESC LIMIT 1",
@@ -479,8 +473,8 @@ async function asentarCierre(t, ctx, { caja, turno, r, contado, queda, observaci
   await t.run("UPDATE predio_turno SET fin=?, estado='CERRADO' WHERE predio_id=? AND caja_id=? AND estado='ABIERTO'", [ahora, ctx.pid, cajaId]);
   if (t.dialecto === "sqlite") await t.run("UPDATE predio_sesion SET boca_id=NULL, caja_id=NULL, turno_id=NULL WHERE caja_id=?", [cajaId]);
   await N.auditar(t, ctx, "Cierre de caja", "caja", cajaId, {
-    cierre_id: cierreId, turno_id: turnoId, inicio_turno: turno?.inicio || null, autorizacion, ultima_venta_id: Number(ultimaVenta.id),
-    esperado: r.saldo_esperado, contado, diferencia, retiro, queda,
+    cierre_id: cierreId, turno_id: turnoId, inicio_turno: turno?.inicio || null, autorizacion, ultima_venta_id: Number(ultima.id),
+    esperado: r.saldo_esperado, contado, diferencia, retiro, queda, reemplaza: relacion.reemplaza,
   });
   return { cierreId, diferencia, retiro, queda, ahora };
 }
@@ -619,22 +613,24 @@ async function opcionesDeAnulacion(db, ctx, c) {
   const impide = await motivoSinReabrir(db, ctx, c);
   const base = { revision: revisionCierre(c), reabrir: !impide, impide_reabrir: impide, contar: true };
   if (c.estado === "PENDIENTE") return { ...base, contar: false };
-  // En un relevo todo lo contado siguió en la caja. Si ese turno también se cerró, la
-  // diferencia ya quedó en el cierre siguiente.
+  // En un relevo todo lo contado siguió en la caja. Si el turno que siguió también se cerró,
+  // la diferencia ya quedó en el cierre siguiente.
   if (c.tipo !== "TEMPORAL" && c.autorizacion === "RELEVO") {
     const ultimo = await ultimoCierre(db, ctx.pid, c.caja_id);
     if (Number(ultimo?.id) !== Number(c.id)) return { ...base, contar: false, impide_contar: `Con ese efectivo siguió el turno siguiente, que se cerró con el N° ${ultimo.id}: la diferencia ya quedó en ese cierre.` };
     return { ...base, sigue_todo: true };
   }
-  return { ...base, queda_fija: !!impide || c.tipo === "TEMPORAL" };
+  return { ...base, queda_fija: !!impide };
 }
 
-// Anula un cierre mal hecho para hacerlo de nuevo. Hay dos maneras:
-//  - CONTAR: se vuelve a cargar el efectivo. El cierre conserva su número y sus ventas;
-//    cambian lo contado, la diferencia y el retiro. Sirve aunque la caja haya seguido.
-//  - REABRIR: el cierre queda anulado y la caja vuelve a estar como antes de cerrarla, con
-//    sus movimientos y su turno. Sólo si nadie trabajó después.
-// No se borra nada: cada movimiento se compensa con otro y lo anterior queda en el cierre.
+// Anula un cierre mal hecho. Hay dos maneras:
+//  - CONTAR: se hace de nuevo ahí mismo, con el efectivo bien contado. El anulado queda como
+//    si no se hubiera hecho y lo reemplaza otro, con su propio número y las mismas ventas.
+//    Sirve aunque la caja haya seguido trabajando.
+//  - REABRIR: la caja vuelve a estar como antes de cerrarla, con sus movimientos y su turno,
+//    para cobrar o anular algo que faltaba. Después se cierra de nuevo. Sólo si nadie
+//    trabajó después.
+// No se borra nada: lo que había generado el cierre anulado se compensa con otro movimiento.
 async function anularCierre(ctx) {
   const id = U.id(ctx.params.id, "El cierre");
   const modo = U.opcion(ctx.body.modo, ["CONTAR", "REABRIR"], "La forma de rehacer el cierre");
@@ -649,7 +645,7 @@ async function anularCierre(ctx) {
       throw U.error("El cierre cambió mientras lo mirabas. Volvé a abrirlo antes de anularlo.", 409);
     }
     const puede = await opcionesDeAnulacion(t, ctx, c);
-    return modo === "REABRIR" ? reabrirCierre(t, ctx, caja, c, motivo, puede) : contarDeNuevo(t, ctx, c, motivo, puede);
+    return modo === "REABRIR" ? reabrirCierre(t, ctx, caja, c, motivo, puede) : rehacerCierre(t, ctx, c, motivo, puede);
   });
 }
 
@@ -657,65 +653,86 @@ function firmaDeCorreccion(ctx, motivo) {
   return { definitivo_fecha: U.fechaHora(), definitivo_usuario_id: ctx.usuario.id || null, definitivo_usuario_nombre: N.nombreActor(ctx), observaciones_definitivo: motivo };
 }
 
-async function contarDeNuevo(t, ctx, c, motivo, puede) {
-  if (c.estado === "PENDIENTE") throw U.error("Este cierre todavía no está completo: anotá el efectivo que recibiste.", 409);
-  if (!puede.contar) throw U.error(puede.impide_contar, 409, { codigo: "CIERRE_POSTERIOR" });
-  const contado = leerContado(ctx);
-  const temporal = c.tipo === "TEMPORAL";
-  const quedaba = U.redondear(Number(c.queda_en_caja || 0), 2);
-  const queda = puede.sigue_todo ? contado : puede.queda_fija ? quedaba : leerQueda(ctx, contado, quedaba);
-  if (contado < queda) {
-    throw U.error(`En la caja quedaron ${U.pesos(queda)} y con eso siguió el turno siguiente: lo contado no puede ser menos.`);
-  }
-  const firma = firmaDeCorreccion(ctx, motivo);
-  const ahora = firma.definitivo_fecha;
-  // Un cierre temporal ya había sacado todo el efectivo de la caja: sólo cambia lo recibido.
-  const declarado = U.redondear(Number(c.efectivo_ventas || 0) + Number(c.efectivo_cambio || 0), 2);
-  const antes = temporal
-    ? { contado: U.redondear(Number(c.recibido_ventas || 0) + Number(c.recibido_cambio || 0), 2), diferencia: aNumero(c.diferencia_recepcion) }
-    : { contado: aNumero(c.efectivo_contado), queda: quedaba, retiro: aNumero(c.retiro) || 0, diferencia: aNumero(c.diferencia) || 0 };
-  const despues = temporal ? { contado, diferencia: U.redondear(contado - declarado, 2) }
-    : { contado, queda, retiro: U.redondear(contado - queda, 2), diferencia: U.redondear(contado - Number(c.saldo_esperado || 0), 2) };
-  if (Object.keys(despues).every((k) => despues[k] === antes[k])) throw U.error("Son los mismos importes que ya tiene el cierre. Escribí los correctos.");
-  const detalle = leerJson(c.efectivo_detalle, {});
-  const correcciones = [...(detalle.correcciones || []), { fecha: ahora, usuario: firma.definitivo_usuario_nombre, motivo, ...antes }];
-  await N.actualizar(t, ctx, "predio_cierre", c.id, {
-    ...firma, efectivo_detalle: JSON.stringify({ ...detalle, correcciones }),
-    ...(temporal ? { recibido_ventas: contado, recibido_cambio: 0, diferencia_recepcion: despues.diferencia }
-      : { efectivo_contado: contado, diferencia: despues.diferencia, retiro: despues.retiro, queda_en_caja: queda }),
-  });
-  if (!temporal) {
-    const masDiferencia = U.redondear(despues.diferencia - antes.diferencia, 2);
-    const masRetiro = U.redondear(despues.retiro - antes.retiro, 2);
-    if (masDiferencia) await movimientoDeCierre(t, ctx, c, { concepto: "OTROS", importe: masDiferencia, fecha: ahora, observaciones: "Corrección de lo contado · cierre" });
-    if (masRetiro) await movimientoDeCierre(t, ctx, c, { concepto: "CIERRE_CAJA", importe: -masRetiro, fecha: ahora, observaciones: "Corrección del retiro · cierre" });
-    if (puede.sigue_todo) {
-      const apertura = await t.get("SELECT id FROM predio_apertura WHERE predio_id = ? AND caja_id = ? AND observacion = ? ORDER BY id DESC LIMIT 1",
-        [ctx.pid, c.caja_id, `${NOTA_APERTURA_RELEVO} ${c.id}`]);
-      if (apertura) await N.actualizar(t, ctx, "predio_apertura", apertura.id, { importe: contado });
-    }
-  }
-  await N.auditar(t, ctx, "Cierre de caja corregido", "caja", c.caja_id, { cierre_id: Number(c.id), motivo, antes, despues });
-  return { id: Number(c.id), modo: "CONTAR", diferencia: despues.diferencia, mensaje: `El cierre N° ${c.id} quedó corregido, ${textoDiferencia(despues.diferencia)}.` };
-}
-
-// Los que generó el propio cierre: terminan con su número (movimientoDeCierre).
-const GENERADOS_POR_CIERRE = "concepto IN ('OTROS', 'CIERRE_CAJA', 'CIERRE_TEMPORAL') AND fecha >= ? AND COALESCE(observaciones, '') LIKE ?";
-
-async function reabrirCierre(t, ctx, caja, c, motivo, puede) {
-  if (!puede.reabrir) throw U.error(`La caja no se puede volver a abrir: ${puede.impide_reabrir}.`, 409, { codigo: "CAJA_CON_ACTIVIDAD" });
-  if (!Number(caja.activo)) throw U.error("La caja está deshabilitada: habilitala antes de volver a abrirla.", 409);
-  const firma = firmaDeCorreccion(ctx, motivo);
-  const propios = [ctx.pid, c.caja_id, c.id, c.fecha, `%N° ${c.id}`];
+// Anula un cierre: compensa la diferencia y el retiro que había generado y pasa los movimientos
+// del turno al que lo reemplaza. Sin reemplazo (null) vuelven a estar sin cerrar.
+async function deshacerCierre(t, ctx, c, firma, nuevoId) {
+  const propios = propiosDe(ctx, c);
   const generados = await t.all(`SELECT concepto, tipo, importe FROM predio_caja_movimiento
     WHERE predio_id = ? AND caja_id = ? AND cierre_id = ? AND ${GENERADOS_POR_CIERRE}`, propios);
-  await t.run(`UPDATE predio_caja_movimiento SET cierre_id = NULL
-    WHERE predio_id = ? AND caja_id = ? AND cierre_id = ? AND NOT (${GENERADOS_POR_CIERRE})`, propios);
+  await t.run(`UPDATE predio_caja_movimiento SET cierre_id = ?
+    WHERE predio_id = ? AND caja_id = ? AND cierre_id = ? AND NOT (${GENERADOS_POR_CIERRE})`, [nuevoId, ...propios]);
   const neto = new Map();
   for (const m of generados) neto.set(m.concepto, U.redondear((neto.get(m.concepto) || 0) + (m.tipo === "INGRESO" ? 1 : -1) * Number(m.importe), 2));
   for (const [concepto, total] of neto) {
     if (total) await movimientoDeCierre(t, ctx, c, { concepto, importe: -total, fecha: firma.definitivo_fecha, observaciones: "Anulación del cierre" });
   }
+  await t.run("UPDATE predio_conteo SET cierre_id = ? WHERE predio_id = ? AND cierre_id = ?", [nuevoId, ctx.pid, c.id]);
+  const motivo = firma.observaciones_definitivo;
+  await N.actualizar(t, ctx, "predio_cierre", c.id, {
+    ...firma, estado: "ANULADO",
+    efectivo_detalle: JSON.stringify({ ...leerJson(c.efectivo_detalle, {}), anulacion: { fecha: firma.definitivo_fecha, usuario: firma.definitivo_usuario_nombre, motivo } }),
+  });
+  await N.auditar(t, ctx, "Cierre de caja anulado", "caja", c.caja_id, {
+    cierre_id: Number(c.id), reemplazo: nuevoId || undefined, motivo, turno_id: c.turno_id || null,
+    contado: aNumero(c.efectivo_contado), queda: aNumero(c.queda_en_caja), retiro: aNumero(c.retiro),
+  });
+}
+
+// Hace de nuevo un cierre, de cero: se vuelve a contar el efectivo y queda otro en su lugar, con
+// las mismas ventas y la misma fecha. No cambia nada de lo que se hizo después en la caja.
+async function rehacerCierre(t, ctx, c, motivo, puede) {
+  if (c.estado === "PENDIENTE") throw U.error("Este cierre todavía no está completo: anotá el efectivo que recibiste.", 409);
+  if (!puede.contar) throw U.error(puede.impide_contar, 409, { codigo: "CIERRE_POSTERIOR" });
+  const contado = leerContado(ctx);
+  const quedaba = U.redondear(Number(c.queda_en_caja || 0), 2);
+  const queda = puede.sigue_todo ? contado : puede.queda_fija ? quedaba : leerQueda(ctx, contado, quedaba);
+  if (contado < queda) {
+    throw U.error(`En la caja quedaron ${U.pesos(queda)} y con eso siguió el turno siguiente: lo contado no puede ser menos.`);
+  }
+  // Lo que pasa al cierre nuevo tiene que ser exactamente lo que había tomado el anterior.
+  const turno = await t.get(`SELECT COALESCE(SUM(CASE WHEN tipo = 'INGRESO' THEN importe ELSE 0 END), 0) AS ingresos,
+      COALESCE(SUM(CASE WHEN tipo = 'EGRESO' THEN importe ELSE 0 END), 0) AS egresos FROM predio_caja_movimiento
+    WHERE predio_id = ? AND caja_id = ? AND cierre_id = ? AND NOT (${GENERADOS_POR_CIERRE})`, propiosDe(ctx, c));
+  if (["ingresos", "egresos"].some((k) => U.redondear(Number(turno[k]), 2) !== U.redondear(Number(c[k] || 0), 2))) {
+    throw U.error(`Los movimientos del cierre N° ${c.id} no coinciden con sus totales, así que no se puede hacer de nuevo desde acá. No se cambió nada: avisá al soporte del sistema.`, 409, { codigo: "CIERRE_INCONSISTENTE" });
+  }
+  const firma = firmaDeCorreccion(ctx, motivo);
+  const diferencia = U.redondear(contado - Number(c.saldo_esperado || 0), 2);
+  const retiro = U.redondear(contado - queda, 2);
+  const { reemplaza: _r, lugar: _l, correcciones: _c, anulacion: _a, ...efectivo } = leerJson(c.efectivo_detalle, {});
+  // El que se hacía al tomar la caja sin contar sacaba todo el efectivo: ya no es un relevo.
+  const autorizacion = puede.sigue_todo ? "RELEVO" : esAdmin(ctx) ? "ADMIN" : "SUPERVISOR";
+  const igual = ["caja_id", "boca_id", "fecha", "saldo_inicial", "ingresos", "egresos", "ventas_cantidad", "ventas_total", "ventas_efectivo", "ventas_detalle",
+    "saldo_esperado", "observaciones", "turno_id", "turno_inicio", "turno_usuario_nombre", "esperado_ventas", "esperado_cambio"];
+  const nuevoId = await N.insertar(t, ctx, "predio_cierre", {
+    ...Object.fromEntries(igual.map((k) => [k, c[k]])), ...firma,
+    usuario_id: ctx.usuario.id, usuario_nombre: N.nombreActor(ctx), tipo: "DEFINITIVO", estado: "CERRADO", autorizacion,
+    efectivo_contado: contado, diferencia, retiro, queda_en_caja: queda,
+    efectivo_detalle: JSON.stringify({ reemplaza: Number(c.id), lugar: lugarDe(c), ...efectivo }),
+  });
+  const ultimaVentaId = await ultimaVenta(t, ctx.pid, c);
+  await deshacerCierre(t, ctx, c, firma, nuevoId);
+  await generarMovimientos(t, ctx, { ...c, id: nuevoId }, { diferencia, retiro, fecha: c.fecha, turnoId: c.turno_id || null });
+  if (puede.sigue_todo) {
+    const apertura = await t.get("SELECT id FROM predio_apertura WHERE predio_id = ? AND caja_id = ? AND observacion = ? ORDER BY id DESC LIMIT 1",
+      [ctx.pid, c.caja_id, `${NOTA_APERTURA_RELEVO} ${c.id}`]);
+    if (apertura) await N.actualizar(t, ctx, "predio_apertura", apertura.id, { importe: contado, observacion: `${NOTA_APERTURA_RELEVO} ${nuevoId}` });
+  }
+  await N.auditar(t, ctx, "Cierre de caja", "caja", c.caja_id, {
+    cierre_id: nuevoId, reemplaza: Number(c.id), motivo, turno_id: c.turno_id || null, inicio_turno: c.turno_inicio || null,
+    autorizacion: { metodo: autorizacion, usuario_id: ctx.usuario.id, usuario: N.nombreActor(ctx) }, ultima_venta_id: ultimaVentaId,
+    esperado: aNumero(c.saldo_esperado), contado, diferencia, retiro, queda,
+  });
+  return {
+    id: nuevoId, anulado: Number(c.id), modo: "CONTAR", caja_id: Number(c.caja_id), diferencia, retiro, queda,
+    mensaje: `El cierre N° ${c.id} quedó anulado y en su lugar vale el N° ${nuevoId}, ${textoDiferencia(diferencia)}.`,
+  };
+}
+
+async function reabrirCierre(t, ctx, caja, c, motivo, puede) {
+  if (!puede.reabrir) throw U.error(`La caja no se puede volver a abrir: ${puede.impide_reabrir}.`, 409, { codigo: "CAJA_CON_ACTIVIDAD" });
+  if (!Number(caja.activo)) throw U.error("La caja está deshabilitada: habilitala antes de volver a abrirla.", 409);
+  await deshacerCierre(t, ctx, c, firmaDeCorreccion(ctx, motivo), null);
   if (c.turno_id) {
     const vuelto = await turnoAbierto(t, ctx.pid, c.caja_id);
     await t.run("UPDATE predio_turno SET fin = NULL, estado = 'ABIERTO' WHERE predio_id = ? AND id = ?", [ctx.pid, c.turno_id]);
@@ -725,18 +742,9 @@ async function reabrirCierre(t, ctx, caja, c, motivo, puede) {
       await liberarTurnoVacio(t, ctx, vuelto);
     }
   }
-  await t.run("UPDATE predio_conteo SET cierre_id = NULL WHERE predio_id = ? AND cierre_id = ?", [ctx.pid, c.id]);
-  const detalle = leerJson(c.efectivo_detalle, {});
-  await N.actualizar(t, ctx, "predio_cierre", c.id, {
-    ...firma, estado: "ANULADO",
-    efectivo_detalle: JSON.stringify({ ...detalle, anulacion: { fecha: firma.definitivo_fecha, usuario: firma.definitivo_usuario_nombre, motivo } }),
-  });
-  await N.auditar(t, ctx, "Cierre de caja anulado", "caja", c.caja_id, {
-    cierre_id: Number(c.id), motivo, turno_id: c.turno_id || null, contado: aNumero(c.efectivo_contado), queda: aNumero(c.queda_en_caja), retiro: aNumero(c.retiro),
-  });
   return {
     id: Number(c.id), modo: "REABRIR", caja_id: Number(c.caja_id), turno_id: c.turno_id ? Number(c.turno_id) : null,
-    mensaje: `El cierre N° ${c.id} quedó anulado y la caja volvió a abrirse, con sus ventas y su efectivo.`,
+    mensaje: `El cierre N° ${c.id} quedó anulado y la caja volvió a abrirse, con sus ventas y su efectivo. Falta cerrarla de nuevo.`,
   };
 }
 
@@ -781,24 +789,25 @@ const SQL_CIERRE = `SELECT ci.*, ca.nombre AS caja, ca.ancho_ticket, b.nombre AS
   JOIN predio_caja ca ON ca.predio_id = ci.predio_id AND ca.id = ci.caja_id
   JOIN predio_boca b ON b.predio_id = ci.predio_id AND b.id = ci.boca_id`;
 
-function leerJson(texto, base) {
-  try { return JSON.parse(texto || "null") ?? base; } catch (_e) { return base; }
-}
-
 async function detalleCierre(ctx) {
   const id = U.id(ctx.params.id);
   const c = await ctx.db.get(`${SQL_CIERRE} WHERE ci.predio_id = ? AND ci.id = ?`, [ctx.pid, id]);
   if (!c) throw U.error("No encontramos el cierre", 404);
   if (!esAdmin(ctx) && !bocasDe(ctx).includes(Number(c.boca_id))) throw U.error("No tenés acceso a este cierre", 403);
   const config = await N.leerConfig(ctx.db, ctx);
+  const detalle = leerJson(c.efectivo_detalle, null);
+  const reemplazo = c.estado === "ANULADO" ? await cierreQueReemplaza(ctx.db, ctx.pid, c) : null;
   const comun = {
     ancho: Number(c.ancho_ticket) === 58 ? 58 : 80,
     empresa: { nombre_predio: config.nombre_predio, razon_social: config.razon_social },
+    // Qué cierre reemplazó, cuál lo reemplaza y si la caja todavía espera que se la cierre de nuevo.
+    reemplaza: detalle?.reemplaza ? Number(detalle.reemplaza) : null,
+    reemplazado_por: reemplazo ? Number(reemplazo.id) : null,
+    por_rehacer: c.estado === "ANULADO" && !reemplazo && (await cierrePorRehacer(ctx.db, ctx.pid, c.caja_id))?.id === Number(c.id),
   };
-  const detalle = leerJson(c.efectivo_detalle, null);
   if (!puedeGestionarCajas(ctx)) {
     // No enviar los JSON crudos: incluyen efectivo y totales. Los importes que contó los ve
-    // quien hizo el cierre, y como los contó: sin las correcciones posteriores.
+    // quien hizo el cierre, y como los contó: sin las correcciones que se hacían sobre él.
     const propio = c.usuario_id != null && Number(c.usuario_id) === Number(ctx.usuario.id) && (c.tipo !== "TEMPORAL" || c.autorizacion !== "RELEVO");
     const contado = detalle?.correcciones?.[0] || { contado: aNumero(c.efectivo_contado), queda: aNumero(c.queda_en_caja), retiro: aNumero(c.retiro) };
     return {
@@ -850,6 +859,7 @@ async function panelCajas(ctx) {
       ...c, saldo: r.saldo_esperado, ventas_cantidad: r.ventas_cantidad, ventas_total: r.ventas_total, ultimo_cierre: r.ultimo_cierre,
       apertura: apertura || null, turno: turno || null,
       temporales_pendientes: temporales.filter((x) => Number(x.caja_id) === Number(c.id)).length,
+      por_rehacer: await cierrePorRehacer(ctx.db, ctx.pid, c.id),
     });
   }
   return { cajas: salida, temporales, listado_recepcion: (await recepciones(ctx)).length > 0 };

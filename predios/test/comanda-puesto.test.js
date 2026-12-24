@@ -85,7 +85,7 @@ test("administrar otra caja conserva el turno del puesto y separa los movimiento
   assert.equal(cierres.filas[0].efectivo_contado, 185);
   assert.equal(cierres.filas[0].retiro, 145);
   const metaCierres = await llamar(admin, "GET", "/listados/cierres/meta");
-  assert.equal(metaCierres.columnas[0].titulo, "ID");
+  assert.equal(metaCierres.columnas[0].titulo, "N° de cierre");
   assert.equal(metaCierres.columnas.find(c => c.clave === "saldo").titulo, "Saldo");
   assert.equal((await llamar(admin, "GET", "/caja/estado")).resumen.saldo_esperado, 100);
   assert.deepEqual(await db.all("SELECT id, estado FROM predio_turno"), [{ id: turno, estado: "ABIERTO" }]);
