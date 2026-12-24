@@ -592,10 +592,15 @@ table.tabla { width: 100%; border-collapse: separate; border-spacing: 0; font-si
 .cuenta-bloque { padding: 11px 0; border-bottom: 1px solid var(--linea); }
 .cuenta-bloque:last-of-type { border-bottom: 0; }
 .cuenta-cobro p { margin: 0 0 8px; }
-/* El total y «Cobrar» quedan a la vista aunque la pantalla sea baja. El campo donde se escribe no queda debajo. */
+.cuenta-cobro .vuelto { margin: 0 0 10px; }
+.cuenta-resto { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 0 0 8px; color: var(--texto-2); font-weight: 700; }
+.cuenta-resto strong { font-size: 20px; color: var(--azul); font-variant-numeric: tabular-nums; }
+/* El total, el vuelto y «Cobrar» quedan a la vista aunque la pantalla sea baja. El campo donde se escribe no
+   queda debajo, aunque aparezca el vuelto; al dividir el pago se ven los dos casilleros. */
 @media (min-width: 1101px) and (min-height: 560px) {
   .cuenta-cobro { position: sticky; bottom: 0; z-index: 2; margin: 0 -18px -16px; padding: 4px 18px 14px; border-top: 1px solid var(--linea); border-radius: 0 0 var(--radio) var(--radio); background: var(--blanco); }
-  .cuenta .campo-control, .cuenta button, .cuenta input { scroll-margin-bottom: 190px; }
+  .cuenta .campo-control, .cuenta button, .cuenta input { scroll-margin-bottom: 265px; }
+  .cuenta #parte-pago { scroll-margin-bottom: 290px; }
   /* Los avisos salen del lado de los productos: no tapan el total ni «Cobrar». */
   body:has(.cuenta-cobro):not(:has(.velo)) .avisos { right: auto; left: calc(var(--rail) + 28px); }
 }
