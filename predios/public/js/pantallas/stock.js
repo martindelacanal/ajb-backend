@@ -316,22 +316,49 @@
     return P.esAdmin() || !!Number(P.estado.sesion.usuario.puede_anular_ticket);
   }
 
-  P.anularVenta = function (f, alTerminar) {
+  // Anular deja dos cosas por hacer: devolver el efectivo y, si fue un error, cobrar bien. En la
+  // caja de esa venta se muestran en una ventana, no en un aviso que se va solo.
+  function ventaAnulada(d, r) {
+    if (!P.puedeCobrarDeNuevo(d.venta)) {
+      P.aviso(r.mensaje + (r.devolver_efectivo ? ". Corresponde devolver " + P.f.pesos(r.devolver_efectivo) + " en efectivo." : ""), "ok", 8000);
+      return;
+    }
+    var m = P.modal({
+      titulo: r.mensaje,
+      contenido: h("div.columna",
+        r.devolver_efectivo ? h("div.vuelto", h("span", "Devolvé en efectivo"), h("strong", P.f.pesos(r.devolver_efectivo))) : null,
+        h("p", { style: { margin: 0 } }, "Si hubo un error al cobrar, podés cobrarla de nuevo sin volver a cargar los productos.")),
+      acciones: [
+        P.btn("Listo", { onclick: function () { m.cerrar(); } }),
+        P.btn("Cobrar de nuevo", { tipo: "primario", icono: "vender", onclick: function () { m.cerrar(); P.cobrarDeNuevo(d); } }),
+      ],
+    });
+  }
+
+  function anularConMotivo(d, motivo, alTerminar) {
+    var pedido = d.venta.solicitud_anulacion;
+    return P.post("/ventas/" + d.venta.id + "/anular", { motivo: motivo, solicitud_id: pedido && pedido.id }).then(function (r) {
+      if (alTerminar) alTerminar();
+      if (P.consultarAvisos) P.consultarAvisos();
+      if (!r.encolado) ventaAnulada(d, r);
+    });
+  }
+
+  P.anularVenta = function (d, alTerminar) {
+    var v = d.venta;
     var directa = puedeAnular();
-    var pedido = f.solicitud_anulacion;
-    var titulo = (directa ? "Anular la venta N° " : "Solicitar anulación de la venta N° ") + f.id;
-    var nota = directa ? "Si se cobró en efectivo, la devolución se registra en " + f.caja + "." : "El administrador revisará la venta y el motivo del pedido.";
-    P.pedirTexto(titulo, { etiqueta: "Motivo", requerido: true, valor: pedido ? pedido.detalle : "", aceptar: directa ? "Confirmar anulación" : "Enviar pedido",
-      peligro: directa, subtitulo: "Total " + P.f.pesos(f.total) + ". " + nota }).then(function (motivo) {
+    var titulo = (directa ? "Anular la venta N° " : "Solicitar anulación de la venta N° ") + v.id;
+    var nota = directa ? "Si se cobró en efectivo, la devolución se registra en " + v.caja + "." : "El administrador revisará la venta y el motivo del pedido.";
+    P.pedirTexto(titulo, { etiqueta: "Motivo", requerido: true, aceptar: directa ? "Confirmar anulación" : "Enviar pedido",
+      peligro: directa, subtitulo: "Total " + P.f.pesos(v.total) + ". " + nota }).then(function (motivo) {
       if (!motivo) return;
-      var accion = directa ? P.post("/ventas/" + f.id + "/anular", { motivo: motivo, solicitud_id: pedido && pedido.id })
-        : P.post("/permisos", { tipo: "ANULAR_VENTA", referencia_id: f.id, detalle: motivo });
-      accion.then(function (r) {
-        if (!r.encolado) P.aviso(r.mensaje + (r.devolver_efectivo ? ". Corresponde devolver " + P.f.pesos(r.devolver_efectivo) + " en efectivo." : ""), "ok", 8000);
+      if (directa) return anularConMotivo(d, motivo, alTerminar);
+      return P.post("/permisos", { tipo: "ANULAR_VENTA", referencia_id: v.id, detalle: motivo }).then(function (r) {
+        if (!r.encolado) P.aviso(r.mensaje + " Te avisamos acá cuando responda.", "ok", 8000);
         if (alTerminar) alTerminar();
         if (P.consultarAvisos) P.consultarAvisos();
-      }).catch(P.error);
-    });
+      });
+    }).catch(P.error);
   };
 
   P.verVenta = function (id, alCambiar) {
@@ -361,11 +388,23 @@
         });
       }
       if (conNota) pintarNota();
+      var deNuevo = v.estado === "ANULADA" && P.puedeCobrarDeNuevo(v);
+      var devuelto = v.estado !== "ANULADA" ? 0 : d.pagos && d.pagos.length
+        ? d.pagos.reduce(function (s, p) { return s + (p.forma === "EFECTIVO" ? Number(p.importe) : 0); }, 0)
+        : v.forma_pago === "EFECTIVO" ? Number(v.total) : 0;
+      function anular(ev) {
+        if (!puedeAnular() || !pedido) { m.cerrar(); P.anularVenta(d, alCambiar); return; }
+        // El pedido ya trae el motivo y está a la vista: se confirma una sola vez.
+        P.ejecutar(ev.currentTarget, function () {
+          return anularConMotivo(d, pedido.detalle || "Pedido N° " + pedido.id, function () { m.cerrar(); if (alCambiar) alCambiar(); });
+        }).catch(function () {});
+      }
       var m = P.modal({
         titulo: "Venta N° " + v.id, subtitulo: P.f.fechaHora(v.fecha) + " · " + v.boca + " · " + v.caja + " · " + v.usuario_nombre,
         ancho: "ancha",
         contenido: h("div.columna",
-          v.estado === "ANULADA" ? P.mensaje("Anulada por " + v.anulada_por + " el " + P.f.fechaHora(v.anulada_fecha) + ": " + (v.anulacion_motivo || ""), "error") : null,
+          v.estado === "ANULADA" ? P.mensaje("Anulada por " + v.anulada_por + " el " + P.f.fechaHora(v.anulada_fecha) + ": " + String(v.anulacion_motivo || "sin motivo").replace(/[.\s]+$/, "") + "." +
+            (devuelto > 0 ? " Se devuelve en efectivo: " + P.f.pesos(devuelto) + "." : ""), "error") : null,
           pedido ? P.mensaje("Pendiente de anulación. " + pedido.usuario_nombre + " la solicitó el " + P.f.fechaHora(pedido.fecha_solicitud) + ". Motivo: " + (pedido.detalle || "Sin detalle"), "aviso") : null,
           h("div.tabla-desplazable", h("table.tabla", h("thead", h("tr", h("th", "Producto"), h("th.der", "Cantidad"), h("th.der", "Unitario"), h("th.der", "Subtotal"))),
             h("tbody", d.items.map(function (i) {
@@ -386,8 +425,9 @@
               d.afiliado.legajo && "Legajo " + d.afiliado.legajo].filter(Boolean).join(" · ")) : null,
             P.dato("Tickets impresos", String(v.impresiones || 0)))),
         acciones: [
-          v.estado !== "ANULADA" && (!pedido || puedeAnular()) ? P.btn(accion, { tipo: puedeAnular() ? "peligro" : "secundario", icono: "borrar", onclick: function () { m.cerrar(); P.anularVenta(v, alCambiar); } }) : null,
-          P.btn("Imprimir ticket", { tipo: "primario", icono: "imprimir", onclick: function () { P.reimprimirVenta(v.id); } }),
+          v.estado !== "ANULADA" && (!pedido || puedeAnular()) ? P.btn(accion, { tipo: puedeAnular() ? "peligro" : "secundario", icono: "borrar", onclick: anular }) : null,
+          P.btn("Imprimir ticket", { tipo: deNuevo ? "secundario" : "primario", icono: "imprimir", onclick: function () { P.reimprimirVenta(v.id); } }),
+          deNuevo ? P.btn("Cobrar de nuevo", { tipo: "primario", icono: "vender", onclick: function () { m.cerrar(); P.cobrarDeNuevo(d); } }) : null,
         ],
       });
     }).catch(P.error);

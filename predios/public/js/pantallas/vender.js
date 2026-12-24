@@ -21,6 +21,53 @@
 
   function vacia() { return { items: [], huesped: null, forma: "EFECTIVO", recibido: "", codigo: "", nota: "" }; }
 
+  // Un tarifario completo son decenas de alquileres («cabaña 14 afiliado…», «cabañas invitados…»).
+  // Cuando son muchos se ofrecen por grupo: la primera palabra del nombre, sin distinguir tildes,
+  // mayúsculas ni plurales. El título del grupo es lo que todos sus nombres tienen en común.
+  var ALQUILERES_SIN_GRUPOS = 12;
+  var PALABRAS_DE_ENLACE = ["y", "o", "de", "del", "el", "la", "los", "las", "con", "para"];
+  function palabrasDe(nombre) {
+    var texto = String(nombre || "").normalize("NFC"), lista = [], patron = /[0-9A-Za-z\u00c0-\u024f]+/g, m;
+    while ((m = patron.exec(texto))) {
+      var clave = m[0].toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
+      // «mesa» y «mesas», «salón» y «salones» son la misma palabra.
+      if (clave.length > 3) clave = clave.replace(/e?s?$/, "");
+      var fin = m.index + m[0].length;
+      lista.push({ clave: clave, fin: texto[fin] === "." ? fin + 1 : fin });
+    }
+    return { texto: texto, lista: lista };
+  }
+  function agruparAlquileres(productos) {
+    var grupos = [], porClave = {}, enGrupos = {};
+    productos.forEach(function (p) {
+      var nombre = palabrasDe(p.nombre);
+      var clave = nombre.lista.length ? nombre.lista[0].clave : "";
+      var grupo = porClave[clave];
+      if (!grupo) { grupo = porClave[clave] = { clave: clave, productos: [], nombres: [] }; grupos.push(grupo); }
+      grupo.productos.push(p);
+      grupo.nombres.push(nombre);
+      nombre.lista.forEach(function (w) { (enGrupos[w.clave] = enGrupos[w.clave] || {})[clave] = true; });
+    });
+    grupos.forEach(function (grupo) {
+      var primero = grupo.nombres[0].lista, comunes = 1;
+      // «diciembre», «afiliado» y otras palabras que están en medio tarifario no distinguen un grupo.
+      while (grupo.nombres.length > 1 && comunes < 3 && comunes < primero.length &&
+        Object.keys(enGrupos[primero[comunes].clave]).length * 2 < grupos.length &&
+        grupo.nombres.every(function (n) { return n.lista[comunes] && n.lista[comunes].clave === primero[comunes].clave; })) comunes++;
+      while (comunes > 1 && PALABRAS_DE_ENLACE.indexOf(primero[comunes - 1].clave) >= 0) comunes--;
+      // De las formas en que se escribió («dormi», «dormis»), la más usada.
+      var veces = {}, titulo = "";
+      grupo.nombres.forEach(function (n) {
+        var t = n.lista.length ? n.texto.slice(0, n.lista[comunes - 1].fin).trim() : "Otros";
+        veces[t] = (veces[t] || 0) + 1;
+        if (!titulo || veces[t] > veces[titulo]) titulo = t;
+      });
+      grupo.titulo = titulo.charAt(0).toUpperCase() + titulo.slice(1);
+      delete grupo.nombres;
+    });
+    return grupos.sort(function (a, b) { return a.titulo.localeCompare(b.titulo, "es", { sensitivity: "base", numeric: true }); });
+  }
+
   // Pantalla de venta de una caja. Con `puesto.vista` (abierta desde el sistema general) se ve
   // igual que en el camping, pero no cobra ni cambia nada de la caja.
   function pantallaVenta(c, puesto) {
@@ -83,18 +130,20 @@
     c.appendChild(h("div.vender-cabecera",
       h("div.vender-titulo", h("h1.titulo-pagina", "Vender"),
         vista ? (puesto.variasCajas ? P.btn("Ver otra caja", { tipo: "secundario", icono: "caja", onclick: function () { P.ruta.ir("/vender?elegir=1"); } }) : null)
-          : P.btn("Cerrar caja", { tipo: "secundario", icono: "candado", onclick: function () { P.cerrarCaja(puesto.caja_id); } }))));
+          : h("div.vender-titulo-acciones",
+            P.btn("Reimprimir último", { tipo: "suave", icono: "imprimir", onclick: function () {
+              if (!ultimaVenta) { P.aviso("Todavía no hiciste ventas en esta caja desde esta PC. Buscalas en Caja > Mis ventas.", "error"); return; }
+              P.reimprimirVenta(ultimaVenta);
+            } }),
+            P.btn("Cerrar caja", { tipo: "secundario", icono: "candado", onclick: function () { P.cerrarCaja(puesto.caja_id); } })))));
     if (vista) {
       c.appendChild(h("div.vender-vista", P.mensaje(h("div",
         h("strong", "Estás viendo " + puesto.boca + " · " + puesto.caja + " desde Mi AJB. "),
         "Ves lo mismo que quien cobra: productos, precios, stock" + (opcionesBoca.alquileres ? ", alquileres" : "") + " y medios de pago, y podés armar una venta para ver el total. Los cobros se registran en las PCs del camping. ",
         puesto.ocupante ? "Ahora la atiende " + puesto.ocupante + (puesto.ocupada_desde ? " (turno del " + P.f.fechaHora(puesto.ocupada_desde) + ")." : ".") : "Ahora no tiene un turno abierto."), "info")));
     }
-    c.appendChild(h("nav.vender-acciones", { "aria-label": "Acciones de caja" },
-      vista ? null : P.btn("Reimprimir último", { tipo: "suave", chico: true, icono: "imprimir", onclick: function () {
-        if (!ultimaVenta) { P.aviso("Todavía no hiciste ventas en esta caja desde esta PC. Buscalas en Caja > Mis ventas.", "error"); return; }
-        P.reimprimirVenta(ultimaVenta);
-      } }),
+    // Quien atiende la caja ya tiene «Stock» y «Mi caja» en el menú; Administración y Supervisión, no.
+    if (vista || P.puedeGestionarCajas()) c.appendChild(h("nav.vender-acciones", { "aria-label": "Acciones de caja" },
       P.btn("Stock", { tipo: "suave", chico: true, icono: "stock", onclick: function () { P.ruta.ir("/stock"); } }),
       P.btn("Caja", { tipo: "suave", chico: true, icono: "caja", onclick: function () { P.ruta.ir(vista ? "/caja/" + puesto.caja_id : "/mi-caja"); } })));
 
@@ -123,34 +172,52 @@
     // Alquileres por día de la boca: cuántos hay y cuántos quedan libres hoy.
     var zonaAlquileres = h("div", { hidden: true });
     var disponibilidad = {};
+    var grupoAbierto = null;
     var izquierda = h("div.columna",
       h("div.hoja.vender-buscador", combo.el,
         vista ? null : h("div.vender-ayuda",
           P.btn("¿No aparece el producto?", { tipo: "texto", chico: true, icono: "buscar", onclick: function () { buscarProductoAusente(combo.input.value.trim()); } }))),
       recepcion ? [detalleVenta, zonaAlquileres] : [zonaAlquileres, detalleVenta]);
 
+    function botonAlquiler(p) {
+      var sinPrecio = !(Number(p.precio_venta) > 0);
+      var completo = p.existentes != null && p.libres === 0;
+      var situacion = p.existentes == null ? (p.ocupados ? P.f.numero(p.ocupados) + (p.ocupados === 1 ? " cobrado" : " cobrados") + " para hoy" : null)
+        : P.f.numero(p.libres) + (p.libres === 1 ? " libre" : " libres") + " de " + P.f.numero(p.existentes);
+      return h("button.alquiler" + (completo ? ".alquiler-completo" : ""), { type: "button", disabled: sinPrecio,
+        title: sinPrecio ? "Falta cargarle el precio por día" : completo ? "Hoy no quedan libres. Se puede cobrar igual." : "Sumar a la venta",
+        onclick: function () {
+          agregar({ id: p.id, nombre: p.nombre, codigo: p.codigo, precio_venta: Number(p.precio_venta), destino: "ALQUILER", unidad: null, stock_boca: 0, por_dia: true });
+        } },
+      h("strong", p.nombre),
+      h("span.alquiler-precio", sinPrecio ? "Sin precio" : P.f.pesos(p.precio_venta) + " por día"),
+      situacion ? h("span.alquiler-situacion", situacion) : null);
+    }
     function pintarAlquileres(productos) {
       zonaAlquileres.hidden = false;
+      var grupos = productos.length > ALQUILERES_SIN_GRUPOS ? agruparAlquileres(productos) : [];
+      var ayuda = h("span.texto-3.chico");
+      var lista = h("div.alquileres-lista");
+      var botones = grupos.length < 2 ? [] : grupos.map(function (g) {
+        return h("button.alquiler-grupo", { type: "button", onclick: function () { abrir(g); } }, g.titulo);
+      });
+      function abrir(grupo) {
+        grupoAbierto = grupo ? grupo.clave : null;
+        botones.forEach(function (b, i) { b.setAttribute("aria-pressed", String(grupos[i] === grupo)); });
+        var visibles = !botones.length ? productos : grupo ? grupo.productos : [];
+        P.reemplazar(lista, visibles.map(botonAlquiler));
+        lista.hidden = !visibles.length;
+        ayuda.textContent = botones.length && !grupo ? "Tocá qué se alquila y después elegí la tarifa."
+          : recepcion ? "Cada toque agrega un renglón. Ajustá la cantidad y los días en cada uno."
+          : "Tocá uno para sumarlo y después ajustá la cantidad y los días.";
+      }
       P.reemplazar(zonaAlquileres, h("section.hoja.alquileres", { "aria-label": "Alquileres por día" },
-        h("div.alquileres-cabecera", h("h2", "Alquileres por día"),
-          h("span.texto-3.chico", recepcion ? "Cada toque agrega un renglón. Ajustá la cantidad y los días en cada uno."
-            : "Tocá uno para sumarlo y después ajustá la cantidad y los días.")),
-        productos.length ? h("div.alquileres-lista", productos.map(function (p) {
-          var sinPrecio = !(Number(p.precio_venta) > 0);
-          var completo = p.existentes != null && p.libres === 0;
-          var situacion = p.existentes == null ? (p.ocupados ? P.f.numero(p.ocupados) + (p.ocupados === 1 ? " cobrado" : " cobrados") + " para hoy" : "Sin cantidad cargada")
-            : P.f.numero(p.libres) + (p.libres === 1 ? " libre" : " libres") + " de " + P.f.numero(p.existentes);
-          return h("button.alquiler" + (completo ? ".alquiler-completo" : ""), { type: "button", disabled: sinPrecio,
-            title: sinPrecio ? "Falta cargarle el precio por día" : completo ? "Hoy no quedan libres. Se puede cobrar igual." : "Sumar a la venta",
-            onclick: function () {
-              agregar({ id: p.id, nombre: p.nombre, codigo: p.codigo, precio_venta: Number(p.precio_venta), destino: "ALQUILER", unidad: null, stock_boca: 0, por_dia: true });
-            } },
-          h("strong", p.nombre),
-          h("span.alquiler-precio", sinPrecio ? "Sin precio" : P.f.pesos(p.precio_venta) + " por día"),
-          h("span.alquiler-situacion", situacion));
-        })) : h("p.texto-3", { style: { margin: 0 } }, P.esAdmin()
+        h("div.alquileres-cabecera", h("h2", "Alquileres por día"), productos.length ? ayuda : null),
+        botones.length ? h("div.alquileres-grupos", { role: "group", "aria-label": "Qué se alquila" }, botones) : null,
+        productos.length ? lista : h("p.texto-3", { style: { margin: 0 } }, P.esAdmin()
           ? "Todavía no hay alquileres. Crealos en Gestión > Productos con destino «Alquiler» y su precio por día: aparecen acá sin cargar stock."
           : "Todavía no hay alquileres cargados. Pedile al administrador que los cree como productos de destino «Alquiler».")));
+      abrir(grupos.filter(function (g) { return g.clave === grupoAbierto; })[0] || null);
     }
     function cargarAlquileres() {
       if (!opcionesBoca.alquileres) return;
@@ -439,6 +506,11 @@
       camposItems = [];
       actualizarRenglon = [];
       if (!estado.items.length) {
+        // Con el panel de alquileres a la vista, el lugar es para elegirlos.
+        if (recepcion) {
+          tablaItems.appendChild(h("p.items-vacio.items-vacio-chico", "Todavía no hay nada en la venta. Buscá el producto arriba o elegí un alquiler."));
+          return;
+        }
         tablaItems.appendChild(h("div.items-vacio",
           ilustracionVacia(),
           h("strong", "Escaneá el primer producto"),
@@ -909,13 +981,11 @@
     cuenta.appendChild(zonaAfiliado);
     cuenta.appendChild(zonaPago);
     if (opcionesBoca.alquileres) cuenta.appendChild(h("div.cuenta-bloque", P.campo("Nota de la venta", nota, { ayuda: "Sale en el ticket. Se puede completar después desde Caja > Mis ventas." })));
-    cuenta.appendChild(zonaTotal);
     cuenta.appendChild(h("div.cuenta-bloque", comanda));
-    cuenta.appendChild(botonCobrar);
-    if (vista) {
-      botonCobrar.title = "El cobro se registra en las PCs del camping";
-      cuenta.appendChild(h("p.texto-3.chico.vender-vista-nota", "Vista desde Mi AJB: acá no se cobra. La venta se registra en las PCs del camping."));
-    }
+    // El total y «Cobrar» quedan siempre a la vista, sin bajar la pantalla en cada venta.
+    if (vista) botonCobrar.title = "El cobro se registra en las PCs del camping";
+    cuenta.appendChild(h("div.cuenta-cobro", zonaTotal, botonCobrar,
+      vista ? h("p.texto-3.chico.vender-vista-nota", "Vista desde Mi AJB: acá no se cobra. La venta se registra en las PCs del camping.") : null));
 
     c.appendChild(h("div.vender", izquierda, cuenta));
     pintarTodo();
@@ -1199,6 +1269,62 @@
     });
     return svg;
   }
+
+  // Una venta anulada se vuelve a cobrar sin cargarla otra vez: sus productos quedan puestos en
+  // «Vender» de esa caja. El precio y el stock se verifican al cobrar, como en cualquier venta.
+  // Sólo se ofrece mientras el error es reciente: una venta anulada hace días ya se resolvió, y
+  // volver a cargarla sería cobrarla dos veces.
+  var HORAS_PARA_COBRAR_DE_NUEVO = 12;
+  P.puedeCobrarDeNuevo = function (v) {
+    var puesto = P.puesto();
+    var anulada = v.anulada_fecha ? new Date(String(v.anulada_fecha).replace(" ", "T")).getTime() : Date.now();
+    return P.modo === "local" && !!puesto && Number(puesto.caja_id) === Number(v.caja_id) && Date.now() - anulada < HORAS_PARA_COBRAR_DE_NUEVO * 3600000;
+  };
+  function renglonesDeVenta(d) {
+    var renglones = [];
+    d.items.forEach(function (i) {
+      var producto = { id: i.producto_id, nombre: i.descripcion, codigo: i.codigo, precio_venta: Number(i.precio_unitario), destino: i.destino,
+        unidad: i.unidad === "KG" ? "KG" : null, stock_boca: 0, stock_oculto: true };
+      if (i.unidad === "DIA" && i.dias) {
+        renglones.push({ producto: Object.assign(producto, { por_dia: true }), cantidad: Number(i.unidades), dias: Number(i.dias) });
+        return;
+      }
+      var etiquetas = [];
+      try { etiquetas = JSON.parse(i.etiquetas || "[]") || []; } catch (e) { /* venta sin etiquetas */ }
+      var resto = Number(i.cantidad);
+      if (Array.isArray(etiquetas)) etiquetas.forEach(function (e) {
+        renglones.push({ producto: producto, cantidad: Number(e.kg), etiqueta: e.codigo });
+        resto = P.redondear(resto - Number(e.kg), 3);
+      });
+      if (resto > 0) renglones.push({ producto: producto, cantidad: resto });
+    });
+    return renglones;
+  }
+  function clienteDeVenta(d) {
+    var a = d.afiliado;
+    if (!d.recepcion || !a) return null;
+    if (a.id) return { cliente: { afiliado_id: a.id, nombre: a.nombre, dni: a.dni, legajo: a.legajo } };
+    var numero = a.dni || a.legajo || "";
+    // Un descuento o un saldo no guardan la ficha del padrón: queda el número para buscarla con Enter.
+    var porBuscar = !a.nombre || (d.pagos || []).some(function (p) { return ["DESCUENTO", "DESCUENTO_TURISMO", "SALDO"].indexOf(p.forma) >= 0; });
+    return porBuscar ? { identificador: numero } : { cliente: { numero: numero, tipo: a.dni ? "dni" : "legajo", nombre: a.nombre } };
+  }
+  P.cobrarDeNuevo = function (d) {
+    var clave = "predio.venta." + d.venta.caja_id;
+    var enCurso = null;
+    try { enCurso = JSON.parse(sessionStorage.getItem(clave) || "null"); } catch (e) { /* nada */ }
+    var seguir = enCurso && enCurso.items && enCurso.items.length
+      ? P.confirmar("En «Vender» hay una venta sin cobrar. Si seguís, la reemplazan los productos de la venta N° " + d.venta.id + ".",
+        { titulo: "Hay una venta sin cobrar", aceptar: "Reemplazarla" })
+      : Promise.resolve(true);
+    return seguir.then(function (si) {
+      if (!si) return false;
+      sessionStorage.setItem(clave, JSON.stringify(Object.assign(vacia(), { items: renglonesDeVenta(d), nota: d.venta.observaciones || "" }, clienteDeVenta(d))));
+      P.ruta.ir("/vender");
+      P.aviso("Ya están cargados los productos de la venta N° " + d.venta.id + ". Elegí la forma de pago correcta y cobrá.", "info", 9000);
+      return true;
+    }).catch(P.error);
+  };
 
   // Imprime una venta registrando la impresión (la segunda vez sale como "Reimpresión").
   P.imprimirVenta = function (id) {

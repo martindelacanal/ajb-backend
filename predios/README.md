@@ -263,7 +263,18 @@ solicitudes, bajas o movimientos se da de baja para no romper el historial (`lib
   sin cierre (queda auditado «Turno sin movimientos liberado»).
 - Sin permiso de anulación, el cajero solicita anular el ticket e indica el motivo.
   El administrador puede abrir la solicitud desde la campana o filtrar las ventas
-  pendientes de anulación. La confirmación revierte el movimiento de la venta.
+  pendientes de anulación. La confirmación revierte el movimiento de la venta y toma el
+  motivo del pedido, sin volver a escribirlo. Al cajero que la pidió le llega la respuesta
+  en la pantalla donde esté, con el efectivo que tiene que devolver (`mis_permisos` de
+  `GET /avisos`, últimas 2 horas).
+- «Cobrar de nuevo», en el detalle de una venta anulada, vuelve a poner sus productos, el
+  cliente y la nota en «Vender» para elegir otra forma de pago. Aparece si estás trabajando
+  en la caja de esa venta y hasta 12 horas después de anularla (más tarde lo normal es que ya
+  se haya cobrado bien). Es una venta nueva: verifica precio y stock al cobrar.
+- En Caja, elegir «Movimientos de caja» o «Cierres de caja» lleva la pantalla hasta esa lista.
+- Al editar una reserva, «Guardar cambios» la guarda en un paso si el importe no cambia. Si
+  cambia el precio, las personas o el fin de la estadía, primero muestra el importe para
+  confirmarlo. Las reservas nuevas y las salidas siempre lo muestran.
 - En Productos y stock, «Sumar stock» registra unidades recibidas por donación o
   ajuste de recuento. El historial conserva boca, motivo, cantidad y responsable.
   Mi AJB envía a sus administradores el recuento mensual de ajustes por predio.
@@ -367,6 +378,13 @@ pendiente. El descuento de haberes siempre queda pendiente de la departamental.
   venta del día D por N días ocupa hasta D+N). Avisa cuando quedan menos libres, pero no
   bloquea; sin unidades cargadas no hay tope. En las bocas sin la opción el alquiler se
   comporta como antes: exige stock y no lo descuenta.
+  - Con más de 12 alquileres, el panel primero ofrece qué se alquila («Cabañas», «Dormis»,
+    «Mesas»…) y después las tarifas de ese grupo. El grupo es la primera palabra del nombre,
+    sin distinguir mayúsculas, tildes ni plurales: no hay nada que configurar, pero conviene
+    empezar igual los nombres de lo mismo.
+  - En Gestión → Productos un alquiler lleva nombre, código, precio por día y, si se cuentan,
+    las unidades. No tiene costo ni margen. Para cargar un tarifario, «Crear y cargar otro»
+    deja el formulario listo con el código que sigue, y «Copiar» parte de uno ya cargado.
 - **Nota de la venta**: en esas bocas el cobro admite una nota (cabaña, parcela, quién
   retira) que sale en el ticket y se puede completar o corregir después desde el detalle
   de la venta (`POST /ventas/:id/nota`, auditado; no cambia importes).

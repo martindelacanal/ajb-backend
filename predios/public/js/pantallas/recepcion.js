@@ -814,29 +814,38 @@
         observaciones: obs.value
       };
     }
+    // Registrar un ingreso, un vehículo o una observación no cambia el precio: no hay importe que revisar.
+    function cambiaImporte(b, x) {
+      function documentos(personas) { return (personas || []).map(function (p) { return String(p.dni); }).sort().join(); }
+      return !!x.salida || !!Number(x.diferencia) || !!(x.cupon && !x.cupon.aplicado) || !!(x.fecha_fin && x.fecha_fin !== b.fecha_fin)
+        || documentos(b.personas) !== documentos(r.personas);
+    }
+    function guardarCotizado(b, x, salidaPersonas) {
+      return P.post("/recepcion/guardar", Object.assign({}, b, {
+        cotizacion_esperada: x.cotizacion_esperada, cuenta_esperada: x.cuenta, salida: salidaPersonas ? salidaPersonas.datos() : undefined
+      })).then(function (res) {
+        if (res.encolado) {
+          ir();
+          return;
+        }
+        P.aviso(res.mensaje, "ok");
+        var ingresoNuevo = b.personas.some(function (p) {
+          return p.entrada && !(r.personas || []).some(function (a) { return String(a.dni) === String(p.dni) && a.entrada; });
+        });
+        P.ruta.ir("/recepcion/" + res.id + (checkout ? "?salida=1" + (res.comprobante ? "&comprobante=" + res.comprobante.id : "") : ingresoNuevo ? "?ingreso=1" : ""));
+      });
+    }
     function pintarCotizacion(b, x, enfocar) {
       cotizacion = { cuerpo: b, resultado: x };
       var salidaPersonas = x.salida ? liquidacionSalida(x.salida, ajustesSalida) : null;
-      var confirmar = btn(x.salida ? "Confirmar salida" : r.id ? "Guardar cambios" : "Crear reserva aprobada", function () {
+      var confirmar = btn(x.salida ? "Confirmar salida" : r.id ? "Guardar con este importe" : "Crear reserva aprobada", function () {
         var nuevo = cuerpo();
         if (JSON.stringify(nuevo) !== JSON.stringify(b)) {
           cotizacion = null;
           P.vaciar(pre);
-          throw Error("Cambiaste el formulario. Revisá el importe de nuevo.");
+          throw Error(enUnPaso ? "Cambiaste algo después de ver el importe. Tocá «Guardar cambios» otra vez." : "Cambiaste el formulario. Revisá el importe de nuevo.");
         }
-        return P.post("/recepcion/guardar", Object.assign({}, b, {
-          cotizacion_esperada: x.cotizacion_esperada, cuenta_esperada: x.cuenta, salida: salidaPersonas ? salidaPersonas.datos() : undefined
-        })).then(function (res) {
-          if (res.encolado) {
-            ir();
-            return;
-          }
-          P.aviso(res.mensaje, "ok");
-          var ingresoNuevo = b.personas.some(function (p) {
-            return p.entrada && !(r.personas || []).some(function (a) { return String(a.dni) === String(p.dni) && a.entrada; });
-          });
-          P.ruta.ir("/recepcion/" + res.id + (checkout ? "?salida=1" + (res.comprobante ? "&comprobante=" + res.comprobante.id : "") : ingresoNuevo ? "?ingreso=1" : ""));
-        });
+        return guardarCotizado(b, x, salidaPersonas);
       }, "primario", { icono: "check" });
       var saldo = Object.assign({}, cuenta || {}, x.cuenta || {});
       if (cuenta && cuenta.movimientos) saldo.movimientos = cuenta.movimientos;
@@ -868,13 +877,16 @@
         h("div.rec-pie-acciones", confirmar)));
       if (enfocar) confirmar.focus();
     }
-    var guardar = btn("Revisar importe", function () {
+    var enUnPaso = !!r.id && !checkout;
+    var guardar = btn(enUnPaso ? "Guardar cambios" : "Revisar importe", function () {
       var b = cuerpo();
       return P.post("/recepcion/cotizar", b).then(function (x) {
         ajustesSalida = {};
+        if (enUnPaso && !cambiaImporte(b, x) && JSON.stringify(cuerpo()) === JSON.stringify(b)) return guardarCotizado(b, x);
         pintarCotizacion(b, x, true);
+        if (enUnPaso) P.aviso("Todavía no se guardó. Revisá el importe y confirmá.", "info", 7000);
       });
-    }, "primario");
+    }, "primario", enUnPaso ? { icono: "check" } : null);
     var gExtra = grupo("Alquileres y compras", "Un alquiler se cobra por unidad y por día, incluidos el primero y el último. Una compra se cobra una vez por unidad.", cargos);
     var contingente = h("div.rec-grid", P.campo("Integrantes (con responsables)", cantidad), P.campo("Entidad (opcional)", entidad));
     function modalidad(conservarFechas) {
@@ -904,7 +916,7 @@
       volver: r.id ? ["Reserva T-" + r.id, "/recepcion/" + r.id] : ["Reservas y estadías", "/recepcion"],
       subtitulo: checkout ? "Elegí quién sale. Al revisar el importe vas a ver la liquidación, qué hacer con el saldo y con el vehículo." : editarFechas ?
         "Elegí una fecha de salida para cada persona que tenga días distintos a los de la reserva." :
-        r.id ? (r.titular_nombre ? r.titular_nombre + " · " : "") + "Revisá el importe antes de guardar los cambios." : "La reserva queda aprobada al confirmarla."
+        r.id ? (r.titular_nombre ? r.titular_nombre + " · " : "") + "Si cambia el importe, lo vas a ver antes de guardar." : "La reserva queda aprobada al confirmarla."
     }));
     if (checkout && vencida(r) && (r.tipo === "PASA_EL_DIA" || r.bloque_fecha_id)) c.appendChild(
       P.mensaje("La salida tardía de esta reserva conserva las fechas y el precio de alojamiento acordados.", "info"));

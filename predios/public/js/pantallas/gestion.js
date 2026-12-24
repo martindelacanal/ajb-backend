@@ -13,9 +13,13 @@
     VENTA_DIRECTA: "Se vende tal cual y descuenta stock de la boca.",
     VENTA_COMPUESTA: "Descuenta las porciones de esta boca o, si elegís un insumo base, la fracción estimada que usa cada porción.",
     USO_INTERNO: "Insumos del predio (limpieza, oficina): no se venden.",
-    ALQUILER: "Se alquila y vuelve (cabañas, dormis, acampes, sillas). En las bocas con «Alquileres por día», como Recepción, se cobra por cantidad y días sin exigir stock: el que le cargues ahí sólo indica cuántas unidades hay. En las demás se cobra por unidad, sin descontar stock.",
+    ALQUILER: "Cabañas, dormis, acampes, sillas: en Recepción se cobra por cantidad y por días.",
   };
   var OPCIONES_BOCA = ["transferencia", "dividir", "alquileres"];
+  // Los códigos propios son números cortos y correlativos; uno de barras no tiene «siguiente».
+  function codigoSiguiente(codigo) {
+    return /^\d{1,6}$/.test(codigo || "") ? String(Number(codigo) + 1).padStart(String(codigo).length, "0") : "";
+  }
   // Igual que en el servidor: una boca llamada «Recepción» arranca con las tres opciones.
   function opcionesPorNombre(texto) {
     var recepcion = /recepcion/.test(String(texto || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase());
@@ -175,7 +179,8 @@
     return b;
   }
 
-  P.formProducto = function (base, alGuardar, alEliminar, reanudar) {
+  // `enSerie` ofrece cargar otro al terminar: para una lista de productos o un tarifario.
+  P.formProducto = function (base, alGuardar, alEliminar, reanudar, enSerie) {
     base = base || {};
     var editar = !!base.id;
     var cargar = editar ? P.get("/productos/" + base.id) : P.opciones("bocas", true);
@@ -187,12 +192,26 @@
       });
       var nombre = P.input({ valor: p.nombre, max: 160, placeholder: "Ej.: Agua mineral 500 ml" });
       var codigo = P.input({ valor: p.codigo, max: 60, placeholder: "Escaneá o escribí el código si lo tiene" });
-      codigo.addEventListener("keydown", function (ev) { if (ev.key === "Enter") { ev.preventDefault(); compra.focus(); } });
+      codigo.addEventListener("keydown", function (ev) { if (ev.key === "Enter") { ev.preventDefault(); (esAlquiler() ? precioDia : compra).focus(); } });
       var compra = P.dinero({ valor: valorEditable(p.precio_compra) });
       var margen = P.input({ inputmode: "decimal", valor: valorEditable(p.margen), placeholder: "0" });
       margen.style.textAlign = "right";
       var venta = P.dinero({ soloLectura: true });
-      var manual = P.check("Fijar el precio de venta a mano", false);
+      // Al copiar un producto con el precio puesto a mano, el nuevo arranca con ese mismo precio.
+      var manual = P.check("Fijar el precio de venta a mano", !editar && p.precio_venta != null && p.destino !== "ALQUILER"
+        && P.precioDeVenta(p.precio_compra, p.margen) !== Number(p.precio_venta));
+      // Un alquiler no se compra ni lleva margen: tiene un precio por día y nada más.
+      var precioDia = P.dinero({ valor: valorEditable(p.precio_venta) });
+      var ayudaDia = h("span");
+      var precioDiaIntervenido = false;
+      function mostrarPrecioDia() {
+        var importe = P.importeDe(precioDia.value);
+        var enCaja = Number.isFinite(importe) ? P.precioDeVenta(importe) : null;
+        ayudaDia.textContent = enCaja && enCaja !== importe ? "En la caja se cobra " + P.f.pesos(enCaja) + ": los precios se redondean a $100."
+          : "Se multiplica por la cantidad y por los días al cobrar.";
+      }
+      precioDia.addEventListener("input", function () { precioDiaIntervenido = true; mostrarPrecioDia(); });
+      mostrarPrecioDia();
       var ayudaVenta = h("span", "Redondeado hacia arriba a $100.");
       var precioIntervenido = false;
       var destino = P.select(DESTINOS, p.destino || "VENTA_DIRECTA");
@@ -217,8 +236,28 @@
       });
       ayudaPlu.textContent = P.balanza.pluDeCodigo(p.codigo) ? "Código del producto: " + p.codigo + "." : "El número con el que está cargado en la balanza.";
       var ayudaDestino = h("span.campo-ayuda", AYUDA_DESTINO[destino.value]);
+      var ayudaCantidad = h("span"), ayudaBoca = h("span");
       var zonaReceta = h("div.columna"), insumo, rendimiento;
       var recetaInicial = p.receta;
+      function esAlquiler() { return destino.value === "ALQUILER"; }
+      var sinAlquiler = [], soloAlquiler = [], armado = false;
+      // El formulario muestra sólo lo que ese producto necesita.
+      function configurarDestino() {
+        var alquiler = esAlquiler();
+        soloAlquiler.forEach(function (x) { x.hidden = !alquiler; });
+        sinAlquiler.forEach(function (x) { x.hidden = alquiler; });
+        ayudaCantidad.textContent = editar ? "Si la cambiás, queda registrado como ajuste manual."
+          : alquiler ? "Cuántas unidades hay. Si no las contás, dejá 0: se alquila igual." : "Stock con el que arranca.";
+        ayudaBoca.textContent = alquiler ? "La que lo alquila."
+          : "Normalmente la que recibe las compras. Si elegís otra, el stock queda ahí directo, sin traspaso.";
+        if (!armado) return;
+        zonaAviso.hidden = alquiler || !perecedero.input.checked;
+        if (!editar && alquiler && !bocaIntervenida) {
+          // Las unidades de un alquiler se cuentan en la boca que lo alquila.
+          var recepcion = bocasConStock.filter(function (b) { return opcionesPorNombre(b.texto).alquileres; })[0];
+          if (recepcion) bocaStock.value = String(recepcion.valor);
+        }
+      }
       function configurarPorcion() {
         ayudaDestino.textContent = AYUDA_DESTINO[destino.value];
         zonaReceta.hidden = destino.value !== "VENTA_COMPUESTA";
@@ -238,7 +277,11 @@
         zonaReceta.appendChild(h("div.grilla.grilla-2", P.campo("Insumo base", insumo.el, { ayuda: "Sin insumo se descuenta una porción del stock propio." }),
           P.campo("Porciones por unidad de insumo", h("div", rendimiento, ayuda))));
       }
-      destino.addEventListener("change", configurarPorcion);
+      destino.addEventListener("change", function () {
+        if (esAlquiler() && !precioDiaIntervenido) { precioDia.value = venta.value; mostrarPrecioDia(); }
+        configurarPorcion();
+        configurarDestino();
+      });
       configurarPorcion();
       var cantidad = P.input({ inputmode: "decimal", valor: editar ? valorEditable(stockAlmacenDe(detalle)) : "0" });
       cantidad.style.textAlign = "right";
@@ -248,6 +291,8 @@
       var bocasConStock = editar ? [] : datos.filter(function (b) { return b.es_origen || b.es_almacen; });
       var bocaStock = editar ? null : P.select(bocasConStock.map(function (b) { return { valor: b.valor, texto: b.texto + (b.es_almacen ? " (recibe las compras)" : "") }; }),
         almacenInicial ? almacenInicial.valor : (bocasConStock[0] ? bocasConStock[0].valor : ""));
+      var bocaIntervenida = false;
+      if (bocaStock) bocaStock.addEventListener("change", function () { bocaIntervenida = true; });
       var perecedero = P.check("Es perecedero", Number(p.perecedero) === 1, null, function (v) {
         zonaVence.hidden = !v;
         zonaAviso.hidden = !v;
@@ -309,20 +354,24 @@
         actualizarPorBoca();
       } else calcular();
 
+      var filaUnidad = h("div.grilla.grilla-2", P.campo("Se vende", unidad, { ayuda: "Por peso: stock, compras y traspasos en kilos; en la caja se escanea la etiqueta de la balanza o se escribe el peso." }), zonaPlu);
+      var filaCompra = h("div.grilla.grilla-2",
+        P.campo("Precio de compra", h("div.campo-con-prefijo", h("span", "$"), sufijosPorKilo[0], compra)),
+        P.campo("Margen de utilidad (%)", margen));
+      var filaVenta = h("div.grilla.grilla-2.producto-venta", manual,
+        P.campo("Precio de venta", h("div.campo-con-prefijo", h("span", "$"), sufijosPorKilo[1], venta), { ayuda: ayudaVenta }));
+      var campoMinimo = P.campo("Stock mínimo para avisos", minimo, { ayuda: "Avisa a Supervisión de la boca y a Administración cuando el stock queda por debajo de esta cantidad (los cajeros no reciben el aviso). Con 0, no se generan avisos de stock mínimo." });
+      var campoPrecioDia = P.campo("Precio por día", h("div.campo-con-prefijo", h("span", "$"), precioDia), { requerido: true, ayuda: ayudaDia });
+      sinAlquiler.push(filaUnidad, filaCompra, filaVenta, filaCaducidad, campoMinimo);
+      soloAlquiler.push(campoPrecioDia);
       var formulario = h("div.columna",
         h("div.grilla.grilla-2", P.campo("Nombre", nombre, { requerido: true }), P.campo("Código de barras o interno (opcional)", codigo)),
-        h("div.grilla.grilla-2", P.campo("Se vende", unidad, { ayuda: "Por peso: stock, compras y traspasos en kilos; en la caja se escanea la etiqueta de la balanza o se escribe el peso." }), zonaPlu),
-        h("div.grilla.grilla-2", P.campo("Destino del producto", h("div", destino, ayudaDestino)),
-          P.campo(editar ? "Cantidad en " + nombreAlmacenDe(detalle) + " (ajuste)" : "Cantidad inicial", cantidad, { ayuda: editar ? "Si la cambiás, queda registrado como ajuste manual." : "Stock con el que arranca. Un alquiler por día puede quedar en 0." })),
-        editar ? null : P.campo("Boca donde queda la cantidad inicial", bocaStock, { ayuda: "Normalmente la que recibe las compras. Elegí otra (por ejemplo, Recepción) para cargarle el stock directo, sin traspaso." }),
+        filaUnidad,
+        h("div.grilla.grilla-2", P.campo("Destino del producto", h("div", destino, ayudaDestino)), campoPrecioDia,
+          P.campo(editar ? "Cantidad en " + nombreAlmacenDe(detalle) + " (ajuste)" : "Cantidad inicial", cantidad, { ayuda: ayudaCantidad }),
+          editar ? null : P.campo("Boca donde queda la cantidad inicial", bocaStock, { ayuda: ayudaBoca })),
         zonaReceta,
-        h("div.grilla.grilla-2",
-          P.campo("Precio de compra", h("div.campo-con-prefijo", h("span", "$"), sufijosPorKilo[0], compra)),
-          P.campo("Margen de utilidad (%)", margen)),
-        h("div.grilla.grilla-2.producto-venta", manual,
-          P.campo("Precio de venta", h("div.campo-con-prefijo", h("span", "$"), sufijosPorKilo[1], venta), { ayuda: ayudaVenta })),
-        filaCaducidad, zonaAviso,
-        P.campo("Stock mínimo para avisos", minimo, { ayuda: "Avisa a Supervisión de la boca y a Administración cuando el stock queda por debajo de esta cantidad (los cajeros no reciben el aviso). Con 0, no se generan avisos de stock mínimo." }),
+        filaCompra, filaVenta, filaCaducidad, zonaAviso, campoMinimo,
         editar ? activo : null);
       configurarUnidad();
 
@@ -362,77 +411,104 @@
           h("p.texto-3.chico", { style: { margin: 0 } }, "Creado el " + (creacion || "—") + (modificacion && modificacion !== creacion ? " · Modificado el " + modificacion : "")));
       } else {
         desplegableBocas = h("details.precios-nuevo", h("summary", "Precios por boca"), panelBocas);
+        sinAlquiler.push(desplegableBocas);
         contenido = h("div.columna", formulario, desplegableBocas);
       }
+      armado = true;
+      configurarDestino();
+      // Los datos que se repiten de un producto al siguiente: qué es y, si el código es propio, el que sigue.
+      function abrirOtro(base) {
+        base.codigo = codigoSiguiente(codigo.value.trim());
+        return P.formProducto(base, alGuardar, null, reanudar ? Object.assign({}, reanudar, { datos: base }) : null, enSerie);
+      }
+      function copiar() {
+        m.cerrar();
+        abrirOtro({ copia_de: p.nombre, nombre: p.nombre, destino: p.destino, unidad: p.unidad, margen: p.margen, precio_compra: p.precio_compra, precio_venta: Number(p.precio_venta) });
+      }
       var m = P.modal({
-        titulo: editar ? p.nombre : "Nuevo producto", subtitulo: editar ? "ID " + p.id + (p.codigo ? " · Código " + p.codigo : "") : null,
+        titulo: editar ? p.nombre : "Nuevo producto",
+        subtitulo: editar ? "ID " + p.id + (p.codigo ? " · Código " + p.codigo : "") : p.copia_de ? "Copia de «" + p.copia_de + "». Cambiá el nombre y lo que haga falta." : null,
         ancho: "ancha", contenido: contenido, reanudar: reanudar,
         acciones: [editar && alEliminar ? botonEliminar("productos", p.id, function () { return m; }, alEliminar) : null,
-          P.btn("Cancelar", { onclick: function () { m.cerrar(); } }), P.btn(editar ? "Guardar cambios" : "Crear producto", { tipo: "primario", icono: "check", onclick: function (ev) {
-          if (!porcentajeValido(porcentajeOpcional(margen))) { mostrarPanel("datos"); marcarMargenInvalido(margen); return; }
-          var invalido = preciosBoca.find(function (f) { return !porcentajeValido(porcentajeOpcional(f.input)); });
-          if (invalido) {
-            mostrarPanel("bocas");
-            marcarMargenInvalido(invalido.input); return;
-          }
-          var compraIngresada = P.importeDe(compra.value), manualIngresado = P.importeDe(venta.value);
-          if ((compra.value.trim() && !Number.isFinite(compraIngresada)) || (manual.input.checked && !Number.isFinite(manualIngresado))) {
-            mostrarPanel("datos");
-            (compra.value.trim() && !Number.isFinite(compraIngresada) ? compra : venta).focus();
-            P.aviso("Revisá el precio ingresado. Usá un importe con hasta dos decimales.", "error"); return;
-          }
-          var medida = unidad.valor() === "KG" ? "KG" : null;
-          var minimoIngresado = minimo.value.trim() ? P.cantidadDe(minimo.value, medida) : 0;
-          var stockIngresado = cantidad.value.trim() ? P.cantidadDe(cantidad.value, medida) : 0;
-          var cantidadInvalida = !Number.isFinite(minimoIngresado) ? minimo : !Number.isFinite(stockIngresado) ? cantidad : null;
-          if (cantidadInvalida) {
-            mostrarPanel("datos"); cantidadInvalida.classList.add("invalido"); cantidadInvalida.focus();
-            P.aviso("Revisá la cantidad ingresada.", "error"); return;
-          }
-          var cuerpo = {
-            nombre: nombre.value, codigo: codigo.value.trim() || null, precio_compra: compraIngresada || 0, margen: porcentajeOpcional(margen) || 0,
-            destino: destino.value, perecedero: perecedero.input.checked, fecha_caducidad: perecedero.input.checked ? vence.value || null : null,
-            dias_aviso_vencimiento: perecedero.input.checked ? diasAviso.value || null : null,
-            stock_minimo: minimoIngresado, cantidad_almacen: stockIngresado,
-            precio_venta_manual: manual.input.checked ? P.precioDeVenta(manualIngresado) : null,
-          };
-          // La unidad viaja sólo si cambió: así una edición común no espera a una notebook sin actualizar.
-          if (!editar || unidad.valor() !== (p.unidad === "KG" ? "KG" : "U")) cuerpo.unidad = unidad.valor() === "KG" ? "KG" : null;
-          if (destino.value === "VENTA_COMPUESTA") {
-            if (insumo.input.value.trim() && !insumo.valor()) { mostrarPanel("datos"); insumo.foco(); P.aviso("Elegí el insumo de la lista", "error"); return; }
-            var elegido = insumo.valor(), rinde = Number(rendimiento.value);
-            if (elegido && (!Number.isInteger(rinde) || rinde < 1 || rinde > 1000)) {
-              mostrarPanel("datos"); rendimiento.focus(); P.aviso("Ingresá entre 1 y 1000 porciones por unidad.", "error"); return;
-            }
-            if (!elegido && rendimiento.value.trim()) { mostrarPanel("datos"); insumo.foco(); P.aviso("Elegí el insumo al que corresponde este rendimiento.", "error"); return; }
-            if (Number(elegido) !== Number((recetaInicial && recetaInicial.insumo_id) || 0) || (elegido && rinde !== Number(recetaInicial && recetaInicial.rendimiento))) {
-              cuerpo.receta = elegido ? { insumo_id: Number(elegido), rendimiento: rinde } : null;
-            }
-          }
-          if (margenesEditados) cuerpo.margenes_boca = preciosBoca.filter(function (f) { return f.input.value.trim() !== ""; }).map(function (f) {
-            return { boca_id: f.boca.boca_id, margen: porcentajeOpcional(f.input) };
-          });
-          if (editar) {
-            cuerpo.activo = activo.input.checked;
-            if (stockIngresado === stockAlmacenDe(detalle)) delete cuerpo.cantidad_almacen;
-            // Guardar nombre, stock u otros datos no debe cambiar un precio ya fijado.
-            if (!precioIntervenido) { delete cuerpo.precio_compra; delete cuerpo.margen; delete cuerpo.precio_venta_manual; }
-          }
-          // La boca viaja sólo si no es la que recibe las compras: así un alta común no espera a una notebook sin actualizar.
-          if (!editar && cuerpo.cantidad_almacen > 0 && bocaStock.value && !(almacenInicial && Number(bocaStock.value) === Number(almacenInicial.valor))) {
-            cuerpo.boca_stock_id = Number(bocaStock.value);
-          }
-          if (!cuerpo.nombre.trim()) { mostrarPanel("datos"); nombre.classList.add("invalido"); nombre.focus(); return; }
-          P.ejecutar(ev.currentTarget, function () {
-            return (editar ? P.put("/productos/" + p.id, cuerpo) : P.post("/productos", cuerpo)).then(function (r) {
-              if (!r.encolado) P.aviso(r.mensaje, "ok");
-              P.olvidarOpciones();
-              m.cerrar();
-              if (alGuardar) alGuardar({ id: r.id || p.id, nombre: cuerpo.nombre, codigo: cuerpo.codigo });
-            });
-          }).catch(function () {});
-        } })],
+          P.btn("Cancelar", { onclick: function () { m.cerrar(); } }),
+          !enSerie ? null : editar ? P.btn("Copiar", { tipo: "secundario", icono: "mas", onclick: copiar })
+            : P.btn("Crear y cargar otro", { tipo: "secundario", icono: "mas", onclick: function (ev) { guardar(ev, true); } }),
+          P.btn(editar ? "Guardar cambios" : "Crear producto", { tipo: "primario", icono: "check", onclick: function (ev) { guardar(ev, false); } })],
       });
+      function guardar(ev, otro) {
+        var alquiler = esAlquiler();
+        var porDia = alquiler ? P.importeDe(precioDia.value) : null;
+        if (alquiler && !(porDia > 0)) {
+          mostrarPanel("datos"); precioDia.classList.add("invalido"); precioDia.focus();
+          P.aviso("Ingresá el precio por día.", "error"); return;
+        }
+        if (!alquiler && !porcentajeValido(porcentajeOpcional(margen))) { mostrarPanel("datos"); marcarMargenInvalido(margen); return; }
+        var invalido = preciosBoca.find(function (f) { return !porcentajeValido(porcentajeOpcional(f.input)); });
+        if (invalido) {
+          mostrarPanel("bocas");
+          marcarMargenInvalido(invalido.input); return;
+        }
+        var compraIngresada = P.importeDe(compra.value), manualIngresado = P.importeDe(venta.value);
+        if (!alquiler && ((compra.value.trim() && !Number.isFinite(compraIngresada)) || (manual.input.checked && !Number.isFinite(manualIngresado)))) {
+          mostrarPanel("datos");
+          (compra.value.trim() && !Number.isFinite(compraIngresada) ? compra : venta).focus();
+          P.aviso("Revisá el precio ingresado. Usá un importe con hasta dos decimales.", "error"); return;
+        }
+        var medida = !alquiler && unidad.valor() === "KG" ? "KG" : null;
+        var minimoIngresado = minimo.value.trim() ? P.cantidadDe(minimo.value, medida) : 0;
+        var stockIngresado = cantidad.value.trim() ? P.cantidadDe(cantidad.value, medida) : 0;
+        var cantidadInvalida = !Number.isFinite(minimoIngresado) ? minimo : !Number.isFinite(stockIngresado) ? cantidad : null;
+        if (cantidadInvalida) {
+          mostrarPanel("datos"); cantidadInvalida.classList.add("invalido"); cantidadInvalida.focus();
+          P.aviso("Revisá la cantidad ingresada.", "error"); return;
+        }
+        var cuerpo = {
+          nombre: nombre.value, codigo: codigo.value.trim() || null, precio_compra: compraIngresada || 0, margen: porcentajeOpcional(margen) || 0,
+          destino: destino.value, perecedero: perecedero.input.checked, fecha_caducidad: perecedero.input.checked ? vence.value || null : null,
+          dias_aviso_vencimiento: perecedero.input.checked ? diasAviso.value || null : null,
+          stock_minimo: minimoIngresado, cantidad_almacen: stockIngresado,
+          precio_venta_manual: manual.input.checked ? P.precioDeVenta(manualIngresado) : null,
+        };
+        // Sin costo ni margen, el precio por día es el mismo en todas las bocas.
+        if (alquiler) Object.assign(cuerpo, { precio_compra: 0, margen: 0, precio_venta_manual: P.precioDeVenta(porDia),
+          perecedero: false, fecha_caducidad: null, dias_aviso_vencimiento: null });
+        // La unidad viaja sólo si cambió: así una edición común no espera a una notebook sin actualizar.
+        if (!editar || medida !== (p.unidad === "KG" ? "KG" : null)) cuerpo.unidad = medida;
+        if (destino.value === "VENTA_COMPUESTA") {
+          if (insumo.input.value.trim() && !insumo.valor()) { mostrarPanel("datos"); insumo.foco(); P.aviso("Elegí el insumo de la lista", "error"); return; }
+          var elegido = insumo.valor(), rinde = Number(rendimiento.value);
+          if (elegido && (!Number.isInteger(rinde) || rinde < 1 || rinde > 1000)) {
+            mostrarPanel("datos"); rendimiento.focus(); P.aviso("Ingresá entre 1 y 1000 porciones por unidad.", "error"); return;
+          }
+          if (!elegido && rendimiento.value.trim()) { mostrarPanel("datos"); insumo.foco(); P.aviso("Elegí el insumo al que corresponde este rendimiento.", "error"); return; }
+          if (Number(elegido) !== Number((recetaInicial && recetaInicial.insumo_id) || 0) || (elegido && rinde !== Number(recetaInicial && recetaInicial.rendimiento))) {
+            cuerpo.receta = elegido ? { insumo_id: Number(elegido), rendimiento: rinde } : null;
+          }
+        }
+        if (margenesEditados) cuerpo.margenes_boca = preciosBoca.filter(function (f) { return f.input.value.trim() !== ""; }).map(function (f) {
+          return { boca_id: f.boca.boca_id, margen: porcentajeOpcional(f.input) };
+        });
+        if (editar) {
+          cuerpo.activo = activo.input.checked;
+          if (stockIngresado === stockAlmacenDe(detalle)) delete cuerpo.cantidad_almacen;
+          // Guardar nombre, stock u otros datos no debe cambiar un precio ya fijado.
+          if (!(alquiler ? precioDiaIntervenido : precioIntervenido)) { delete cuerpo.precio_compra; delete cuerpo.margen; delete cuerpo.precio_venta_manual; }
+        }
+        // La boca viaja sólo si no es la que recibe las compras: así un alta común no espera a una notebook sin actualizar.
+        if (!editar && cuerpo.cantidad_almacen > 0 && bocaStock.value && !(almacenInicial && Number(bocaStock.value) === Number(almacenInicial.valor))) {
+          cuerpo.boca_stock_id = Number(bocaStock.value);
+        }
+        if (!cuerpo.nombre.trim()) { mostrarPanel("datos"); nombre.classList.add("invalido"); nombre.focus(); return; }
+        P.ejecutar(ev.currentTarget, function () {
+          return (editar ? P.put("/productos/" + p.id, cuerpo) : P.post("/productos", cuerpo)).then(function (r) {
+            if (!r.encolado) P.aviso(r.mensaje, "ok");
+            P.olvidarOpciones();
+            m.cerrar();
+            if (alGuardar) alGuardar({ id: r.id || p.id, nombre: cuerpo.nombre, codigo: cuerpo.codigo });
+            if (otro) return abrirOtro({ destino: destino.value, unidad: medida, margen: cuerpo.margen || undefined });
+          });
+        }).catch(function () {});
+      }
       return m;
     }).catch(P.error);
   };
@@ -444,7 +520,7 @@
     P.solapasGestion(c, "/gestion/productos");
     function recargar() { tabla.recargar(); }
     function abrirProducto(base) {
-      return P.formProducto(base, recargar, base.id ? recargar : null, { id: "gestion-producto", datos: base });
+      return P.formProducto(base, recargar, base.id ? recargar : null, { id: "gestion-producto", datos: base }, true);
     }
     var tabla = P.tabla({
       listado: "productos",

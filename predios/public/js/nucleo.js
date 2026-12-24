@@ -508,10 +508,12 @@
   };
 
   // ------------------------------------------------------------------ avisos
-  P.aviso = function (texto, tipo, duracion) {
+  // `accion` ({ texto, onclick }) suma un botón al aviso, para resolverlo ahí mismo.
+  P.aviso = function (texto, tipo, duracion, accion) {
     var cont = document.getElementById("avisos");
     var icono = tipo === "ok" ? "check" : tipo === "error" ? "alerta" : tipo === "cola" ? "reloj" : "info";
-    var el = P.h("div.aviso" + (tipo ? ".aviso-" + tipo : ""), P.icono(icono), P.h("div", P.f.sinCorte(texto)),
+    var el = P.h("div.aviso" + (tipo ? ".aviso-" + tipo : ""), P.icono(icono), P.h("div", P.f.sinCorte(texto),
+      accion ? P.h("div", P.h("button.aviso-accion", { type: "button", onclick: function () { cerrar(); accion.onclick(); } }, accion.texto)) : null),
       P.h("button.aviso-cerrar", { type: "button", "aria-label": "Cerrar", onclick: function () { cerrar(); } }, "×"));
     function cerrar() { el.classList.add("saliendo"); setTimeout(function () { el.remove(); }, 220); }
     cont.appendChild(el);

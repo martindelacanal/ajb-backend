@@ -174,6 +174,11 @@
     if (a.solicitudes_recibir) items.push({ texto: P.f.cuantos(a.solicitudes_recibir, "solicitud", "solicitudes") + " para recibir", icono: "recibir", accion: function () { P.ruta.ir(P.puedeGestionarCajas() ? "/gestion/solicitudes" : "/solicitudes"); } });
     if (a.vencimientos) items.push({ texto: P.f.cuantos(a.vencimientos, "producto vencido", "productos vencidos") + " o por vencer", icono: "reloj", accion: function () { P.cache["tabla:productos"] = { filtros: { vencimiento: "aviso" } }; P.ruta.ir("/gestion/productos"); } });
     if (a.stock_negativo) items.push({ texto: P.f.cuantos(a.stock_negativo, "producto", "productos") + " con stock negativo en alguna boca", icono: "alerta", accion: function () { P.cache["tabla:stock"] = { filtros: { estado: "negativo" } }; P.ruta.ir("/gestion/stock"); } });
+    (a.mis_permisos || []).filter(function (p) { return p.tipo === "ANULAR_VENTA"; }).forEach(function (p) {
+      items.push({ texto: p.estado === "PENDIENTE" ? "Esperando que autoricen anular la venta N° " + p.referencia_id
+        : p.estado === "RECHAZADO" ? "No autorizaron anular la venta N° " + p.referencia_id : "Venta N° " + p.referencia_id + " anulada",
+      icono: p.estado === "PENDIENTE" ? "reloj" : p.estado === "RECHAZADO" ? "alerta" : "check", accion: function () { P.verVenta(p.referencia_id); } });
+    });
     if (items[items.length - 1] === "-") items.pop();
     if (!items.length) items.push({ texto: "Todavía no hay notificaciones", icono: "check", accion: function () {} });
     items.push({ texto: "Ver historial de notificaciones", icono: "lista", accion: function () { P.ruta.ir("/notificaciones"); } });
@@ -308,6 +313,22 @@
     }).catch(function () {});
   }
 
+  // Quien pidió anular una venta se entera de la respuesta donde esté, sin ir a buscarla.
+  var CLAVE_PEDIDOS = "predio.anulaciones-pedidas";
+  function avisarAnulaciones(permisos) {
+    var esperaba = [], espera = [];
+    try { esperaba = JSON.parse(sessionStorage.getItem(CLAVE_PEDIDOS) || "[]"); } catch (e) { /* sin almacenamiento */ }
+    (permisos || []).forEach(function (p) {
+      if (p.tipo !== "ANULAR_VENTA") return;
+      if (p.estado === "PENDIENTE") { espera.push(p.id); return; }
+      if (esperaba.indexOf(p.id) < 0) return;
+      if (p.estado === "RECHAZADO") { P.aviso("No autorizaron anular la venta N° " + p.referencia_id + ": sigue cobrada.", "error", 15000); return; }
+      P.aviso("Venta N° " + p.referencia_id + " anulada." + (Number(p.devolver_efectivo) > 0 ? " Devolvé " + P.f.pesos(p.devolver_efectivo) + " en efectivo." : ""),
+        "ok", 25000, { texto: "Ver la venta", onclick: function () { P.verVenta(p.referencia_id); } });
+    });
+    try { sessionStorage.setItem(CLAVE_PEDIDOS, JSON.stringify(espera)); } catch (e) { /* sin almacenamiento */ }
+  }
+
   function consultarAvisos() {
     if (!P.estado.sesion) return;
     var turnoAlConsultar = P.puesto() && P.puesto().turno_id;
@@ -321,6 +342,7 @@
       var antes = P.estado.avisos;
       P.estado.avisos = a;
       pintarContadores();
+      avisarAnulaciones(a.mis_permisos);
       if (a.notificaciones && a.notificaciones.length) {
         var aviso = a.notificaciones[0];
         if (aviso.id > ultimoAvisoVisto) {
