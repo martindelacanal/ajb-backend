@@ -160,6 +160,10 @@ function prepararOrden(actor, ruta, cuerpo, cuenta) {
   // Anular un cierre para hacerlo de nuevo. Una notebook con esta versión también conoce
   // las cuentas de Supervisión, así que alcanza con esta capacidad.
   if (/^\/caja\/cierres\/\d+\/anular$/.test(ruta)) actor.capacidad = "cierre-anular-v1";
+  // Una notebook anterior ignoraría la casilla, incluso al revocar el permiso.
+  if (ruta === "/envios" || (/^\/usuarios(?:\/\d+)?\/?$/.test(ruta) && datos.puede_enviar_mercaderia !== undefined)) {
+    actor.capacidad = "envios-almacen-v1";
+  }
   for (const secreto of ["clave", "admin_usuario", "admin_password"]) delete datos[secreto];
   if (ruta === "/sesion/clave") {
     actor.hash_clave_validada = clavesUsuario.hashDeCambio(cuenta, String(datos.actual || ""), datos.nueva);
@@ -507,6 +511,7 @@ function crearRouterAdmin() {
         comandos_conteo: serializadas.filter(c => c.actor?.capacidad === "conteo-balanza-v1"),
         comandos_recepcion_boca: serializadas.filter(c => c.actor?.capacidad === "recepcion-boca-v1"),
         comandos_cierre_anular: serializadas.filter(c => c.actor?.capacidad === "cierre-anular-v1"),
+        comandos_envios: serializadas.filter(c => c.actor?.capacidad === "envios-almacen-v1"),
       };
       if (req.query.codigo === "1") {
         const paquete = C.paqueteCodigo();
@@ -738,6 +743,7 @@ function crearRouterSync() {
              AND (? = 1 OR COALESCE(JSON_UNQUOTE(JSON_EXTRACT(actor, '$.capacidad')), '') <> 'conteo-balanza-v1')
              AND (? = 1 OR COALESCE(JSON_UNQUOTE(JSON_EXTRACT(actor, '$.capacidad')), '') <> 'recepcion-boca-v1')
              AND (? = 1 OR COALESCE(JSON_UNQUOTE(JSON_EXTRACT(actor, '$.capacidad')), '') <> 'cierre-anular-v1')
+             AND (? = 1 OR COALESCE(JSON_UNQUOTE(JSON_EXTRACT(actor, '$.capacidad')), '') <> 'envios-almacen-v1')
            ORDER BY id LIMIT 20`, [p.id, capacidades.includes("cuentas-predio-v1") ? 1 : 0,
              capacidades.includes("precios-boca-v1") ? 1 : 0, capacidades.includes("stock-predio-v2") ? 1 : 0,
              capacidades.includes("operacion-predio-v2") ? 1 : 0, capacidades.includes("recepcion-alquileres-v1") ? 1 : 0,
@@ -746,7 +752,7 @@ function crearRouterSync() {
              capacidades.includes("contable-v1") ? 1 : 0,
              capacidades.includes("caja-temporal-v1") ? 1 : 0, capacidades.includes("supervisor-predio-v1") ? 1 : 0,
              capacidades.includes("conteo-balanza-v1") ? 1 : 0, capacidades.includes("recepcion-boca-v1") ? 1 : 0,
-             capacidades.includes("cierre-anular-v1") ? 1 : 0]);
+             capacidades.includes("cierre-anular-v1") ? 1 : 0, capacidades.includes("envios-almacen-v1") ? 1 : 0]);
         if (filas.length) {
           await conexion.query(`UPDATE predio_comando SET estado = 'ENTREGADO', entregado_en = NOW(), intentos = intentos + 1 WHERE id IN (?)`, [filas.map(c => c.id)]);
         }

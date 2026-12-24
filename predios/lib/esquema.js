@@ -54,6 +54,7 @@ const TABLAS = {
       gestionar_reservas: "bool",
       puede_cerrar_caja: "bool!",
       puede_anular_ticket: "bool!",
+      puede_enviar_mercaderia: "bool!",
       debe_cambiar_clave: "bool!",
       password_hash: "str:200",
       activo: "bool",

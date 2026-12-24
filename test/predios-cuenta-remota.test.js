@@ -199,6 +199,9 @@ test("los comandos de anulación, caja y liquidación esperan una notebook con l
     // Anular un cierre para hacerlo de nuevo; completar uno temporal ya lo sabían hacer.
     ["/caja/cierres/12/anular", { modo: "CONTAR", motivo: "Contó mal", efectivo_contado: 100, revision: "abc" }, "cierre-anular-v1"],
     ["/caja/cierres/12/definitivo", { recibido_ventas: 100 }, "caja-temporal-v1"],
+    ["/envios", {}, "envios-almacen-v1"],
+    ["/usuarios", { rol: "CAJERO", puede_enviar_mercaderia: true }, "envios-almacen-v1"],
+    ["/usuarios", { rol: "CAJERO", puede_enviar_mercaderia: false }, "envios-almacen-v1"],
     // Sin esos datos, la misma pantalla no espera a la versión nueva.
     ["/bocas", { nombre: "Depósito", sentido: "AMBOS" }, "precios-boca-v1"]
   ]) {
@@ -277,6 +280,7 @@ test("el paquete de pendrive nunca lleva actores PREDIO, incluso si incluye una 
   s.db.conexion.prepare("INSERT INTO predio_comando(predio_id,tipo,metodo,ruta,actor) VALUES(1,'API','POST','/recepcion/guardar',?)").run(JSON.stringify({ general_id: 7, capacidad: "recepcion-salidas-v1" }));
   s.db.conexion.prepare("INSERT INTO predio_comando(predio_id,tipo,metodo,ruta,actor) VALUES(1,'API','POST','/ventas/1/nota',?)").run(JSON.stringify({ general_id: 7, capacidad: "recepcion-boca-v1" }));
   s.db.conexion.prepare("INSERT INTO predio_comando(predio_id,tipo,metodo,ruta,actor) VALUES(1,'API','POST','/caja/cierres/12/anular',?)").run(JSON.stringify({ general_id: 7, capacidad: "cierre-anular-v1" }));
+  s.db.conexion.prepare("INSERT INTO predio_comando(predio_id,tipo,metodo,ruta,actor) VALUES(1,'API','PUT','/usuarios/3',?)").run(JSON.stringify({ general_id: 7, capacidad: "envios-almacen-v1" }));
   t.mock.method(C, "armarMaestros", async (_db, _predio, opciones) => {
     assert.equal(opciones.admiteSalidas, false);
     return {};
@@ -295,6 +299,7 @@ test("el paquete de pendrive nunca lleva actores PREDIO, incluso si incluye una 
     assert.deepEqual(paquete.comandos_recepcion.map(c => c.ruta), ["/recepcion/adicionales"]);
     assert.deepEqual(paquete.comandos_recepcion_boca.map(c => c.ruta), ["/ventas/1/nota"]);
     assert.deepEqual(paquete.comandos_cierre_anular.map(c => c.ruta), ["/caja/cierres/12/anular"]);
+    assert.deepEqual(paquete.comandos_envios.map(c => c.ruta), ["/usuarios/3"]);
     assert.equal(paquete.comandos.length, 1); assert.equal(paquete.comandos[0].actor.general_id, 7);
     assert.equal(paquete.comandos.some(c => c.actor.tipo === "PREDIO"), false);
     assert.equal(!!paquete.codigo, conCodigo === "1");

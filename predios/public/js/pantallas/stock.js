@@ -17,13 +17,19 @@
     return (P.estado.sesion.puestos || []).some(function (p) { return p.es_almacen && p.es_origen; });
   }
 
+  function tienePermisoDeEnvio() {
+    var u = P.estado.sesion.usuario;
+    return u.rol === "CAJERO" && Number(u.puede_enviar_mercaderia) === 1;
+  }
+
   P.ayudaAlmacen = function () {
     if (P.estado.sesion.usuario.rol !== "CAJERO" || !tieneAlmacenDeOrigen()) return null;
+    if (tienePermisoDeEnvio()) return "Usá Enviar mercadería para despachar desde Almacén sin pedido previo. La boca de destino confirma la recepción.";
     return "Como Usuario de boca podés despachar pedidos en Solicitudes → Para despachar. Si falta el pedido, usá Pedir productos con autorización del administrador.";
   };
 
   P.botonEnviarMercaderia = function (alTerminar) {
-    if (!P.puedeGestionarCajas() || !tieneAlmacenDeOrigen()) return null;
+    if (!(P.puedeGestionarCajas() || tienePermisoDeEnvio()) || !tieneAlmacenDeOrigen()) return null;
     return P.btn("Enviar mercadería", { tipo: "primario", icono: "despachar", onclick: function () {
       P.formSolicitud("envio", alTerminar);
     } });
@@ -326,9 +332,10 @@
 
   P.ruta.registrar(/^\/solicitudes$/, function (c) {
     var v = null;
+    var enviar = P.botonEnviarMercaderia(function () { v.recargar(); });
     c.appendChild(h("div.pagina-cabecera",
       h("div", h("h1.titulo-pagina", "Solicitudes"), h("p.subtitulo", P.ayudaAlmacen() || "Pedidos de productos entre bocas. La boca de origen despacha y la de destino confirma que lo recibió.")),
-      h("div.pagina-acciones", P.btn("Pedir productos", { tipo: "primario", icono: "mas", onclick: function () { P.pedirProductos(function () { v.recargar(); }); } }))));
+      h("div.pagina-acciones", enviar, P.btn("Pedir productos", { tipo: enviar ? "secundario" : "primario", icono: "mas", onclick: function () { P.pedirProductos(function () { v.recargar(); }); } }))));
     v = P.vistaSolicitudes(c);
   }, { titulo: "Solicitudes" });
 

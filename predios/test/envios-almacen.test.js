@@ -41,7 +41,7 @@ test("Administración edita la cuenta existente y al ingresar conserva la contra
   await api.ejecutar({ ...await usuario(inicio.token), body: { actual: "Acceso-prueba-77", nueva: "Otra-prueba-881" } }, "POST", "/sesion/clave");
   const guardar = (rol, bocas) => api.ejecutar({ ...ctx, body: { ...datos, rol, bocas, activo: true } }, "PUT", "/usuarios/" + id);
   const acceso = async token => (await api.ejecutar(await usuario(token), "GET", "/avisos")).acceso;
-  assert.deepEqual(await acceso(inicio.token), { id, rol: "CAJERO", bocas: [1, 2], gestionar_reservas: false, puede_anular_ticket: false });
+  assert.deepEqual(await acceso(inicio.token), { id, rol: "CAJERO", bocas: [1, 2], gestionar_reservas: false, puede_anular_ticket: false, puede_enviar_mercaderia: false });
   await guardar("SUPERVISOR", [1, 2]);
   assert.equal((await acceso(inicio.token)).rol, "SUPERVISOR");
   const r = await login("Otra-prueba-881");
@@ -107,7 +107,84 @@ test("un envío descuenta sólo Almacén y cada renglón lo recibe una sola vez 
   assert.equal((await db.get("SELECT COUNT(*) n FROM predio_movimiento WHERE tipo='TRASPASO_ENTRADA'")).n, 1);
 });
 
-test("enviar exige supervisión del origen, boca habilitada y stock para el lote completo", async t => {
+test("el permiso de envío es individual, se revoca en la misma sesión y no habilita caja ni traspasos", async t => {
+  const { admin, ctx, post, envio, saldo, boca } = await escenario(t);
+  const base = { rol: "CAJERO", nombre: "Encargado de compras", bocas: [1] };
+  const datos = { ...base, usuario: "deposito" };
+  const { id } = await post(admin, "/usuarios", { ...datos, password: "Ensayo-34-deposito" });
+  const { id: otra } = await post(admin, "/usuarios", { ...base, usuario: "otra", password: "Ensayo-34-otra" });
+  const { token } = await post(null, "/login", { usuario: datos.usuario, password: "Ensayo-34-deposito" });
+  const operar = async (metodo, ruta, body) => api.ejecutar({ ...ctx, ...await autenticar(ctx, token), body }, metodo, ruta);
+  await operar("POST", "/sesion/clave", { actual: "Ensayo-34-deposito", nueva: "Cambiada-56-asd" });
+  const guardar = cambios => api.ejecutar({ ...ctx, body: { ...datos, ...cambios } }, "PUT", "/usuarios/" + id);
+  const acceso = async () => (await operar("GET", "/avisos")).acceso;
+  await api.ejecutar({ ...ctx, body: { ...base, usuario: "otra", rol: "SUPERVISOR" } }, "PUT", "/usuarios/" + otra);
+  assert.equal((await acceso()).puede_enviar_mercaderia, false);
+  await assert.rejects(operar("POST", "/envios", { ...envio, puede_enviar_mercaderia: true }), { status: 403 });
+  await assert.rejects(operar("PUT", "/usuarios/" + id, { ...datos, puede_enviar_mercaderia: true }), { status: 403 });
+  await assert.rejects(guardar({ bocas: [2], puede_enviar_mercaderia: true }), /Almacén/);
+  await guardar({ puede_enviar_mercaderia: true });
+  assert.deepEqual(await acceso(), { id, rol: "CAJERO", bocas: [1], gestionar_reservas: false, puede_anular_ticket: false, puede_enviar_mercaderia: true });
+  assert.equal((await operar("GET", "/sesion")).usuario.puede_enviar_mercaderia, true);
+  await assert.rejects(operar("POST", "/caja/cierre", { caja_id: 1, efectivo_contado: 0 }), { status: 403 });
+  for (const ruta of ["/traspasos", "/caja/cierres/1/anular", "/altas", "/bajas", "/solicitudes"]) {
+    await assert.rejects(operar("POST", ruta, envio), { status: 403 }, ruta);
+  }
+  await assert.rejects(operar("GET", "/listados/usuarios"), { status: 403 });
+  await assert.rejects(operar("POST", "/envios", { ...envio, boca_origen_id: 5 }), { status: 403 });
+  await assert.rejects(operar("POST", "/envios", { ...envio, lineas: [{ producto_id: 1, cantidad: 20 }] }), /insuficiente/);
+  const { ids } = await operar("POST", "/envios", { ...envio, directo: true, baja_automatica: true });
+  assert.deepEqual(await Promise.all([saldo(1, 1), saldo(2, 1)]), [7, 0]);
+  const recibir = "/solicitudes/" + ids[0] + "/recibir";
+  await assert.rejects(operar("POST", recibir, {}), { status: 403 });
+  await post(boca, recibir, {});
+  assert.equal(await saldo(2, 1), 3);
+  await guardar({});
+  assert.equal((await acceso()).puede_enviar_mercaderia, true);
+  await guardar({ puede_enviar_mercaderia: false });
+  await assert.rejects(operar("POST", "/envios", envio), { status: 403 });
+  await guardar({ puede_enviar_mercaderia: true });
+  await guardar({ bocas: [2] });
+  await guardar({});
+  assert.equal((await acceso()).puede_enviar_mercaderia, false);
+  await guardar({ puede_enviar_mercaderia: true });
+  await guardar({ rol: "SUPERVISOR" });
+  await guardar({});
+  assert.equal((await acceso()).puede_enviar_mercaderia, false);
+});
+
+test("la habilitación de mantenimiento requiere firma, equipo, revisión y solo cambia el permiso", async t => {
+  const { db, admin, post } = await escenario(t);
+  const firma = require("../lib/firma"), { habilitarEnvioFirmado } = require("../lib/permiso-envio");
+  const { id } = await post(admin, "/usuarios", { usuario: "depo", nombre: "Depósito", rol: "CAJERO", bocas: [1], password: "Prueba-depo-65" });
+  const claves = firma.generarPar();
+  const equipo = { config: { predio_id: 1, clave_publica: claves.publica }, equipoId: "notebook", instancia: "local",
+    grupo: { habilitado: true, nodoId: "notebook", escritor: true, miembros: [{ id: "notebook", preferido: true }] },
+    consultarQuorum: async () => ({ solo_principal: true, regreso_automatico: false, escritor: "notebook", votantes: ["notebook"] }) };
+  const { revision } = await db.get("SELECT MAX(id) revision FROM predio_auditoria WHERE entidad='usuario' AND entidad_id=?", [id]);
+  const aplicar = (cambios, contexto = equipo, firmar = true) => db.tx(tx => {
+    const contenido = JSON.stringify({ accion: "HABILITAR_ENVIO_ALMACEN", equipo: "notebook", predio_id: 1,
+      instancia: "local", comando: 6, usuario_id: id, vence: Date.now() + 30000, revision, ...cambios });
+    return habilitarEnvioFirmado(tx, { id: 6, cuerpo: { contenido, firma: firmar && firma.firmar(contenido, claves.privada) } }, contexto);
+  });
+  await assert.rejects(aplicar({}, equipo, false), { status: 403 });
+  for (const cambio of [{ comando: 8 }, { equipo: "otro" }, { instancia: "otra" }, { predio_id: 2 }, { vence: Date.now() - 5 }]) {
+    await assert.rejects(aplicar(cambio), { status: 403 });
+  }
+  await assert.rejects(aplicar({}, { ...equipo, consultarQuorum: async () => ({ solo_principal: false }) }), { status: 409 });
+  await assert.rejects(aplicar({ revision: revision + 1 }), { status: 409 });
+  const leer = () => db.get("SELECT id,rol,activo,gestionar_reservas,puede_anular_ticket,puede_enviar_mercaderia FROM predio_usuario WHERE id=?", [id]);
+  const antes = await leer();
+  assert.equal(antes.puede_enviar_mercaderia, 0);
+  await aplicar({});
+  assert.deepEqual({ ...await leer() }, { ...antes, puede_enviar_mercaderia: 1 });
+  await assert.rejects(aplicar({}), { status: 409 });
+  const ultima = await db.get("SELECT origen,detalle FROM predio_auditoria WHERE entidad='usuario' AND entidad_id=? ORDER BY id DESC LIMIT 1", [id]);
+  assert.equal(ultima.origen, "SISTEMA");
+  assert.equal(JSON.parse(ultima.detalle).comando, 6);
+});
+
+test("enviar exige autorización del origen, boca habilitada y stock para el lote completo", async t => {
   const { db, admin, supervisor, boca, envio, post, saldo } = await escenario(t);
   for (const u of [{ ...boca, bocas: [1] }, { ...supervisor, bocas: [2] }, { ...supervisor, rol: "SEGURIDAD" }]) {
     await assert.rejects(post(u, "/envios", envio), { status: 403 });

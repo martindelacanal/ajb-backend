@@ -704,6 +704,20 @@ async function guardarUsuario(ctx) {
     if (dup) throw U.error("Ese nombre de usuario ya existe", 409);
     let usuarioId = id;
     const antes = id ? await N.exigir(t, ctx, "predio_usuario", id, "No encontramos el usuario", { bloquear: true }) : null;
+    // Un formulario anterior puede omitir el permiso. Nunca heredarlo de otro rol
+    // ni dejarlo latente cuando se retira la última boca de Almacén.
+    datos.puede_enviar_mercaderia = 0;
+    if (datos.rol === "CAJERO") {
+      const solicitar = b.puede_enviar_mercaderia === undefined
+        ? antes?.rol === "CAJERO" && Number(antes.puede_enviar_mercaderia) === 1
+        : U.bool(b.puede_enviar_mercaderia);
+      if (solicitar) {
+        const almacen = await t.get(`SELECT id FROM predio_boca WHERE predio_id = ? AND activo = 1 AND es_almacen = 1
+          AND es_origen = 1 AND id IN (${bocas.map(() => "?").join(",")}) LIMIT 1`, [ctx.pid, ...bocas]);
+        if (almacen) datos.puede_enviar_mercaderia = 1;
+        else if (b.puede_enviar_mercaderia !== undefined) throw U.error("Marcá Almacén en Bocas que atiende para permitir envíos.");
+      }
+    }
     if (datos.rol === "SUPERVISOR") {
       if (antes?.rol !== "SUPERVISOR") {
         for (const permiso of ["gestionar_reservas", "puede_anular_ticket"]) {
@@ -729,7 +743,8 @@ async function guardarUsuario(ctx) {
       await N.auditar(t, ctx, "Modificación de usuario", "usuario", id, cambios);
     } else {
       usuarioId = await N.insertar(t, ctx, "predio_usuario", { ...datos, activo: 1, es_admin_general: 0 });
-      await N.auditar(t, ctx, "Alta de usuario", "usuario", usuarioId, { usuario: datos.usuario, nombre: datos.nombre, rol: datos.rol, bocas });
+      await N.auditar(t, ctx, "Alta de usuario", "usuario", usuarioId, { usuario: datos.usuario, nombre: datos.nombre, rol: datos.rol, bocas,
+        puede_enviar_mercaderia: datos.puede_enviar_mercaderia });
     }
     const actuales = (await t.all("SELECT id, boca_id FROM predio_usuario_boca WHERE predio_id = ? AND usuario_id = ?", [ctx.pid, usuarioId]));
     for (const a of actuales) {

@@ -334,7 +334,7 @@
   }
 
   function permisosDelMenu(u) {
-    return JSON.stringify([u.rol, !!Number(u.gestionar_reservas), !!Number(u.puede_anular_ticket),
+    return JSON.stringify([u.rol, !!Number(u.gestionar_reservas), !!Number(u.puede_anular_ticket), !!Number(u.puede_enviar_mercaderia),
       (u.bocas || []).map(Number).sort(function (a, b) { return a - b; })]);
   }
 

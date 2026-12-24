@@ -244,7 +244,9 @@ function asegurarEsquema(db) {
     const existentes = columnasExistentes(db, tabla);
     for (const [col, tipo] of Object.entries(columnasDe(tabla))) {
       if (!existentes.has(col)) {
-        const def = tipoSql(tipo, "sqlite").replace(" NOT NULL", "");
+        // Los permisos obligatorios tienen DEFAULT 0, también en cuentas previas.
+        const sql = tipoSql(tipo, "sqlite");
+        const def = tipo === "bool!" ? sql : sql.replace(" NOT NULL", "");
         db.exec(`ALTER TABLE "${tabla}" ADD COLUMN "${col}" ${def}`);
       }
     }

@@ -256,6 +256,9 @@ async function rechazarOAnular(ctx, accion) {
 // El traspaso directo de Administración sigue resolviendo ambos pasos en el acto.
 async function traspaso(ctx, directo) {
   if (directo) exigirAdmin(ctx);
+  else if (ctx.usuario.rol === "CAJERO" && Number(ctx.usuario.puede_enviar_mercaderia) !== 1) {
+    throw U.error("Pedile al administrador que habilite Enviar mercadería desde Almacén en tu cuenta.", 403);
+  }
   const b = ctx.body;
   const origenId = U.id(b.boca_origen_id, "La boca de origen");
   const destinoId = U.id(b.boca_destino_id, "La boca de destino");
@@ -389,7 +392,7 @@ module.exports = {
     { m: "POST", p: "/solicitudes/:id/recibir", h: recibir, escritura: true },
     { m: "POST", p: "/solicitudes/:id/rechazar", h: (ctx) => rechazarOAnular(ctx, "RECHAZADA"), escritura: true },
     { m: "POST", p: "/solicitudes/:id/anular", h: (ctx) => rechazarOAnular(ctx, "ANULADA"), escritura: true },
-    { m: "POST", p: "/envios", h: ctx => traspaso(ctx, false), escritura: true, roles: ROLES_GESTION_CAJA },
+    { m: "POST", p: "/envios", h: ctx => traspaso(ctx, false), escritura: true, roles: [...ROLES_GESTION_CAJA, "CAJERO"] },
     { m: "POST", p: "/traspasos", h: ctx => traspaso(ctx, true), escritura: true, roles: ["ADMIN"] },
     { m: "POST", p: "/bajas", h: bajar, escritura: true, roles: ["ADMIN"] },
     { m: "POST", p: "/altas", h: registrarAlta, escritura: true, roles: ["ADMIN"] },

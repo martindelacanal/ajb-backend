@@ -90,34 +90,109 @@ test("el título y la ayuda de un selector no activan el primer rol ni la primer
   assert.equal(P.campo("Nombre", P.input()).tag, "label");
 });
 
-test("Usuarios identifica la cuenta y conserva las bocas y permisos al probar otro rol", async () => {
+async function fichaUsuario(datos = {}) {
   const { P } = pantalla();
-  let abrir, editar, ventana;
+  let abrir, editar, ventana, guardado;
   const casillas = new Map(), check = P.check;
-  P.check = (texto, marcado) => {
-    const control = check(texto, marcado);
+  P.check = (texto, marcado, ...args) => {
+    const control = check(texto, marcado, ...args);
     control.input.checked = !!marcado;
     casillas.set(texto, control.input);
     return control;
   };
-  P.get = async () => ({ usuario: { id: 2, nombre: "Prueba", rol: "CAJERO", activo: 1 }, bocas: [1] });
-  P.opciones = async () => [{ valor: 1, texto: "Almacén" }, { valor: 2, texto: "Comedor" }];
+  P.get = async () => ({ usuario: { id: 2, nombre: "Prueba", rol: "CAJERO", activo: 1, ...datos }, bocas: [1] });
+  P.opciones = async () => [{ valor: 1, texto: "Almacén", es_almacen: true, es_origen: true }, { valor: 2, texto: "Comedor" }];
   P.continuidad = { registrarVentana() {}, campoEditado() {} };
   P.ruta = { registrar(patron, fn) { if (patron.test("/usuarios")) abrir = fn; } };
-  P.tabla = opts => { editar = opts.alClickFila; return { el: P.h("div") }; };
-  P.modal = opts => { ventana = opts; };
+  P.tabla = opts => { editar = opts.alClickFila; return { el: P.h("div"), recargar() {} }; };
+  P.modal = opts => { ventana = opts; return { cerrar() {} }; };
+  P.ejecutar = (_, fn) => fn();
+  P.put = async (ruta, cuerpo) => { guardado = { ruta, ...cuerpo }; return { mensaje: "Usuario actualizado" }; };
+  P.nombreRol = u => u.rol;
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, "../public/js/pantallas/gestion.js"), "utf8"), { window: { P } });
   abrir(P.h("div"));
   editar({ id: 2 });
   await resolver();
+  return { ventana, casillas, rol: ventana.contenido.querySelector(".segmentado"),
+    guardar() { ventana.acciones.find(b => b.hijos.includes("Guardar")).disparar("click"); return guardado; } };
+}
+
+test("Usuarios identifica la cuenta y conserva las bocas y permisos al probar otro rol", async () => {
+  const { ventana, casillas, rol, guardar } = await fichaUsuario();
   assert.match(ventana.subtitulo, /Cuenta 2 .*Nunca ingresó/);
-  const rol = ventana.contenido.querySelector(".segmentado");
   for (const posicion of [1, 0]) {
     rol.childNodes[posicion].disparar("click");
     assert.equal(rol.valor(), posicion ? "SUPERVISOR" : "CAJERO");
     assert.equal(casillas.get("Almacén").checked, true);
     assert.equal(casillas.get("Comedor").checked, false);
     assert.equal(casillas.get("Anular tickets").checked, false);
+    assert.equal(casillas.get("Enviar mercadería desde Almacén").checked, false);
+  }
+  const envio = casillas.get("Enviar mercadería desde Almacén");
+  assert.equal(envio.disabled, false);
+  envio.checked = true;
+  const datos = guardar();
+  assert.equal(datos.ruta, "/usuarios/2");
+  assert.equal(datos.rol, "CAJERO");
+  assert.equal(datos.puede_enviar_mercaderia, true);
+  assert.equal(datos.puede_anular_ticket, false);
+  assert.equal(datos.gestionar_reservas, false);
+  assert.deepEqual(Array.from(datos.bocas), [1]);
+});
+
+test("quitar Almacén desmarca el permiso de envío y volver a asignarlo exige marcarlo explícitamente", async () => {
+  const { casillas, guardar } = await fichaUsuario({ puede_enviar_mercaderia: 1 });
+  const envio = casillas.get("Enviar mercadería desde Almacén"), almacen = casillas.get("Almacén");
+  assert.equal(envio.checked, true);
+  almacen.checked = false;
+  almacen.disparar("change");
+  assert.equal(envio.disabled, true);
+  assert.equal(envio.checked, false);
+  almacen.checked = true;
+  almacen.disparar("change");
+  assert.equal(envio.disabled, false);
+  assert.equal(guardar().puede_enviar_mercaderia, false);
+});
+
+test("Solicitudes y Compras permiten enviar sin autorización sólo con permiso y Almacén de origen", () => {
+  const { P } = pantalla();
+  const rutas = [], acciones = [];
+  const usuario = { rol: "CAJERO", bocas: [1] }, almacen = { boca_id: 1, es_almacen: true, es_origen: true };
+  P.estado = { sesion: { usuario, puestos: [almacen] } };
+  P.ruta = { registrar: (patron, fn) => rutas.push({ patron, fn }) };
+  P.esAdmin = () => usuario.rol === "ADMIN";
+  P.puedeGestionarCajas = () => P.esAdmin() || usuario.rol === "SUPERVISOR";
+  P.tabla = () => ({ el: P.h("div") });
+  P.alSalir = () => {};
+  P.continuidad = { registrarVentana() {} };
+  for (const archivo of ["stock", "compras"]) {
+    vm.runInNewContext(fs.readFileSync(path.join(__dirname, "../public/js/pantallas", archivo + ".js"), "utf8"), { window: { P } });
+  }
+  P.formSolicitud = modo => acciones.push(modo);
+  function boton(ruta) {
+    const c = P.h("div");
+    rutas.find(r => r.patron.test(ruta)).fn(c);
+    return c.querySelectorAll("button").find(b => b.hijos.includes("Enviar mercadería"));
+  }
+  for (const ruta of ["/solicitudes", "/compras"]) {
+    usuario.puede_enviar_mercaderia = 0;
+    assert.equal(boton(ruta), undefined);
+    assert.match(P.ayudaAlmacen(), /Pedir productos/);
+    usuario.puede_enviar_mercaderia = true;
+    boton(ruta).disparar("click");
+    assert.match(P.ayudaAlmacen(), /Enviar mercadería/);
+    assert.equal(P.puedeGestionarCajas(), false);
+    almacen.es_origen = false;
+    assert.equal(boton(ruta), undefined);
+    almacen.es_origen = true;
+  }
+  assert.deepEqual(acciones, ["envio", "envio"]);
+  usuario.rol = "SEGURIDAD";
+  assert.equal(P.botonEnviarMercaderia(), null);
+  usuario.puede_enviar_mercaderia = false;
+  for (const rol of ["ADMIN", "SUPERVISOR"]) {
+    usuario.rol = rol;
+    assert.ok(P.botonEnviarMercaderia());
   }
 });
 

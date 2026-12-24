@@ -41,7 +41,8 @@ test("el menú usa la sesión verificada tras cambiar el rol, los permisos o las
   s.actual = { ...s.actual, bocas: [7, 1] };
   await s.consultar();
   assert.equal(s.consultas.length, 3);
-  for (const cambio of [{ bocas: [7] }, { gestionar_reservas: 1 }, { puede_anular_ticket: true }, { rol: "CAJERO" }]) {
+  for (const cambio of [{ bocas: [7] }, { gestionar_reservas: 1 }, { puede_anular_ticket: true }, { rol: "CAJERO" },
+    { puede_enviar_mercaderia: 1 }, { puede_enviar_mercaderia: false }]) {
     s.actual = { ...s.actual, ...cambio };
     await s.consultar();
     assert.equal(s.P.estado.sesion.usuario, s.actual);

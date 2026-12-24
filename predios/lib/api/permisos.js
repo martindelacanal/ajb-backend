@@ -121,6 +121,7 @@ async function avisos(ctx) {
     // La sesión local puede seguir abierta mientras Administración cambia el rol.
     const u = ctx.usuario;
     salida.acceso = { id: u.id, rol: u.rol, bocas: bocasDe(ctx),
+      puede_enviar_mercaderia: u.rol === "CAJERO" && Number(u.puede_enviar_mercaderia) === 1,
       gestionar_reservas: !!Number(u.gestionar_reservas), puede_anular_ticket: !!Number(u.puede_anular_ticket) };
   }
   salida.notificaciones = await listarAvisos(ctx);

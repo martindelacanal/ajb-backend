@@ -509,10 +509,15 @@ pendiente. El descuento de haberes siempre queda pendiente de la departamental.
   ajo, papas fritas y pan de hamburguesa, y sin precio prueba, pollo y los de La Chocolata.
   Para otros: elegirlos en Gestión → Productos y «Vender por kilo» («está por gramo» = precios
   × 1.000 y stock/stock mínimo ÷ 1.000, movimiento «Paso a kilos»). `POST /productos/peso[/previa]`.
-- **Enviar mercadería** aparece en Compras y Solicitudes para Administración y para
-  Supervisión con Almacén asignado como origen. En Usuarios, Administración puede cambiar el
-  rol de una cuenta existente, revisar las bocas y guardar con la contraseña vacía para
-  conservarla. Volver a ingresar para actualizar el menú.
+- **Enviar mercadería** aparece en Compras y Solicitudes para Administración, Supervisión
+  con Almacén asignado y usuarios de boca habilitados individualmente. En **Usuarios**,
+  Administración verifica el número de cuenta al pie del menú, marca **Almacén** en
+  **Bocas que atiende**, activa **Enviar mercadería desde Almacén** y guarda. Puede dejar
+  la contraseña vacía para conservarla. El permiso permite despachar sin pedido ni
+  autorización por envío. No habilita Gestión ni modifica los permisos de caja.
+  Para revocarlo se desmarca la casilla. También se revoca al quitar Almacén de la cuenta.
+  El menú local se actualiza al consultar avisos en Solicitudes o Compras una vez cerrados
+  los formularios. Si la pestaña estaba abierta antes de la actualización, recargarla.
   Al despachar se descuenta de Almacén todo el envío, que debe tener stock suficiente.
   Cada boca suma lo que confirma en **Solicitudes → Para recibir → Recibí**, producto por
   producto. La vista abarca las bocas asignadas y permite buscar por las observaciones.

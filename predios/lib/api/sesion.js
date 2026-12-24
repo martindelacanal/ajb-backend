@@ -259,6 +259,7 @@ function identidadUsuario(u) {
   const seguridad = u.rol === "SEGURIDAD";
   return { id: Number(u.id), usuario: u.usuario, nombre: u.nombre, rol: u.rol, es_admin_general: !!Number(u.es_admin_general),
     gestionar_reservas: !seguridad && !!Number(u.gestionar_reservas), puede_cerrar_caja: !seguridad && !!Number(u.puede_cerrar_caja),
+    puede_enviar_mercaderia: u.rol === "CAJERO" && Number(u.puede_enviar_mercaderia) === 1,
     puede_anular_ticket: !seguridad && !!Number(u.puede_anular_ticket), debe_cambiar_clave: !!Number(u.debe_cambiar_clave) };
 }
 

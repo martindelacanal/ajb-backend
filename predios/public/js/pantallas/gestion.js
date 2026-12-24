@@ -844,10 +844,22 @@
       var clave = P.inputClave({ placeholder: editar ? "Dejala vacía para no cambiarla" : "Al menos 6 caracteres", autocomplete: "new-password" });
       var recepcion = P.check("Gestionar reservas, ingresos, salidas y saldos", !!Number(u.gestionar_reservas));
       var anulacion = P.check("Anular tickets", !!Number(u.puede_anular_ticket));
+      var envio = P.check("Enviar mercadería desde Almacén", u.rol === "CAJERO" && Number(u.puede_enviar_mercaderia) === 1,
+        "Requiere tener Almacén marcado. Puede enviar sin pedir autorización y la boca de destino confirma la recepción.");
       var ayudaCierre = h("p.texto-3.chico");
-      var permisos = P.campo("Permisos del usuario", h("div.columna", recepcion, anulacion, ayudaCierre), { grupo: true });
-      var checks = bocas.map(function (b) { var ch = P.check(b.texto, asignadas.indexOf(b.valor) >= 0); ch.valor = b.valor; return ch; });
+      var permisos = P.campo("Permisos del usuario", h("div.columna", recepcion, anulacion, envio, ayudaCierre), { grupo: true });
+      var checks = bocas.map(function (b) {
+        var ch = P.check(b.texto, asignadas.indexOf(b.valor) >= 0);
+        ch.valor = b.valor;
+        if (b.es_almacen && b.es_origen) ch.input.addEventListener("change", actualizarEnvio);
+        return ch;
+      });
       var zonaBocas = P.campo("Bocas que atiende", h("div.grilla.grilla-2", { style: { gap: "8px" } }, checks), { grupo: true, ayuda: "Marcá las bocas donde trabaja. Con Almacén puede cargar compras y despachar pedidos. Para confirmar una entrega necesita la boca de destino." });
+      function actualizarEnvio() {
+        envio.hidden = rol.valor() !== "CAJERO";
+        envio.input.disabled = !checks.some(function (ch, i) { return bocas[i].es_almacen && bocas[i].es_origen && ch.input.checked; });
+        if (envio.input.disabled) envio.input.checked = false;
+      }
       function mostrarPermisos(v) {
         var supervisor = v === "SUPERVISOR";
         zonaBocas.hidden = permisos.hidden = v !== "CAJERO" && !supervisor;
@@ -857,6 +869,7 @@
           supervisorInicializado = recepcion.input.checked = anulacion.input.checked = true;
           checks.forEach(function (ch) { ch.input.checked = true; });
         }
+        actualizarEnvio();
       }
       mostrarPermisos(rol.valor());
       var activo = P.check("Usuario habilitado", editar ? Number(u.activo) === 1 : true);
@@ -874,6 +887,7 @@
             usuario: usuario.value, nombre: nombre.value, rol: rol.valor(), password: clave.input.value || undefined,
             gestionar_reservas: recepcion.input.checked,
             puede_anular_ticket: anulacion.input.checked,
+            puede_enviar_mercaderia: rol.valor() === "CAJERO" && !envio.input.disabled && envio.input.checked,
             bocas: checks.filter(function (ch) { return ch.input.checked; }).map(function (ch) { return ch.valor; }),
           };
           if (editar) cuerpo.activo = activo.input.checked;
