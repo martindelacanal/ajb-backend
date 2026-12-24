@@ -52,6 +52,11 @@
 .rec-viajero { min-width: 0; margin: 0; padding: 14px 16px 16px; border: 1px solid var(--borde); border-radius: var(--radio-chico); }
 .rec-viajero legend { padding: 0 6px; font-weight: 800; color: var(--azul-hondo); }
 .rec-botones-fecha { grid-column: span 2; display: flex; flex-wrap: wrap; gap: 6px; align-items: center; min-height: 40px; }
+/* Llegada y salida: un renglón por persona, con su marca y su fecha. */
+.rec-marca { display: flex; flex-wrap: wrap; gap: 6px 20px; align-items: center; justify-content: space-between; padding: 10px 16px; border: 1px solid var(--borde); border-radius: var(--radio-chico); }
+.rec-marca.marcada { border-color: var(--celeste); background: var(--cielo); }
+.rec-marca > .check { flex: 1 1 240px; min-width: 0; padding: 8px 0; font-weight: 800; color: var(--azul-hondo); }
+.rec-marca > .campo { flex: 0 1 200px; }
 
 /* ---------------------------------------------------------------- artículos de la reserva */
 .rec-articulos { display: flex; flex-direction: column; gap: 10px; margin-bottom: 14px; }
@@ -138,6 +143,7 @@
   .rec-seccion { padding: 14px; }
   .rec-grid, .rec-grid-articulo, .rec-grid-fechas { grid-template-columns: minmax(0, 1fr); }
   .rec-botones-fecha { grid-column: auto; }
+  .rec-marca > .campo { flex: 1 1 100%; }
   .rec-acciones { justify-content: flex-start; }
   .rec-agregar > .campo, .rec-agregar > .rec-campo-ancho { flex: 1 1 100%; max-width: none; }
   .rec-articulo { grid-template-columns: minmax(0, 1fr); }

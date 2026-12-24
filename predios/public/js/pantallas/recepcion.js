@@ -422,7 +422,9 @@
       });
     var iniciada = (r.personas || []).some(function (p) { return p.entrada; });
     var recursosFijos = !!r.bloque_fecha_id;
-    var checkout = accion === "salida", editarFechas = accion === "fechas";
+    // Llegada y salida son pantallas cortas: sólo las personas que faltan y lo que se carga en ese momento.
+    var checkout = accion === "salida", editarFechas = accion === "fechas", llegada = accion === "llegada";
+    var completa = !checkout && !editarFechas && !llegada;
     var ajustesSalida = previo && previo.ajustesSalida || {};
     var familia = previo ? previo.familia : [],
       titular = previo ? previo.titular : r.id ? {
@@ -556,12 +558,13 @@
       pintarAdicionales();
     }
     function pintarPersonas() {
-      if (checkout || editarFechas) {
+      if (!completa) {
         var seleccionables = viajeros.filter(function (p) {
           var anterior = r.personas.find(function (v) { return String(v.dni) === String(p.dni); });
-          return anterior && !anterior.salida && (!checkout || anterior.entrada);
+          return anterior && !anterior.salida && (llegada ? !anterior.entrada : !checkout || anterior.entrada);
         });
-        P.reemplazar(grupoViaje, seleccionables.length ? seleccionables.map(function (p) {
+        var marcas = [];
+        var filas = seleccionables.map(function (p) {
           var nombre = p.apellido + ", " + p.nombre;
           if (editarFechas) {
             var prevista = input(p.salida_prevista, "date");
@@ -570,21 +573,35 @@
             return h("fieldset.rec-viajero", h("legend", nombre),
               P.campo("Salida prevista individual", prevista, { ayuda: "Si queda vacía, se usa " + fecha(fin.value) + ", la fecha de la reserva." }));
           }
-          var elegido = P.check("Registrar salida de " + nombre, !!p.salida);
-          var efectiva = input(p.salida || hoy, "date");
-          efectiva.min = p.entrada;
-          efectiva.max = hoy;
+          var momento = llegada ? "entrada" : "salida";
+          var elegido = P.check(nombre, false, "Salida prevista: " + fecha(p.salida_prevista || fin.value));
+          elegido.input.setAttribute("aria-label", (llegada ? "Llegó " : "Registrar salida de ") + nombre);
+          var efectiva = input(p[momento] || hoy, "date");
+          var fila = h("div.rec-marca", elegido, P.campo(llegada ? "Fecha de ingreso" : "Fecha de salida", efectiva));
+          efectiva.min = llegada ? inicio.value : p.entrada;
+          efectiva.max = llegada && fin.value < hoy ? fin.value : hoy;
           efectiva.required = true;
-          efectiva.disabled = !elegido.input.checked;
-          efectiva.oninput = function () { p.salida = efectiva.value; };
+          efectiva.oninput = function () { p[momento] = efectiva.value; };
+          function marcar(si) {
+            elegido.input.checked = si;
+            fila.classList.toggle("marcada", si);
+            efectiva.disabled = !si;
+            p[momento] = si ? efectiva.value || hoy : "";
+            if (si) efectiva.value = p[momento];
+          }
           elegido.input.onchange = function () {
-            efectiva.disabled = !elegido.input.checked;
-            p.salida = elegido.input.checked ? efectiva.value || hoy : "";
-            if (elegido.input.checked) { efectiva.value = p.salida; efectiva.focus(); }
+            marcar(elegido.input.checked);
+            if (checkout && elegido.input.checked) efectiva.focus();
           };
-          return h("fieldset.rec-viajero", h("legend", nombre), h("div.rec-grid.rec-grid-fechas", h("div.rec-check-salida", elegido),
-            P.campo("Fecha efectiva de salida", efectiva, { ayuda: "Salida prevista: " + fecha(p.salida_prevista || fin.value) })));
-        }) : P.mensaje(checkout ? "No quedan huéspedes presentes." : "No quedan fechas de salida por modificar.", "info"));
+          // Si queda una sola persona, es ella: ya viene marcada.
+          marcar(!!p[momento] || !previo && seleccionables.length === 1);
+          marcas.push(marcar);
+          return fila;
+        });
+        P.reemplazar(grupoViaje, marcas.length > 1 ? btn(llegada ? "Llegaron todos" : "Salen todos", function () {
+          marcas.forEach(function (marcar) { marcar(true); });
+        }, "secundario", { icono: "check" }) : null, filas.length ? filas :
+          P.mensaje(llegada ? "Ya llegaron todas las personas de la reserva." : checkout ? "No quedan huéspedes presentes." : "No quedan fechas de salida por modificar.", "info"));
         return;
       }
       opSelect(selectFamilia, familia.filter(function (x) {
@@ -681,9 +698,9 @@
         return h("fieldset.rec-viajero.rec-vehiculo", titulo,
           h("div.rec-grid", campo("patente", "Patente"), campo("marca", "Marca"), campo("color", "Color"),
             campo("sector", "Sector de estacionamiento (opcional)")),
-          h("div.rec-grid.rec-grid-fechas", entrada, salida),
+          h("div.rec-grid.rec-grid-fechas", entrada, llegada && !v.salida ? null : salida),
           h("div.rec-botones-fecha", v.entrada ? null : btn("Ingresó hoy", function () { marcarHoy("entrada", entrada); }, "suave", { chico: true }),
-            v.salida ? null : btn("Salió hoy", function () {
+            v.salida || llegada ? null : btn("Salió hoy", function () {
               if (!v.entrada && !algunaPresente()) { entrada.querySelector("input").focus(); throw Error("Registrá primero el ingreso del vehículo."); }
               marcarHoy("salida", salida);
             }, "suave", { chico: true }),
@@ -758,13 +775,16 @@
     };
     function cuerpo() {
       if (!r.id && !titular) throw Error("Buscá o registrá al titular antes de continuar.");
-      if (checkout) {
+      if (checkout || llegada) {
         var invalida = Array.from(grupoViaje.querySelectorAll('input[type="date"]:not(:disabled)')).find(function (control) { return !control.checkValidity(); });
-        if (invalida) { invalida.reportValidity(); throw Error("Revisá la fecha efectiva de salida."); }
+        if (invalida) { invalida.reportValidity(); throw Error(llegada ? "Revisá la fecha de ingreso." : "Revisá la fecha de salida."); }
       }
+      if (llegada && !viajeros.some(function (p) {
+        return p.entrada && r.personas.some(function (anterior) { return String(anterior.dni) === String(p.dni) && !anterior.entrada; });
+      })) throw Error("Marcá quiénes llegaron.");
       if (checkout && !viajeros.some(function (p) {
         return p.salida && r.personas.some(function (anterior) { return String(anterior.dni) === String(p.dni) && !anterior.salida; });
-      })) throw Error("Indicá la fecha efectiva de al menos una salida.");
+      })) throw Error("Marcá quiénes se van.");
       var precio = manual.value.trim() ? P.importeDe(manual.value) : null;
       if (precio === null && tipo.value !== "GENERAL" || precio !== null && !Number.isFinite(precio)) {
         manual.focus();
@@ -809,7 +829,7 @@
         }),
         adicionales: seleccion,
         manual: precio,
-        cupon_codigo: checkout || editarFechas ? undefined : cupon.value.trim() || null,
+        cupon_codigo: completa ? cupon.value.trim() || null : undefined,
         motivo: motivo.value,
         observaciones: obs.value
       };
@@ -843,7 +863,7 @@
         if (JSON.stringify(nuevo) !== JSON.stringify(b)) {
           cotizacion = null;
           P.vaciar(pre);
-          throw Error(enUnPaso ? "Cambiaste algo después de ver el importe. Tocá «Guardar cambios» otra vez." : "Cambiaste el formulario. Revisá el importe de nuevo.");
+          throw Error(enUnPaso ? "Cambiaste algo después de ver el importe. Tocá «" + textoGuardar + "» otra vez." : "Cambiaste el formulario. Revisá el importe de nuevo.");
         }
         return guardarCotizado(b, x, salidaPersonas);
       }, "primario", { icono: "check" });
@@ -878,7 +898,8 @@
       if (enfocar) confirmar.focus();
     }
     var enUnPaso = !!r.id && !checkout;
-    var guardar = btn(enUnPaso ? "Guardar cambios" : "Revisar importe", function () {
+    var textoGuardar = llegada ? "Guardar llegada" : enUnPaso ? "Guardar cambios" : "Revisar importe";
+    var guardar = btn(textoGuardar, function () {
       var b = cuerpo();
       return P.post("/recepcion/cotizar", b).then(function (x) {
         ajustesSalida = {};
@@ -911,11 +932,12 @@
     };
     reg.onchange = pintarAdicionales;
     rec.disabled = serv.disabled = recursosFijos;
-    var tituloEdicion = checkout ? "Registrar salida · T-" : editarFechas ? "Modificar días por persona · T-" : accion === "extender" ? "Extender estadía · T-" : "Editar T-";
+    var tituloEdicion = checkout ? "Registrar salida · T-" : llegada ? "Registrar llegada · T-" : editarFechas ? "Modificar días por persona · T-" : accion === "extender" ? "Extender estadía · T-" : "Editar T-";
     c.appendChild(cabecera(r.id ? tituloEdicion + r.id : "Nueva reserva", {
       volver: r.id ? ["Reserva T-" + r.id, "/recepcion/" + r.id] : ["Reservas y estadías", "/recepcion"],
       subtitulo: checkout ? "Elegí quién sale. Al revisar el importe vas a ver la liquidación, qué hacer con el saldo y con el vehículo." : editarFechas ?
-        "Elegí una fecha de salida para cada persona que tenga días distintos a los de la reserva." :
+        "Elegí una fecha de salida para cada persona que tenga días distintos a los de la reserva." : llegada ?
+        [r.titular_nombre, nombresRecursos(r)].filter(Boolean).join(" · ") :
         r.id ? (r.titular_nombre ? r.titular_nombre + " · " : "") + "Si cambia el importe, lo vas a ver antes de guardar." : "La reserva queda aprobada al confirmarla."
     }));
     if (checkout && vencida(r) && (r.tipo === "PASA_EL_DIA" || r.bloque_fecha_id)) c.appendChild(
@@ -928,7 +950,7 @@
     var botonBuscar = btn("Buscar titular", function () {
       return buscarTitular(dni.value.trim());
     });
-    if (!checkout && !editarFechas) {
+    if (completa) {
       base.appendChild(grupo("Titular", r.id ? null : "Puede ser distinto de quienes viajan.", h("div.columna", r.id ? null :
         h("div.rec-agregar", P.campo("DNI o legajo", dni, { clase: "rec-campo-ancho" }), botonBuscar), estadoTit, part)));
       base.appendChild(grupo("Estadía", "Cada reserva tiene un recurso. Para otro recurso, creá otra reserva y asignale las personas que lo usarán.", h("div.columna",
@@ -937,19 +959,21 @@
         campoUbicacion,
         contingente)));
     }
-    base.appendChild(grupo(checkout ? "Personas presentes" : "Personas que viajan", checkout || editarFechas ? null :
+    base.appendChild(grupo(checkout ? "¿Quiénes se van?" : llegada ? "¿Quiénes llegaron?" : "Personas que viajan", llegada ?
+      "Marcá sólo a quienes ya están en el camping: una vez guardado, el ingreso no se puede borrar." : !completa ? null :
       "Registrá el ingreso y la salida de cada persona con la fecha real. Si alguien se va otro día que el resto, cargá su salida prevista.", grupoViaje));
-    if (!checkout && !editarFechas) base.appendChild(grupo("Vehículos", "Cargá cada vehículo con su patente, marca y color; el sector de estacionamiento es opcional. " +
+    if (completa || llegada) base.appendChild(grupo("Vehículos", llegada ? "Si vienen en auto, cargalo con su patente, marca y color." :
+      "Cargá cada vehículo con su patente, marca y color; el sector de estacionamiento es opcional. " +
       "Si durante la estadía llega otro auto, agregalo con su fecha de ingreso; si uno se va antes, registrá su salida.", grupoVehiculos));
     var enPredio = vehiculosPrevios.filter(function (v) { return v.en_predio; });
     if (checkout && enPredio.length) base.appendChild(grupo(enPredio.length === 1 ? "Vehículo en el predio" : "Vehículos en el predio", null,
       tabla(["Patente", "Vehículo", "Estacionamiento"], enPredio.map(function (v) { return [h("strong", v.patente), [v.marca, v.color].filter(Boolean).join(" · "), texto(v.sector)]; }))));
     if (!editarFechas) base.appendChild(gExtra);
-    base.appendChild(grupo(checkout ? "Liquidación" : "Importe y observaciones", null, h("div.columna", h("div.rec-grid", !checkout && !editarFechas ? P.campo("Precio acordado ($)", manual, {
+    base.appendChild(grupo(checkout ? "Liquidación" : llegada ? "Observaciones" : "Importe y observaciones", null, h("div.columna", llegada ? campoUbicacion : null, h("div.rec-grid", completa ? P.campo("Precio acordado ($)", manual, {
       ayuda: "En General, vacío usa la tarifa. En las otras modalidades es obligatorio. Cero es gratuidad. Los alquileres se suman aparte."
-    }) : null, !checkout && !editarFechas ? P.campo("Cupón de descuento o promoción", cupon, {
+    }) : null, completa ? P.campo("Cupón de descuento o promoción", cupon, {
       ayuda: "Ingresá el código de Mi AJB con o sin #. Si cargás un precio acordado, el cupón se calcula sobre ese precio según sus condiciones."
-    }) : null, P.campo(checkout ? "Observación de la salida" : "Motivo del cambio", motivo), !checkout && !editarFechas ? P.campo("Observaciones de la reserva", obs) : null),
+    }) : null, llegada ? null : P.campo(checkout ? "Observación de la salida" : "Motivo del cambio", motivo), completa || llegada ? P.campo("Observaciones de la reserva", obs) : null),
       h("div.rec-pie-acciones", guardar), pre)));
     if (previo) {
       Object.keys(campos).forEach(function (clave) { if (previo.campos[clave] !== undefined) campos[clave].value = previo.campos[clave]; });
@@ -971,7 +995,7 @@
       return;
     }
     if (accion === "extender") fin.focus();
-    if (r.id && !checkout && !editarFechas) return buscarTitular(String(r.titular_dni), true);
+    if (r.id && completa) return buscarTitular(String(r.titular_dni), true);
   }
   P.ruta.registrar(/^\/recepcion\/nueva$/, function (c) {
     return get("opciones").then(function (o) {
@@ -1264,6 +1288,7 @@
             })));
           });
         var presentes = r.personas.some(function (p) { return p.entrada && !p.salida; });
+        var porLlegar = puedeAjustar(r) && r.fecha_inicio <= P.hoy() && P.hoy() <= r.fecha_fin && r.personas.some(function (p) { return !p.entrada && !p.salida; });
         var salieron = r.personas.some(function (p) { return p.entrada; }) && !presentes;
         var salidaReal = salieron ? r.personas.map(function (p) { return p.salida || ""; }).sort().pop() : null;
         var datosLiq = { total: r.precio_total, adicionales: lineas, cuenta: a, manual: r.manual,
@@ -1272,6 +1297,7 @@
           P.ejecutar(e.currentTarget, function () { return P.imprimirComprobanteEstadia(Object.assign({ reserva: r, empresa: d.empresa, predio: (P.estado.sesion.predio || {}).nombre }, datosLiq)); }).catch(function () {});
         } });
         var acciones = [
+          porLlegar ? btn("Registrar llegada", function () { ir(id + "/editar?accion=llegada"); }, presentes ? "secundario" : "primario", { icono: "check" }) : null,
           presentes ? btn("Registrar salida", function () { ir(id + "/editar?accion=salida"); }, "primario", { icono: "salir" }) : null,
           r.tipo !== "PASA_EL_DIA" && r.personas.some(function (p) { return !p.salida; }) ? btn("Modificar días por persona", function () { ir(id + "/editar?accion=fechas"); }) : null,
           btn("Editar reserva", function () { ir(id + "/editar"); }, "secundario", { icono: "editar" }),
