@@ -229,13 +229,16 @@ test("el listado de Recepción respeta el corte, los pagos divididos y el cierre
   assert.ok(nuevo.id > siguiente.id);
   await assert.rejects(get(admin, ruta, query), /está anulado/);
   query.cierre_id = nuevo.id;
-  assert.deepEqual((await get(admin, ruta, { cierre_id: siguiente.id })).ventas.map(v => v.id), [ultima.id]);
+  const listaSiguiente = await get(admin, ruta, { cierre_id: siguiente.id });
+  assert.equal(listaSiguiente.cierre.reemplaza, null);
+  assert.deepEqual(listaSiguiente.ventas.map(v => v.id), [ultima.id]);
   const supervisor = { ...admin, usuario: { rol: "SUPERVISOR", bocas: [e.recepcion.id] } };
   assert.equal((await get(supervisor, "/caja/cierres/" + nuevo.id)).listado_recepcion, true);
   assert.equal((await get(dos, "/caja/cierres/" + nuevo.id)).listado_recepcion, undefined);
   await assert.rejects(get(dos, ruta, query), { status: 403 });
   const lista = await get(supervisor, ruta, query);
   assert.equal(lista.cierre.id, nuevo.id);
+  assert.equal(lista.cierre.reemplaza, cierre.id);
   assert.deepEqual(lista.ventas.map(v => v.id), [mixta.id, anulada.id, planilla.id]);
   assert.equal(lista.ventas[0].legajo, "M-22");
   assert.equal(lista.ventas[1].anulada, true);

@@ -200,6 +200,7 @@
 
   // ------------------------------------------------------------------ cierres de caja
   function negativo(importe) { return "- " + P.f.pesos(importe); }
+  function conSigno(importe) { return importe < 0 ? negativo(Math.abs(importe)) : P.f.pesos(importe); }
 
   function lineaDiferencia(p, diferencia) {
     var d = Number(diferencia) || 0;
@@ -228,6 +229,11 @@
       if (c.observaciones_definitivo) p.texto("MOTIVO: " + c.observaciones_definitivo);
     }
     if (datos.reemplazado_por) p.texto("EN SU LUGAR VALE EL CIERRE NRO " + datos.reemplazado_por);
+    if (anulado && (datos.pendiente_id || datos.por_rehacer)) {
+      p.texto("FALTA HACER DE NUEVO EL CIERRE NRO " + (datos.pendiente_id || c.id));
+      p.texto("LAS VENTAS SIGUEN REGISTRADAS");
+    }
+    if (corregido) p.texto("SIGUE CERRADO CON EL MISMO NUMERO");
     if (anulado || corregido) {
       p.texto((anulado ? "ANULADO POR: " : "CORREGIDO POR: ") + (c.definitivo_usuario_nombre || "ADMINISTRACION"));
       p.texto("EL " + P.f.fechaHora(c.definitivo_fecha));
@@ -242,7 +248,7 @@
       p.separar();
       p.texto("EFECTIVO DE VENTAS Y COBROS");
       p.par("VENTAS EN EFECTIVO", P.f.pesos(ef.ventas));
-      if (Number(ef.anulaciones)) p.par("ANULACIONES", negativo(ef.anulaciones));
+      if (Number(ef.anulaciones)) p.par("VENTAS ANULADAS", negativo(ef.anulaciones));
       if (Number(ef.otros_cobros)) p.par("OTROS COBROS", P.f.pesos(ef.otros_cobros));
       p.par("TOTAL VENTAS Y COBROS", P.f.pesos(ef.cobros));
       if (Number(ef.retiros)) { p.separar(); p.par("RETIROS DEL DIA", negativo(ef.retiros)); }
@@ -258,8 +264,11 @@
     if (temporal) {
       if (!relevo && c.efectivo_contado != null) p.par("DECLARADO AL CERRAR", P.f.pesos(c.efectivo_contado));
       if (control && c.estado === "CERRADO") {
-        p.par("EFECTIVO RECIBIDO", P.f.pesos((Number(c.recibido_ventas) || 0) + (Number(c.recibido_cambio) || 0)));
-        lineaDiferencia(p, c.diferencia_recepcion);
+        var recibido = (Number(c.recibido_ventas) || 0) + (Number(c.recibido_cambio) || 0);
+        if (!relevo && c.diferencia != null) p.par("DECLARADO - ESPERADO", conSigno(c.diferencia));
+        p.par("EFECTIVO RECIBIDO", P.f.pesos(recibido));
+        if (!relevo) p.par("RECIBIDO - DECLARADO", conSigno(c.diferencia_recepcion));
+        p.par("RECIBIDO - ESPERADO", conSigno(Math.round((recibido - Number(c.saldo_esperado)) * 100) / 100));
         if (!corregido && c.definitivo_usuario_nombre) p.texto("LO RECIBIO: " + c.definitivo_usuario_nombre);
       }
     } else if (c.efectivo_contado != null) {
@@ -274,6 +283,9 @@
     (datos.ventas_por_forma || []).forEach(function (v) {
       if (!control && (v.forma_pago === "EFECTIVO" || v.forma_pago === "MIXTO")) return;
       p.par((P.FORMAS[v.forma_pago] || v.forma_pago) + " (" + v.cantidad + ")", P.f.pesos(v.total));
+    });
+    if (control) (datos.anulaciones_efectivo || []).forEach(function (a) {
+      p.texto("VENTA NRO " + a.venta_id + " ANULADA. LOS MOVIMIENTOS " + a.ingreso_id + " Y " + a.egreso_id + " SE COMPENSAN.");
     });
     if (c.observaciones) { p.separar(); p.texto("OBSERVACIONES: " + c.observaciones); }
     if (!anulado) {

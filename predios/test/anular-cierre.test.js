@@ -119,6 +119,12 @@ test("hacer de nuevo un cierre lo anula y deja otro en su lugar, con otro númer
   assert.deepEqual((await get(admin, "/listados/cierres", { q: String(nuevo) })).filas.map((f) => f.id), [nuevo]);
   const sacados = (await get(admin, "/listados/caja", { f_vista: "anulados" })).filas;
   assert.ok(sacados.length === 4 && sacados.every((m) => m.cierre_id === id), JSON.stringify(sacados));
+  for (const q of ["#" + sacados[0].id, "N° " + sacados[0].id]) {
+    const exacto = (await get(admin, "/listados/caja", { q })).filas;
+    assert.deepEqual(exacto.map(m => [m.id, m.cierre_id, m.cierre_anulado]), [[sacados[0].id, id, 1]]);
+    const cajero = { ...admin, usuario: { id: 2, rol: "CAJERO", bocas: [e.boca.id] }, sesion: { caja_id: e.caja.id } };
+    assert.equal((await get(cajero, "/listados/caja", { q })).total, 0, "la búsqueda tampoco revela el arqueo");
+  }
 
   // Se puede hacer de nuevo otra vez, pero no con una pantalla vieja.
   await assert.rejects(e.anular(admin, id, { modo: "CONTAR", efectivo_contado: 1500 }), { codigo: "CIERRE_ANULADO" });
@@ -171,6 +177,80 @@ test("un cierre se hace de nuevo aunque la caja haya seguido, sin mover nada de 
   assert.equal((await get(admin, `/caja/cierres/${dos.id}`)).anulacion.reabrir, true, "y es el que se puede volver a abrir");
   const vigentes = (await get(admin, "/listados/cierres")).filas;
   assert.deepEqual(vigentes.map((f) => f.id).sort(), [dos.id, tres]);
+});
+
+test("si el turno siguiente ya tomó el cambio, un formulario viejo no confirma otro retiro en silencio", async (t) => {
+  const e = await escenario(t);
+  const { admin, caja, get, post } = e;
+  const ana = await e.entrar("ana");
+  await e.vender(ana, 10);
+  const { id } = await e.cerrar(ana, 900, 200);
+  const opciones = async () => (await get(admin, `/caja/cierres/${id}`)).anulacion;
+  const antes = await opciones();
+  assert.equal(antes.queda_fija, false);
+  // La apertura por el mismo importe no genera ningún movimiento nuevo.
+  await post(admin, "/caja/apertura", { caja_id: caja.id, importe: 200 });
+  const actual = await opciones();
+  assert.deepEqual([actual.reabrir, actual.queda_fija], [false, true]);
+  await assert.rejects(e.anular(admin, id, { modo: "REABRIR" }), { codigo: "CAJA_CON_ACTIVIDAD" });
+  const datos = { modo: "CONTAR", efectivo_contado: 1000, queda_en_caja: 50, revision: antes.revision };
+  await assert.rejects(e.anular(admin, id, datos), { status: 409 });
+  assert.equal((await e.fila(id)).estado, "CERRADO");
+  const nuevo = await e.anular(admin, id, { ...datos, revision: actual.revision, queda_en_caja: 200 });
+  assert.deepEqual([nuevo.retiro, nuevo.queda, (await e.resumen()).saldo_esperado], [800, 200, 200]);
+  assert.equal((await get(admin, `/caja/cierres/${nuevo.id}`)).anulacion.queda_fija, true);
+});
+
+test("no se puede reabrir un segundo cierre ni reemplazar un pendiente distinto al que se vio", async (t) => {
+  const e = await escenario(t);
+  const { admin, caja, get, post } = e;
+  const datos = { caja_id: caja.id, efectivo_contado: 0, queda_en_caja: 0 };
+  const uno = await post(admin, "/caja/cierre", datos);
+  const dos = await post(admin, "/caja/cierre", datos);
+  await e.anular(admin, dos.id, { modo: "REABRIR" });
+  await assert.rejects(e.anular(admin, uno.id, { modo: "REABRIR" }), { codigo: "CAJA_CON_ACTIVIDAD" });
+  const tres = await post(admin, "/caja/cierre", { ...datos, por_rehacer_id: dos.id });
+  await e.anular(admin, tres.id, { modo: "REABRIR" });
+  await assert.rejects(post(admin, "/caja/cierre", { ...datos, por_rehacer_id: dos.id }), { status: 409 });
+  const original = await get(admin, `/caja/cierres/${dos.id}`);
+  assert.deepEqual([original.reemplazado_por, original.pendiente_id], [null, tres.id]);
+  assert.equal((await e.fila(uno.id)).estado, "CERRADO");
+});
+
+test("buscar un número intermedio muestra el último reemplazo y las ventas una sola vez", async (t) => {
+  const e = await escenario(t);
+  const { admin, get } = e;
+  const ana = await e.entrar("ana");
+  await e.vender(ana, 10);
+  const uno = await e.cerrar(ana, 900, 200);
+  const rehacer = (id) => e.anular(admin, id, { modo: "CONTAR", efectivo_contado: 1000, queda_en_caja: 200 });
+  const dos = await rehacer(uno.id), tres = await rehacer(dos.id), cuatro = await rehacer(tres.id);
+  const lista = await get(admin, "/listados/cierres", { q: "N° " + dos.id });
+  assert.deepEqual(lista.filas.map(f => f.id), [cuatro.id, tres.id, dos.id]);
+  assert.equal(lista.totales.ventas_total, 1000);
+  assert.deepEqual((await get(admin, "/listados/cierres", { q: String(cuatro.id) })).filas.map(f => f.id), [cuatro.id]);
+});
+
+test("al rehacer un cierre sus movimientos siguen antes de las ventas del siguiente turno en el mismo segundo", async (t) => {
+  const e = await escenario(t);
+  const { admin, get, db } = e;
+  const ana = await e.entrar("ana");
+  await e.vender(ana, 10);
+  const uno = await e.cerrar(ana, 900, 200);
+  const beto = await e.entrar("beto");
+  await e.vender(beto, 3);
+  // Los dos turnos se suceden en el mismo segundo.
+  const fecha = (await e.fila(uno.id)).fecha;
+  await db.run("UPDATE predio_caja_movimiento SET fecha = ?", [fecha]);
+  const nuevo = await e.anular(admin, uno.id, { modo: "CONTAR", efectivo_contado: 1000 });
+  const lista = async () => (await get(admin, "/listados/caja")).filas.map(m => [m.cierre_id, m.saldo]);
+  assert.deepEqual(await lista(), [[null, 500], [nuevo.id, 200], [nuevo.id, 1000]]);
+  const dos = await e.cerrar(beto, 500, 0);
+  const ultimo = await e.anular(admin, nuevo.id, { modo: "CONTAR", efectivo_contado: 1000 });
+  await db.run("UPDATE predio_caja_movimiento SET fecha = ?", [fecha]);
+  await db.run("UPDATE predio_cierre SET fecha = ?", [fecha]);
+  assert.deepEqual(await lista(), [[dos.id, 0], [dos.id, 500], [ultimo.id, 200], [ultimo.id, 1000]]);
+  assert.deepEqual((await get(admin, "/listados/cierres")).filas.map(f => f.id), [dos.id, ultimo.id]);
 });
 
 test("volver a abrir la caja anula el cierre, devuelve el turno a quien lo cerró y avisa que falta cerrarla", async (t) => {
@@ -272,7 +352,32 @@ test("si los movimientos no coinciden con los totales del cierre, no se hace de 
   const foto = async () => JSON.stringify([await db.all("SELECT * FROM predio_cierre"), await db.all("SELECT * FROM predio_caja_movimiento ORDER BY id")]);
   const antes = await foto();
   await assert.rejects(e.anular(admin, id, { modo: "CONTAR", efectivo_contado: 1000 }), { codigo: "CIERRE_INCONSISTENTE" });
+  await assert.rejects(e.anular(admin, id, { modo: "REABRIR" }), { codigo: "CIERRE_INCONSISTENTE" });
   assert.equal(await foto(), antes);
+  await db.run("UPDATE predio_cierre SET ingresos = 1000 WHERE id = ?", [id]);
+  await db.run("UPDATE predio_caja_movimiento SET importe = 600 WHERE cierre_id = ? AND concepto = 'CIERRE_CAJA'", [id]);
+  const sinParteDelRetiro = await foto();
+  for (const modo of ["CONTAR", "REABRIR"]) {
+    await assert.rejects(e.anular(admin, id, { modo, efectivo_contado: 1000 }), { codigo: "CIERRE_INCONSISTENTE" });
+    assert.equal(await foto(), sinParteDelRetiro);
+  }
+});
+
+test("una nota de un ajuste que termina con el mismo número no se compensa como parte del cierre", async (t) => {
+  const e = await escenario(t);
+  const { caja, admin, db, post } = e;
+  const ana = await e.entrar("ana");
+  await e.vender(ana, 10);
+  const ajuste = await post(admin, "/caja/ajuste", { caja_id: caja.id, concepto: "OTROS", tipo: "INGRESO", importe: 50, observaciones: "Recibo N° 1" });
+  const { id } = await e.cerrar(ana, 900, 200);
+  assert.equal(id, 1);
+  await db.run("UPDATE predio_caja_movimiento SET fecha = ? WHERE id = ?", [(await e.fila(id)).fecha, ajuste.id]);
+  const hecho = await e.anular(admin, id, { modo: "CONTAR", efectivo_contado: 1050 });
+  const asociado = () => db.get("SELECT cierre_id FROM predio_caja_movimiento WHERE id = ?", [ajuste.id]);
+  assert.equal((await asociado()).cierre_id, hecho.id);
+  await e.anular(admin, hecho.id, { modo: "REABRIR" });
+  assert.equal((await asociado()).cierre_id, null);
+  assert.equal((await e.resumen()).saldo_esperado, 1050);
 });
 
 test("la caja no se vuelve a abrir si después hubo ventas o movimientos, o si está deshabilitada", async (t) => {

@@ -166,7 +166,8 @@
       ".medios { display: flex; flex-wrap: wrap; gap: 6px 20px; margin-top: 8px; } .anulada { color: #961f1a; }";
     var nodo = h("div",
       h("div.cab", h("div", [empresa.razon_social, empresa.nombre_predio].filter(Boolean).join(" · ")),
-        h("h1", "Ventas de Recepción"), h("strong", periodo)),
+        h("h1", "Ventas de Recepción"), h("strong", periodo),
+        c && c.reemplaza ? h("div", "Reemplaza al cierre N° " + c.reemplaza + ", que quedó anulado. Se conservaron las ventas del turno.") : null),
       h("table",
         h("thead", h("tr", h("th", "Ticket"), h("th", "Fecha"), h("th", "Legajo / DNI"), h("th", "Apellido y nombre"),
           h("th", "Forma de pago"), h("th.num", "Efectivo"), h("th.num", "Pago electrónico"), h("th.num", "Otros"), h("th.num", "Total ($)"))),

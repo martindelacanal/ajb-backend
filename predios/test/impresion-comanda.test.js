@@ -394,6 +394,9 @@ test("la hoja A4 de Recepción separa los medios en un renglón por ticket y dej
   assert.doesNotMatch(hoja, /1\.777|Efectivo esperado/);
   await P.imprimirVentasRecepcion({ ...datos, cierre: null, desde: "2026-11-05", hasta: "2026-11-05" });
   assert.match(texto(trabajos[1].body), /Del 05\/11\/2026 al 05\/11\/2026/);
+  assert.doesNotMatch(hoja + texto(trabajos[1].body), /Reemplaza al cierre/);
+  await P.imprimirVentasRecepcion({ ...datos, cierre: { ...datos.cierre, reemplaza: 25 } });
+  assert.match(texto(trabajos[2].body), /Cierre N° 47 .*Reemplaza al cierre N° 25, que quedó anulado\. Se conservaron las ventas del turno\./);
 });
 
 test("el cierre respeta el ancho de la caja y conserva importes, observaciones y firmas", async () => {
@@ -456,6 +459,7 @@ test("el cierre sale en un solo ticket: el del cajero, sin lo que esperaba el si
     const [corregido] = partes(s.trabajos[2]);
     assert.match(corregido, /\*\*\* CIERRE CORREGIDO \*\*\*/);
     assert.match(corregido, /CORREGIDO POR: ADRIAN/);
+    assert.match(corregido.replace(/\s+/g, " "), /SIGUE CERRADO CON EL MISMO NUMERO/);
     assert.match(corregido, /MOTIVO: FALTO UN FAJO/);
     await s.P.imprimirCierre({ ...gestion, cierre: { ...gestion.cierre, ...firma, estado: "ANULADO" } });
     const [anulado] = partes(s.trabajos[3]);
@@ -465,8 +469,11 @@ test("el cierre sale en un solo ticket: el del cajero, sin lo que esperaba el si
     // El anulado dice cuál vale en su lugar, y el que lo reemplaza, a cuál reemplazó.
     await s.P.imprimirCierre({ ...gestion, reemplazado_por: 8, cierre: { ...gestion.cierre, ...firma, estado: "ANULADO" } });
     await s.P.imprimirCierre({ ...gestion, reemplaza: 7, cierre: { ...gestion.cierre, ...firma, id: 8, usuario_nombre: "Adrián", autorizacion: "ADMIN" } });
+    await s.P.imprimirCierre({ ...gestion, pendiente_id: 8, cierre: { ...gestion.cierre, ...firma, estado: "ANULADO" } });
     const deUna = (doc) => { const [papel] = partes(doc); verificarPapel([papel], columnas); return papel.replace(/\s+/g, " "); };
-    const [reemplazado, rehecho] = s.trabajos.splice(4).map(deUna);
+    const [reemplazado, rehecho, porRehacer] = s.trabajos.splice(4).map(deUna);
+    assert.match(porRehacer, /FALTA HACER DE NUEVO EL CIERRE NRO 8 LAS VENTAS SIGUEN REGISTRADAS/);
+    assert.doesNotMatch(reemplazado, /FALTA HACER/);
     assert.match(reemplazado, /EN SU LUGAR VALE EL CIERRE NRO 8/);
     assert.match(rehecho, /CIERRE DE CAJA NRO: 000008 .*TURNO DE: ANA LO HIZO DE NUEVO: ADRIAN EL 05\/11\/2026 08:00 .*REEMPLAZA AL CIERRE NRO 7, QUE QUEDO ANULADO MOTIVO: FALTO UN FAJO/);
     assert.match(rehecho, /FIRMA DE QUIEN CIERRA/);
@@ -485,7 +492,15 @@ test("el cierre sale en un solo ticket: el del cajero, sin lo que esperaba el si
     await s.P.imprimirCierre({ ...gestion, cierre: { ...viejo, estado: "PENDIENTE" } });
     assert.match(partes(s.trabajos[5])[0], /FALTA ANOTAR EL EFECTIVO\s+RECIBIDO[\s\S]*DECLARADO AL CERRAR +\$ 1\.440,00/);
     await s.P.imprimirCierre({ ...gestion, cierre: { ...viejo, recibido_ventas: 1430, recibido_cambio: 0, diferencia_recepcion: -10 } });
-    assert.match(partes(s.trabajos[6])[0], /EFECTIVO RECIBIDO +\$ 1\.430,00\n+FALTANTE +\$ 10,00/);
+    assert.match(deUna(s.trabajos[6]), /EFECTIVO RECIBIDO \$ 1\.430,00 RECIBIDO - DECLARADO - \$ 10,00 RECIBIDO - ESPERADO - \$ 20,00/);
+    await s.P.imprimirCierre({ ...gestion, cierre: { ...viejo, efectivo_contado: 2000, saldo_esperado: 1000, diferencia: 1000,
+      recibido_ventas: 1000, recibido_cambio: 0, diferencia_recepcion: -1000 },
+      anulaciones_efectivo: [{ venta_id: 35, ingreso_id: 46, egreso_id: 47, importe: 500 }] });
+    const temporal = deUna(s.trabajos[7]);
+    assert.match(temporal, /DECLARADO - ESPERADO \$ 1\.000,00/);
+    assert.match(temporal, /RECIBIDO - DECLARADO - \$ 1\.000,00 RECIBIDO - ESPERADO \$ 0,00/);
+    assert.match(temporal, /VENTA NRO 35 ANULADA. LOS MOVIMIENTOS 46 Y 47 SE COMPENSAN/);
+    assert.doesNotMatch(temporal, /FALTANTE|SOBRANTE/);
   }
 });
 

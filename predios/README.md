@@ -216,25 +216,38 @@ solicitudes, bajas o movimientos se da de baja para no romper el historial (`lib
   a cargar. Hay dos maneras:
   - **Anular y hacer de nuevo** (`modo: "CONTAR"`): se vuelve a contar el efectivo ahí mismo
     y queda otro cierre en su lugar, con otro número y con el turno, la fecha y las ventas
-    del anulado. Sirve aunque otra persona ya haya seguido en la caja (en ese caso no se
-    puede cambiar lo que había quedado para el turno siguiente).
+    del anulado. Si la caja siguió trabajando o se registró la apertura siguiente, se
+    conserva el cambio que recibió ese turno. Si entretanto cambió lo que se puede
+    retirar, la pantalla pide revisar los importes antes de guardar.
   - **Volver a abrir la caja** (`modo: "REABRIR"`): la caja vuelve a estar como antes de
     cerrarla, con sus ventas, su efectivo y el turno de quien la atendía. Sirve si se cerró
-    antes de tiempo o falta anular una venta. Sólo si nadie trabajó después: con ventas,
-    movimientos, otro turno u otro cierre responde 409 `CAJA_CON_ACTIVIDAD`. Hasta que se la
-    cierra otra vez, la caja y la lista avisan que falta hacer de nuevo ese cierre.
+    antes de tiempo o falta anular una venta. Las ventas, movimientos, aperturas o cierres
+    posteriores impiden reabrirla (409 `CAJA_CON_ACTIVIDAD`). Sólo puede haber un cierre
+    por rehacer en cada caja. Al cerrar otra vez se comprueba que el número pendiente
+    (`por_rehacer_id`) siga siendo el que se mostró en pantalla.
   - El nuevo guarda a cuál reemplaza y qué lugar ocupa al principio de `efectivo_detalle`
     (`{"reemplaza":25,"lugar":25,…}`): aunque su número sea mayor, sigue estando antes que los
     cierres que vinieron después. Ese orden está en `lib/cierres.js`: una consulta que
     necesite el último cierre o el anterior tiene que usarlo en vez de ordenar por número.
-  - No se borra nada: lo que había generado el anulado se compensa con otro movimiento suyo.
-    Las listas no muestran los cierres anulados ni sus movimientos. Se consultan con el
-    filtro («Anulado» y «De cierres anulados») o buscando el número del cierre, que trae el
-    anulado y el que vale en su lugar. El ticket del nuevo dice a cuál reemplaza.
-  - Antes de cambiar algo se comprueba que los movimientos del turno coincidan con los
-    totales del cierre; si no coinciden responde 409 `CIERRE_INCONSISTENTE`.
-  - Durante unos días de diciembre de 2026 los cierres se corregían sobre ellos mismos, sin
-    cambiar de número. Figuran como «Corregido» y también se pueden hacer de nuevo.
+  - Cada movimiento tiene su propio número. En **Movimientos de caja**, escribí `#46`
+    o `N° 46` para encontrar un movimiento y tocá su número de cierre para ver el detalle.
+    Todos los movimientos de un mismo cierre comparten el número de cierre. Si el cobro en
+    efectivo y su anulación se compensan, el detalle y el ticket de Administración muestran
+    los dos números de movimiento y el de la venta. El cierre sigue vigente.
+  - El retiro y la diferencia de un cierre anulado se compensan. Se conservan en el
+    historial, accesible con «Anulado» o «De cierres anulados». En **Cierres de caja**,
+    buscar el número de un cierre muestra sus reemplazos hasta el vigente. Si aún falta
+    cerrar, el detalle y el ticket indican cuál está pendiente. Tanto el ticket nuevo como
+    la hoja de ventas de Recepción identifican el cierre al que reemplazan.
+  - Antes de rehacer o reabrir, se comprueban los ingresos y egresos del turno, la
+    diferencia y el retiro. Si los importes no concuerdan, se revierte la operación
+    completa (409 `CIERRE_INCONSISTENTE`).
+  - Los cierres que la versión anterior corregía con el mismo número figuran como
+    «Corregido». Siguen cerrados, aunque dos ajustes de efectivo se compensen entre sí.
+    En los temporales, esas correcciones cambiaban sólo lo recibido por Administración.
+    El detalle distingue el efectivo esperado, lo que declaró el cajero y lo que recibió
+    Administración. Antes de rehacer el cierre, verificá cuánto se contó en ese turno,
+    incluido el cambio. Sólo hace falta rehacerlo si la declaración fue incorrecta.
   - Capacidad remota `cierre-anular-v1`: desde Mi AJB, la orden espera a que la notebook la
     tenga.
 - Hasta diciembre de 2026 el cajero hacía un cierre temporal, con el efectivo en dos bolsas.

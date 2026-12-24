@@ -25,7 +25,7 @@ const { emitirAviso } = require("../avisos");
 const { turnoAbierto, verificarOperador, liberarTurnoVacio } = require("../turnos-caja");
 
 const CONCEPTOS_AJUSTE = ["CIERRE_CAJA", "INGRESO_DINERO", "RETIRO_DINERO", "OTROS"];
-const { leerJson, lugarDe, ultimaVenta, ultimoCierre, cierreQueReemplaza, cierrePorRehacer } = require("../cierres");
+const { ACCIONES_CIERRE, leerJson, lugarDe, ultimaVenta, ultimoCierre, cierreQueReemplaza, cierrePorRehacer } = require("../cierres");
 const { bocasPermitidas: recepciones } = require("./ventas-recepcion");
 
 // Un saldo de apertura deja de describir la caja cuando hay un cierre posterior: el
@@ -421,9 +421,18 @@ function movimientoDeCierre(t, ctx, cierre, { concepto, importe, observaciones, 
   });
 }
 
-// Los que generó el propio cierre: terminan con su número.
-const GENERADOS_POR_CIERRE = "concepto IN ('OTROS', 'CIERRE_CAJA', 'CIERRE_TEMPORAL') AND fecha >= ? AND COALESCE(observaciones, '') LIKE ?";
-const propiosDe = (ctx, c) => [ctx.pid, c.caja_id, c.id, c.fecha, `%N° ${c.id}`];
+// Incluir los temporales y las correcciones de versiones anteriores. El sufijo solo
+// no basta: un ajuste manual del mismo segundo puede decir, por ejemplo, «Recibo N° 25».
+const TEXTOS_CIERRE = [
+  "Faltante en el cierre", "Sobrante en el cierre", "Retiro de la recaudación · cierre",
+  "Corrección de lo contado · cierre", "Corrección del retiro · cierre",
+  "Faltante en el cierre temporal", "Sobrante en el cierre temporal",
+  "Bolsas de recaudación y de cambio en custodia · cierre temporal", "Bolsas en custodia · cierre temporal",
+  "Bolsa única sin contar en custodia · relevo sin cierre",
+];
+const GENERADOS_POR_CIERRE = `concepto IN ('OTROS', 'CIERRE_CAJA', 'CIERRE_TEMPORAL') AND fecha >= ?
+  AND COALESCE(observaciones, '') IN (${TEXTOS_CIERRE.map(() => "?").join(",")})`;
+const propiosDe = (ctx, c) => [ctx.pid, c.caja_id, c.id, c.fecha, ...TEXTOS_CIERRE.map(texto => `${texto} N° ${c.id}`)];
 
 // La diferencia y lo que se retira, para que la caja quede con lo que se dejó.
 async function generarMovimientos(t, ctx, cierre, { diferencia, retiro, fecha, turnoId }) {
@@ -448,6 +457,9 @@ async function asentarCierre(t, ctx, { caja, turno, r, contado, queda, observaci
   const quien = N.nombreActor(ctx);
   // Si el último cierre se anuló y la caja había quedado abierta, este es el que lo reemplaza.
   const anulado = await cierrePorRehacer(t, ctx.pid, cajaId);
+  if (ctx.body.por_rehacer_id !== undefined && Number(ctx.body.por_rehacer_id || 0) !== (anulado?.id || 0)) {
+    throw U.error("Cambió el cierre que faltaba hacer de nuevo. Volvé a abrir la caja para revisar el turno.", 409);
+  }
   const relacion = anulado ? { reemplaza: anulado.id, lugar: anulado.lugar } : {};
   const cierreId = await N.insertar(t, ctx, "predio_cierre", {
     caja_id: cajaId, boca_id: caja.boca_id, fecha: ahora, usuario_id: ctx.usuario.id, usuario_nombre: quien,
@@ -594,17 +606,37 @@ function revisionCierre(c) {
     aNumero(c.recibido_ventas), aNumero(c.recibido_cambio)]));
 }
 
+// Si el cambio coincide con lo que quedó, la nueva apertura no genera movimiento. Los ID
+// de auditoría distinguen el orden aun en el mismo segundo. Volver a contar un cierre
+// (reemplazo con motivo) no inicia otro turno ni deja sin efecto una apertura posterior.
+async function hayAperturaPosterior(db, ctx, c) {
+  const acciones = [...ACCIONES_CIERRE, "Saldo de apertura", "Corrección del saldo de apertura",
+    "Cambio inicial declarado al abrir la caja", "Cambio inicial declarado NO coincide", "Saldo de apertura confirmado", "Saldo de apertura NO coincide"];
+  const registros = await db.all(`SELECT accion, detalle FROM predio_auditoria
+    WHERE predio_id = ? AND entidad = 'caja' AND entidad_id = ? AND fecha >= ?
+    AND accion IN (${acciones.map(() => "?").join(",")}) ORDER BY id DESC`, [ctx.pid, c.caja_id, c.fecha, ...acciones]);
+  for (const r of registros) {
+    if (!ACCIONES_CIERRE.includes(r.accion)) return true;
+    const detalle = leerJson(r.detalle, {});
+    if (!detalle.reemplaza || !detalle.motivo) return false;
+  }
+  return false;
+}
+
 // Por qué la caja ya no se puede volver a abrir como estaba antes de un cierre. Null: se puede.
 async function motivoSinReabrir(db, ctx, c) {
   const ultimo = await ultimoCierre(db, ctx.pid, c.caja_id);
   if (Number(ultimo?.id) !== Number(c.id)) return `después se hizo el cierre N° ${ultimo?.id}`;
+  const pendiente = await cierrePorRehacer(db, ctx.pid, c.caja_id);
+  if (pendiente) return `todavía falta hacer de nuevo el cierre N° ${pendiente.id}`;
   const turno = await turnoAbierto(db, ctx.pid, c.caja_id);
   const cerrado = c.turno_id ? await N.obtener(db, ctx, "predio_turno", c.turno_id) : null;
   if (turno && Number(turno.usuario_id) !== Number(cerrado?.usuario_id)) return `${turno.usuario_nombre} ya está atendiendo la caja`;
   const corte = ultimo.ultima_venta_id === undefined ? "fecha>?" : "id>?";
   const hubo = await db.get("SELECT id FROM predio_caja_movimiento WHERE predio_id=? AND caja_id=? AND cierre_id IS NULL LIMIT 1", [ctx.pid, c.caja_id])
     || await db.get(`SELECT id FROM predio_venta WHERE predio_id=? AND caja_id=? AND ${corte} LIMIT 1`, [ctx.pid, c.caja_id, ultimo.ultima_venta_id ?? ultimo.fecha]);
-  return hubo ? "ya hay ventas o movimientos posteriores" : null;
+  if (hubo) return "ya hay ventas o movimientos posteriores";
+  return await hayAperturaPosterior(db, ctx, c) ? "ya se registró el cambio del turno siguiente" : null;
 }
 
 // Qué se puede hacer con un cierre ya hecho, para armar la pantalla antes de pedirlo.
@@ -659,10 +691,21 @@ async function deshacerCierre(t, ctx, c, firma, nuevoId) {
   const propios = propiosDe(ctx, c);
   const generados = await t.all(`SELECT concepto, tipo, importe FROM predio_caja_movimiento
     WHERE predio_id = ? AND caja_id = ? AND cierre_id = ? AND ${GENERADOS_POR_CIERRE}`, propios);
-  await t.run(`UPDATE predio_caja_movimiento SET cierre_id = ?
-    WHERE predio_id = ? AND caja_id = ? AND cierre_id = ? AND NOT (${GENERADOS_POR_CIERRE})`, [nuevoId, ...propios]);
   const neto = new Map();
   for (const m of generados) neto.set(m.concepto, U.redondear((neto.get(m.concepto) || 0) + (m.tipo === "INGRESO" ? 1 : -1) * Number(m.importe), 2));
+  // Tanto para volver a contar como para reabrir, comprobar las dos partes antes de
+  // compensar dinero: lo que entró en el turno y lo que generó el cierre al terminarlo.
+  const turno = await t.get(`SELECT COALESCE(SUM(CASE WHEN tipo = 'INGRESO' THEN importe ELSE 0 END), 0) AS ingresos,
+      COALESCE(SUM(CASE WHEN tipo = 'EGRESO' THEN importe ELSE 0 END), 0) AS egresos FROM predio_caja_movimiento
+    WHERE predio_id = ? AND caja_id = ? AND cierre_id = ? AND NOT (${GENERADOS_POR_CIERRE})`, propios);
+  const retiro = U.redondear(-(neto.get("CIERRE_CAJA") || 0) - (neto.get("CIERRE_TEMPORAL") || 0), 2);
+  if (["ingresos", "egresos"].some((k) => U.redondear(Number(turno[k]), 2) !== Number(c[k] || 0))
+    || (c.diferencia != null && (neto.get("OTROS") || 0) !== Number(c.diferencia))
+    || (c.retiro != null && retiro !== Number(c.retiro))) {
+    throw U.error(`Los movimientos del cierre N° ${c.id} no coinciden con sus totales. No se cambió nada. Avisá al soporte del sistema.`, 409, { codigo: "CIERRE_INCONSISTENTE" });
+  }
+  await t.run(`UPDATE predio_caja_movimiento SET cierre_id = ?
+    WHERE predio_id = ? AND caja_id = ? AND cierre_id = ? AND NOT (${GENERADOS_POR_CIERRE})`, [nuevoId, ...propios]);
   for (const [concepto, total] of neto) {
     if (total) await movimientoDeCierre(t, ctx, c, { concepto, importe: -total, fecha: firma.definitivo_fecha, observaciones: "Anulación del cierre" });
   }
@@ -685,16 +728,15 @@ async function rehacerCierre(t, ctx, c, motivo, puede) {
   if (!puede.contar) throw U.error(puede.impide_contar, 409, { codigo: "CIERRE_POSTERIOR" });
   const contado = leerContado(ctx);
   const quedaba = U.redondear(Number(c.queda_en_caja || 0), 2);
+  // La caja pudo seguir trabajando mientras se completaba el formulario. Nunca confirmar
+  // un retiro distinto al que se le mostró a quien está corrigiendo el cierre.
+  if (puede.queda_fija && ctx.body.revision !== undefined && ctx.body.queda_en_caja != null
+      && U.numero(ctx.body.queda_en_caja, { min: 0, max: 99999999, campo: "Lo que queda en la caja" }) !== quedaba) {
+    throw U.error("La caja siguió trabajando y ya no se puede cambiar lo que quedó. Volvé a abrir el cierre y revisá los importes.", 409);
+  }
   const queda = puede.sigue_todo ? contado : puede.queda_fija ? quedaba : leerQueda(ctx, contado, quedaba);
   if (contado < queda) {
     throw U.error(`En la caja quedaron ${U.pesos(queda)} y con eso siguió el turno siguiente: lo contado no puede ser menos.`);
-  }
-  // Lo que pasa al cierre nuevo tiene que ser exactamente lo que había tomado el anterior.
-  const turno = await t.get(`SELECT COALESCE(SUM(CASE WHEN tipo = 'INGRESO' THEN importe ELSE 0 END), 0) AS ingresos,
-      COALESCE(SUM(CASE WHEN tipo = 'EGRESO' THEN importe ELSE 0 END), 0) AS egresos FROM predio_caja_movimiento
-    WHERE predio_id = ? AND caja_id = ? AND cierre_id = ? AND NOT (${GENERADOS_POR_CIERRE})`, propiosDe(ctx, c));
-  if (["ingresos", "egresos"].some((k) => U.redondear(Number(turno[k]), 2) !== U.redondear(Number(c[k] || 0), 2))) {
-    throw U.error(`Los movimientos del cierre N° ${c.id} no coinciden con sus totales, así que no se puede hacer de nuevo desde acá. No se cambió nada: avisá al soporte del sistema.`, 409, { codigo: "CIERRE_INCONSISTENTE" });
   }
   const firma = firmaDeCorreccion(ctx, motivo);
   const diferencia = U.redondear(contado - Number(c.saldo_esperado || 0), 2);
@@ -789,6 +831,20 @@ const SQL_CIERRE = `SELECT ci.*, ca.nombre AS caja, ca.ancho_ticket, b.nombre AS
   JOIN predio_caja ca ON ca.predio_id = ci.predio_id AND ca.id = ci.caja_id
   JOIN predio_boca b ON b.predio_id = ci.predio_id AND b.id = ci.boca_id`;
 
+// Sólo identificar pares que se compensaron en este cierre y corresponden a la misma
+// venta anulada. Dos importes iguales por sí solos no identifican una operación.
+async function anulacionesDeVenta(db, pid, c) {
+  const filas = await db.all(`SELECT m.venta_id, MAX(CASE WHEN m.concepto = 'VENTA' THEN m.id END) AS ingreso_id,
+      MAX(CASE WHEN m.concepto = 'ANULACION_VENTA' THEN m.id END) AS egreso_id, MAX(m.importe) AS importe
+    FROM predio_caja_movimiento m JOIN predio_venta v
+      ON v.predio_id = m.predio_id AND v.caja_id = m.caja_id AND v.id = m.venta_id
+    WHERE m.predio_id = ? AND m.caja_id = ? AND m.cierre_id = ? AND v.estado = 'ANULADA'
+      AND ((m.concepto = 'VENTA' AND m.tipo = 'INGRESO') OR (m.concepto = 'ANULACION_VENTA' AND m.tipo = 'EGRESO'))
+    GROUP BY m.venta_id HAVING COUNT(*) = 2 AND COUNT(DISTINCT m.concepto) = 2 AND MIN(m.importe) = MAX(m.importe)
+    ORDER BY ingreso_id`, [pid, c.caja_id, c.id]);
+  return filas.map(f => ({ venta_id: Number(f.venta_id), ingreso_id: Number(f.ingreso_id), egreso_id: Number(f.egreso_id), importe: Number(f.importe) }));
+}
+
 async function detalleCierre(ctx) {
   const id = U.id(ctx.params.id);
   const c = await ctx.db.get(`${SQL_CIERRE} WHERE ci.predio_id = ? AND ci.id = ?`, [ctx.pid, id]);
@@ -797,19 +853,24 @@ async function detalleCierre(ctx) {
   const config = await N.leerConfig(ctx.db, ctx);
   const detalle = leerJson(c.efectivo_detalle, null);
   const reemplazo = c.estado === "ANULADO" ? await cierreQueReemplaza(ctx.db, ctx.pid, c) : null;
+  const pendiente = c.estado === "ANULADO" && !reemplazo ? await cierrePorRehacer(ctx.db, ctx.pid, c.caja_id) : null;
   const comun = {
     ancho: Number(c.ancho_ticket) === 58 ? 58 : 80,
     empresa: { nombre_predio: config.nombre_predio, razon_social: config.razon_social },
     // Qué cierre reemplazó, cuál lo reemplaza y si la caja todavía espera que se la cierre de nuevo.
     reemplaza: detalle?.reemplaza ? Number(detalle.reemplaza) : null,
     reemplazado_por: reemplazo ? Number(reemplazo.id) : null,
-    por_rehacer: c.estado === "ANULADO" && !reemplazo && (await cierrePorRehacer(ctx.db, ctx.pid, c.caja_id))?.id === Number(c.id),
+    por_rehacer: pendiente?.id === Number(c.id),
+    pendiente_id: pendiente?.id || null,
   };
   if (!puedeGestionarCajas(ctx)) {
     // No enviar los JSON crudos: incluyen efectivo y totales. Los importes que contó los ve
     // quien hizo el cierre, y como los contó: sin las correcciones que se hacían sobre él.
     const propio = c.usuario_id != null && Number(c.usuario_id) === Number(ctx.usuario.id) && (c.tipo !== "TEMPORAL" || c.autorizacion !== "RELEVO");
-    const contado = detalle?.correcciones?.[0] || { contado: aNumero(c.efectivo_contado), queda: aNumero(c.queda_en_caja), retiro: aNumero(c.retiro) };
+    // En los temporales se corregía lo que recibió Administración, no la declaración
+    // del cajero. El cajero siempre debe ver su propia declaración.
+    const original = c.tipo !== "TEMPORAL" && detalle?.correcciones?.[0];
+    const contado = original || { contado: aNumero(c.efectivo_contado), queda: aNumero(c.queda_en_caja), retiro: aNumero(c.retiro) };
     return {
       ...comun,
       cierre: {
@@ -825,6 +886,7 @@ async function detalleCierre(ctx) {
   return {
     ...comun,
     cierre: { ...c, tipo: c.tipo || "DEFINITIVO", estado: c.estado || "CERRADO" },
+    anulaciones_efectivo: await anulacionesDeVenta(ctx.db, ctx.pid, c),
     listado_recepcion: (c.estado || "CERRADO") === "CERRADO" && (await recepciones(ctx)).includes(Number(c.boca_id)),
     ventas_por_forma: leerJson(c.ventas_detalle, []),
     // Los cierres anteriores a este desglose sólo tienen los totales.

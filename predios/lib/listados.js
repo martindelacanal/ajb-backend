@@ -873,18 +873,28 @@ L.ventas_productos = {
   },
 };
 
+// A igualdad de segundo, el retiro corregido sigue al final de su turno, antes de
+// las ventas del turno siguiente. Usar el mismo orden para el saldo y para la tabla.
+const ordenDeTurno = (c) => ["(m.cierre_id IS NULL)", lugarSql(c)];
+
 L.caja = {
   titulo: "Movimientos de caja",
   // El saldo corre por fecha: un cierre hecho de nuevo ocupa el lugar del anulado. Lo de los
   // anulados no se muestra ni se suma (se compensa solo): es como si no se hubieran hecho.
   from: `(SELECT m.*, SUM(CASE WHEN x.estado = 'ANULADO' THEN 0 WHEN m.tipo = 'INGRESO' THEN m.importe ELSE -m.importe END)
-          OVER (PARTITION BY m.caja_id ORDER BY m.fecha, m.id) AS saldo
+          OVER (PARTITION BY m.caja_id ORDER BY m.fecha, ${ordenDeTurno("x").join(", ")}, m.id) AS saldo
         FROM predio_caja_movimiento m LEFT JOIN predio_cierre x ON x.predio_id = m.predio_id AND x.id = m.cierre_id WHERE m.predio_id = :pid) m
     JOIN predio_caja c ON c.predio_id = m.predio_id AND c.id = m.caja_id
     JOIN predio_boca b ON b.predio_id = m.predio_id AND b.id = m.boca_id
     LEFT JOIN predio_cierre ci ON ci.predio_id = m.predio_id AND ci.id = m.cierre_id`,
   where: "1 = 1",
   aparte: { filtro: "vista", valor: "anulados", sql: vigenteSql("ci") },
+  // Con el prefijo se puede encontrar un movimiento histórico sin confundir su número
+  // con el del cierre ni perder la búsqueda de un recibo por sus dígitos.
+  busquedaExacta: (q) => {
+    const n = Number(/^(?:n\s*[°º]|#)\s*0*(\d{1,9})$/i.exec(q)?.[1]);
+    return n ? { sql: "m.id = ?", params: [n] } : null;
+  },
   alcance: (ctx) => ctx.usuario?.rol === "SUPERVISOR" ? alcanceBocas("m.boca_id")(ctx)
     : esAdmin(ctx) ? null : { sql: "m.caja_id = ?", params: [ctx.sesion?.caja_id || -1] },
   columnas: [
@@ -896,6 +906,7 @@ L.caja = {
     { clave: "egreso", titulo: "Egreso", expr: "CASE WHEN m.tipo = 'EGRESO' THEN m.importe ELSE 0 END", tipo: "money" },
     { clave: "saldo", titulo: "Saldo", expr: "m.saldo", tipo: "money" },
     { clave: "cierre_id", titulo: "N° de cierre", expr: "m.cierre_id", tipo: "int" },
+    { clave: "cierre_anulado", titulo: "Cierre anulado", expr: "ci.estado = 'ANULADO'", tipo: "bool", oculta: true, interna: true },
     { clave: "id", titulo: "N° de movimiento", expr: "m.id", tipo: "int" },
     { clave: "fecha_cierre", titulo: "Fecha cierre", expr: "ci.fecha", tipo: "dt" },
     { clave: "usuario_nombre", titulo: "Usuario", expr: "m.usuario_nombre", buscar: true },
@@ -921,6 +932,7 @@ L.caja = {
     { clave: "hasta", titulo: "Hasta", tipo: "hasta", expr: "m.fecha" },
   ],
   orden: { clave: "fecha", dir: "desc" },
+  desempateFecha: ordenDeTurno("ci"),
   totales: [
     { clave: "ingreso", expr: "SUM(CASE WHEN m.tipo = 'INGRESO' THEN m.importe ELSE 0 END)" },
     { clave: "egreso", expr: "SUM(CASE WHEN m.tipo = 'EGRESO' THEN m.importe ELSE 0 END)" },
@@ -982,7 +994,9 @@ L.cierres = {
   aparte: { filtro: "estado", valor: "ANULADO", sql: `${ESTADO_CIERRE} <> 'ANULADO'` },
   busquedaExacta: (q) => {
     const n = Number(/^(?:n\s*[°º]?\s*)?0*(\d{1,9})$/i.exec(q)?.[1]);
-    return n ? { sql: `ci.id = ? OR ${lugarSql("ci")} = ? OR ${reemplazaSql("ci")} = ?`, params: [n, n, n] } : null;
+    // También si se rehízo varias veces y se busca un número intermedio.
+    return n ? { sql: `ci.id >= ? AND ${lugarSql("ci")} = (SELECT ${lugarSql("origen")} FROM predio_cierre origen
+        WHERE origen.predio_id = ci.predio_id AND origen.caja_id = ci.caja_id AND origen.id = ?)`, params: [n, n] } : null;
   },
   columnas: [
     { clave: "id", titulo: "N° de cierre", expr: "ci.id", tipo: "int" },
@@ -997,7 +1011,8 @@ L.cierres = {
     { clave: "ventas_total", titulo: "Vendido", expr: "ci.ventas_total", tipo: "money" },
     { clave: "saldo_esperado", titulo: "Efectivo esperado", expr: "ci.saldo_esperado", tipo: "money" },
     { clave: "efectivo_contado", titulo: "Contado", expr: CONTADO_CIERRE, tipo: "money" },
-    { clave: "diferencia", titulo: "Diferencia", expr: DIFERENCIA_CIERRE, tipo: "money", signo: true },
+    { clave: "diferencia", titulo: "Diferencia al cierre", expr: DIFERENCIA_CIERRE, tipo: "money", signo: true },
+    { clave: "recibido", titulo: "Recibido en Administración", expr: "ci.recibido_ventas + COALESCE(ci.recibido_cambio, 0)", tipo: "money", oculta: true },
     { clave: "retiro", titulo: "Retiro", expr: "ci.retiro", tipo: "money" },
     { clave: "saldo", titulo: "Saldo", expr: "ci.queda_en_caja", tipo: "money" },
     { clave: "definitivo_usuario_nombre", titulo: "Última revisión", expr: "ci.definitivo_usuario_nombre", buscar: true, oculta: true },
@@ -1019,6 +1034,7 @@ L.cierres = {
     { clave: "hasta", titulo: "Hasta", tipo: "hasta", expr: "ci.fecha" },
   ],
   orden: { clave: "fecha", dir: "desc" },
+  desempateFecha: [lugarSql("ci")],
   totales: [
     { clave: "ventas_total", expr: sumaDeCierres("ci.ventas_total") },
     { clave: "diferencia", expr: sumaDeCierres(DIFERENCIA_CIERRE) },
@@ -1509,7 +1525,8 @@ async function ejecutar(ctx, nombre, query = {}) {
   const ordenCol = columnas.find((c) => c.clave === query.orden) || columnas.find((c) => c.clave === def.orden?.clave) || columnas[0];
   const dir = (query.dir || (query.orden ? "asc" : def.orden?.dir) || "asc").toLowerCase() === "desc" ? "DESC" : "ASC";
   const desempate = columnas.find((c) => c.clave === "id") || columnas[0];
-  const ordenSql = `${ordenCol.expr} ${dir}${desempate !== ordenCol ? `, ${desempate.expr} ${dir}` : ""}`;
+  const intermedias = ordenCol.clave === "fecha" ? def.desempateFecha || [] : [];
+  const ordenSql = [ordenCol.expr, ...intermedias, ...(desempate !== ordenCol ? [desempate.expr] : [])].map(expr => `${expr} ${dir}`).join(", ");
   const select = columnas.map((c) => `${c.expr} AS ${c.clave}`).join(", ");
 
   if (query.formato === "csv") {

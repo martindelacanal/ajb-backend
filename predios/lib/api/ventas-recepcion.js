@@ -78,9 +78,11 @@ async function listado(ctx) {
     throw U.error("El detalle de las ventas aún no coincide con los totales. Revisá la sincronización y volvé a intentar.", 409);
   }
   const config = await N.leerConfig(ctx.db, ctx);
+  const reemplaza = c && Cierres.leerJson(c.efectivo_detalle, {}).reemplaza;
   return {
     empresa: { nombre_predio: config.nombre_predio, razon_social: config.razon_social },
-    ...(c ? { cierre: { id: c.id, caja: c.caja, fecha: c.fecha } } : { desde: filtro.desde, hasta: filtro.hasta }),
+    ...(c ? { cierre: { id: c.id, caja: c.caja, fecha: c.fecha, reemplaza: reemplaza ? Number(reemplaza) : null } }
+      : { desde: filtro.desde, hasta: filtro.hasta }),
     ventas, confirmadas, total: total / 100,
     por_forma: Array.from(porForma, ([forma, centavos]) => ({ forma, total: centavos / 100 })),
   };

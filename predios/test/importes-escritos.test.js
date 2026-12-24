@@ -232,7 +232,19 @@ test("volver a abrir la caja pide el motivo, no manda importes y ofrece cerrarla
   s.botones[CERRAR]();
   await esperar();
   assert.equal(s.envios[1].ruta, "/caja/cierre");
+  assert.equal(s.envios[1].datos.por_rehacer_id, 12);
   assert.equal(abiertas.at(-1), "Listo: ahora vale el cierre N° 9");
+});
+
+test("el botón de rehacer de una pantalla vieja nunca abre un cierre para otro turno", async () => {
+  const s = pantalla({ respuestas: previa });
+  s.cargar("pantallas/caja.js");
+  let recargas = 0;
+  await s.P.cerrarCaja(1, () => { recargas++; }, 25);
+  assert.equal(recargas, 1);
+  assert.match(s.avisos[0].texto, /N° 25 ya no está pendiente/);
+  assert.equal(s.campos[CONTADO], undefined);
+  assert.equal(s.envios.length, 0);
 });
 
 test("completar un cierre temporal anterior respeta el punto de miles", async () => {

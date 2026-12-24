@@ -67,6 +67,52 @@ async function temporalAnterior(e, actor, { ventas, cambio, esperado }) {
   return id;
 }
 
+test("rehacer un temporal corregido conserva la venta por QR y la anulación del efectivo sin tocar cierres posteriores", async t => {
+  const e = await escenario(t);
+  const { db, admin, caja, post, get, turnoDe, vender } = e;
+  const caja_id = caja.id;
+  await post(admin, "/caja/apertura", { caja_id, importe: 1000 });
+  const ana = await turnoDe(2, "Ana");
+  const efectivo = await vender(ana, 5, "EFECTIVO");
+  await post(admin, `/ventas/${efectivo.id}/anular`, { motivo: "Cambio de medio de pago" });
+  const qr = await vender(ana, 5, "QR");
+  const resumen = (await get(admin, "/caja/estado", { caja_id })).resumen;
+  const id = await temporalAnterior(e, ana, { ventas: 1000, cambio: 1000, esperado: 1000 });
+  await post(admin, `/caja/cierres/${id}/definitivo`, { recibido_ventas: 0, recibido_cambio: 1000 });
+  // La versión anterior corregía lo recibido sin modificar lo que declaró quien cerró.
+  await N.actualizar(db, admin, "predio_cierre", id, {
+    ventas_total: resumen.ventas_total, ventas_efectivo: resumen.ventas_efectivo, ventas_detalle: JSON.stringify(resumen.ventas_por_forma),
+    efectivo_detalle: JSON.stringify({ ...resumen.efectivo, correcciones: [{ contado: 1000 }, { contado: 2000 }] }),
+  });
+  const posteriores = [];
+  for (let n = 0; n < 2; n++) {
+    await post(admin, "/caja/apertura", { caja_id, importe: 1000 });
+    posteriores.push((await post(admin, "/caja/cierre", { caja_id, efectivo_contado: 1000, queda_en_caja: 0 })).id);
+  }
+  const foto = () => db.all("SELECT * FROM predio_cierre WHERE id IN (?, ?) ORDER BY id", posteriores);
+  const antes = await foto();
+  const detalle = await get(admin, `/caja/cierres/${id}`);
+  const par = await db.all("SELECT id FROM predio_caja_movimiento WHERE venta_id=? ORDER BY id", [efectivo.id]);
+  assert.deepEqual(detalle.anulaciones_efectivo, [{ venta_id: efectivo.id, ingreso_id: par[0].id, egreso_id: par[1].id, importe: 500 }]);
+  assert.deepEqual([detalle.anulacion.contar, detalle.anulacion.queda_fija, detalle.anulacion.reabrir], [true, true, false]);
+  const fila = (await get(admin, "/listados/cierres", { q: String(id) })).filas[0];
+  assert.deepEqual([fila.estado, fila.efectivo_contado, fila.recibido, fila.diferencia], ["CORREGIDO", 2000, 1000, 1000]);
+  const propio = await get(ana, `/caja/cierres/${id}`);
+  assert.equal(propio.cierre.efectivo_contado, 2000);
+  assert.equal(propio.cierre.recibido_cambio, undefined);
+  assert.equal(propio.anulaciones_efectivo, undefined);
+  const resultado = await post(admin, `/caja/cierres/${id}/anular`, {
+    modo: "CONTAR", motivo: "Se sumó dos veces el cambio", efectivo_contado: 1000, queda_en_caja: 0, revision: detalle.anulacion.revision,
+  });
+  assert.deepEqual([resultado.anulado, resultado.diferencia, resultado.retiro, resultado.queda], [id, 0, 1000, 0]);
+  const nuevo = await get(admin, `/caja/cierres/${resultado.id}`);
+  assert.deepEqual(nuevo.anulaciones_efectivo, detalle.anulaciones_efectivo);
+  assert.deepEqual([nuevo.cierre.ventas_cantidad, nuevo.cierre.ventas_total, nuevo.cierre.ventas_efectivo], [1, 500, 0]);
+  assert.deepEqual((await db.all("SELECT id, estado FROM predio_venta ORDER BY id")).map(v => [v.id, v.estado]), [[efectivo.id, "ANULADA"], [qr.id, "CONFIRMADA"]]);
+  assert.deepEqual(await foto(), antes);
+  assert.equal(await e.saldo(), 0);
+});
+
 test("el cajero cierra la caja en forma definitiva, sin ver la diferencia, y el que sigue arranca con lo que quedó", async (t) => {
   const { db, admin, caja, post, get, turnoDe, vender, saldo } = await escenario(t);
   assert.equal((await get(admin, "/config")).clave_del_dia, undefined, "ya no existe la clave del día");
