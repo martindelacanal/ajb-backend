@@ -10,10 +10,21 @@ const { sembrarPredio } = require("../lib/semilla");
 const api = require("../lib/api");
 
 const resolver = () => new Promise(resolve => setImmediate(resolve));
+// Un campo no se ve si él, o la fila donde está, quedó oculto.
+function oculto(raiz, buscado, tapado = false) {
+  for (const n of raiz.hijos || []) {
+    if (typeof n !== "object") continue;
+    const sinVer = tapado || !!n.hidden;
+    if (n === buscado) return sinVer;
+    const dentro = oculto(n, buscado, sinVer);
+    if (dentro !== null) return dentro;
+  }
+  return null;
+}
 
 // Se ejecuta el formulario real; sólo se reemplaza el DOM. Los guardados pasan
 // por la API y SQLite para detectar también cambios involuntarios de precios.
-async function pantalla(t, { nuevo = false, producto = {}, fechas } = {}) {
+async function pantalla(t, { nuevo = false, producto = {}, fechas, base = {}, enSerie = false } = {}) {
   const db = crearSqlite(":memory:", { predioId: 1 });
   asegurarEsquema(db);
   t.after(() => db.cerrar());
@@ -31,7 +42,7 @@ async function pantalla(t, { nuevo = false, producto = {}, fechas } = {}) {
       [fechas.creacion, fechas.modificacion, "Sistema anterior (importación)", "Sistema actual", id]);
   }
 
-  const campos = new Map(), checks = new Map(), escritos = [], errores = [], guardados = [];
+  const campos = new Map(), checks = new Map(), escritos = [], errores = [], guardados = [], avisos = [];
   let modal, enfocado;
   class Nodo {
     constructor(tag, clases = []) {
@@ -128,10 +139,10 @@ async function pantalla(t, { nuevo = false, producto = {}, fechas } = {}) {
     async put(ruta, body) { escritos.push({ metodo: "PUT", ruta, body }); return llamar("PUT", ruta, body); },
     async post(ruta, body) { escritos.push({ metodo: "POST", ruta, body }); return llamar("POST", ruta, body); },
     ejecutar: (_boton, fn) => Promise.resolve().then(fn).catch(e => { errores.push(e); throw e; }),
-    aviso() {}, olvidarOpciones() {}, error: e => errores.push(e),
+    aviso: texto => avisos.push(texto), olvidarOpciones() {}, error: e => errores.push(e),
   };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, "../public/js/pantallas/gestion.js"), "utf8"), { window: { P } });
-  P.formProducto(nuevo ? {} : { id }, resultado => guardados.push(resultado));
+  P.formProducto(nuevo ? base : { id }, resultado => guardados.push(resultado), null, null, enSerie);
   await resolver();
   assert.deepEqual(errores, []);
   assert.ok(modal, "el formulario abre sin errores");
@@ -141,7 +152,11 @@ async function pantalla(t, { nuevo = false, producto = {}, fechas } = {}) {
     return input;
   };
   return {
-    P, db, id, control, checks, escritos, modal,
+    P, db, id, control, checks, escritos, avisos, campos,
+    get modal() { return modal; },
+    botones: () => Array.from(modal.acciones).filter(Boolean).map(b => b.textContent),
+    async tocar(texto) { modal.acciones.find(b => b && b.textContent === texto).disparar("click"); await resolver(); await resolver(); assert.deepEqual(errores, []); },
+    elegirDestino(valor) { const s = campos.get("Destino del producto").querySelector("select"); s.value = valor; s.disparar("change"); },
     escribir(etiqueta, valor) { const input = control(etiqueta); input.value = valor; input.disparar("input"); },
     manual(marcado) { const input = checks.get("Fijar el precio de venta a mano"); input.checked = marcado; input.disparar("change"); },
     get enfocado() { return enfocado; },
@@ -243,6 +258,73 @@ test("un producto nuevo empieza en automático y calcula su venta con los import
   assert.equal(body.codigo, null);
   assert.equal(body.precio_venta_manual, null);
   assert.deepEqual(await s.db.get("SELECT codigo, precio_venta FROM predio_producto WHERE nombre = ?", ["Producto nuevo"]), { codigo: null, precio_venta: 300 });
+});
+
+test("un alquiler se carga con su nombre, su código y el precio por día, sin costo ni margen", async t => {
+  const s = await pantalla(t, { nuevo: true, enSerie: true });
+  s.elegirDestino("ALQUILER");
+  for (const ausente of ["Se vende", "Precio de compra", "Margen de utilidad (%)", "Precio de venta", "Stock mínimo para avisos"]) {
+    const fila = s.campos.get(ausente);
+    assert.ok(oculto(s.modal.contenido, fila), ausente);
+  }
+  assert.ok(!oculto(s.modal.contenido, s.campos.get("Precio por día")));
+  s.escribir("Nombre", "Cabaña 4 afiliados temporada alta");
+  s.escribir("Código de barras o interno (opcional)", "1060");
+  await s.tocar("Crear producto");
+  assert.match(s.avisos.at(-1), /Ingresá el precio por día/);
+  assert.equal(s.enfocado, s.control("Precio por día"));
+  s.escribir("Precio por día", "85050");
+  assert.match(s.campos.get("Precio por día").textContent, /En la caja se cobra \$ 85\.100: los precios se redondean a \$100/);
+  await s.tocar("Crear y cargar otro");
+  assert.deepEqual({ ...await s.db.get("SELECT codigo, destino, precio_compra, margen, precio_venta FROM predio_producto WHERE nombre LIKE 'Cabaña 4%'") },
+    { codigo: "1060", destino: "ALQUILER", precio_compra: 0, margen: 0, precio_venta: 85100 });
+
+  // El siguiente arranca como alquiler y con el código que sigue: falta sólo el nombre y el precio.
+  assert.equal(s.modal.titulo, "Nuevo producto");
+  assert.equal(s.control("Nombre").value, "");
+  assert.equal(s.control("Código de barras o interno (opcional)").value, "1061");
+  assert.equal(s.campos.get("Destino del producto").querySelector("select").value, "ALQUILER");
+  assert.equal(s.control("Precio por día").value, "");
+  s.escribir("Nombre", "Cabaña 4 invitados temporada alta");
+  s.escribir("Precio por día", "120000");
+  await s.tocar("Crear producto");
+  assert.equal((await s.db.get("SELECT precio_venta FROM predio_producto WHERE codigo = '1061'")).precio_venta, 120000);
+});
+
+test("copiar un producto lleva sus datos a uno nuevo y no toca el original", async t => {
+  const s = await pantalla(t, { producto: { destino: "ALQUILER", codigo: "1040", precio_venta_manual: 30000, precio_compra: 0, margen: 0 }, enSerie: true });
+  assert.deepEqual(s.botones(), ["Cancelar", "Copiar", "Guardar cambios"]);
+  await s.tocar("Copiar");
+  assert.equal(s.modal.titulo, "Nuevo producto");
+  assert.match(s.modal.subtitulo, /Copia de «Producto con precio guardado»/);
+  assert.equal(s.control("Código de barras o interno (opcional)").value, "1041");
+  assert.equal(s.P.numeroDe(s.control("Precio por día").value), 30000);
+  s.escribir("Nombre", "El mismo, para invitados");
+  s.escribir("Precio por día", "45000");
+  await s.tocar("Crear producto");
+  const { nombre, precio_venta } = await s.ficha();
+  assert.deepEqual({ nombre, precio_venta }, { nombre: "Producto con precio guardado", precio_venta: 30000 });
+  assert.equal((await s.db.get("SELECT precio_venta FROM predio_producto WHERE codigo = '1041'")).precio_venta, 45000);
+});
+
+test("cambiar el nombre de un alquiler no toca su precio, y cambiar el precio deja una revisión", async t => {
+  const alquiler = { destino: "ALQUILER", precio_compra: 30000, margen: 0, precio_venta_manual: null };
+  const s = await pantalla(t, { producto: alquiler });
+  s.escribir("Nombre", "Cabaña 3");
+  const body = await s.guardar();
+  for (const clave of ["precio_compra", "margen", "precio_venta_manual"]) assert.equal(Object.hasOwn(body, clave), false, clave);
+  assert.equal((await s.ficha()).precio_venta, 30000);
+  const otro = await pantalla(t, { producto: alquiler });
+  otro.escribir("Precio por día", "36000");
+  await otro.guardar();
+  const p = await otro.ficha();
+  assert.deepEqual([p.precio_venta, p.precio_compra, p.margen], [36000, 0, 0], "el precio cargado como costo pasa a ser el precio");
+  assert.notEqual(p.fecha_revision_precio, "2026-01-01 10:00:00");
+});
+
+test("desde una compra se crea un solo producto: no ofrece cargar otro", async t => {
+  const s = await pantalla(t, { nuevo: true });
+  assert.deepEqual(s.botones(), ["Cancelar", "Crear producto"]);
 });
 
 test("se puede quitar el código de un producto y buscarlo por nombre aunque haya otros sin código", async t => {

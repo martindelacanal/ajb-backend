@@ -1006,9 +1006,16 @@
     c.appendChild(zonaTemporales);
     var tarjetas = h("div.grilla", { style: { gridTemplateColumns: "repeat(auto-fill, minmax(260px, 1fr))" } }, P.cargando());
     c.appendChild(tarjetas);
-    var zonaTabla = h("div", { style: { marginTop: "18px" } });
-    var selector = P.segmentado([{ valor: "movimientos", texto: "Movimientos de caja" }, { valor: "cierres", texto: "Cierres de caja" }], vista, function (v) { vista = v; P.cache["caja:vista"] = v; pintarTabla(); });
-    c.appendChild(h("div", { style: { marginTop: "22px" } }, selector));
+    var zonaTabla = h("div.caja-listado");
+    var selector = P.segmentado([{ valor: "movimientos", texto: "Movimientos de caja" }, { valor: "cierres", texto: "Cierres de caja" }], vista, function (v) {
+      vista = v;
+      P.cache["caja:vista"] = v;
+      pintarTabla();
+      // La lista está debajo de las cajas: al elegirla se trae a la vista.
+      zonaSelector.scrollIntoView({ behavior: "smooth", block: "start" });
+    });
+    var zonaSelector = h("div.caja-selector", selector);
+    c.appendChild(zonaSelector);
     c.appendChild(zonaTabla);
     var tabla = null;
     function pintarTabla() {

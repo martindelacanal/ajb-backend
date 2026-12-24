@@ -48,6 +48,9 @@ test("sólo la confirmación autorizada devuelve stock y efectivo una vez por ve
   await post(admin, "/permisos/" + primero.id + "/resolver", { aprobar: false });
   await assert.rejects(post(admin, ruta, { motivo, solicitud_id: primero.id }), { status: 409 });
   assert.equal((await pendientes()).total, 0);
+  // Quien la pidió se entera de cada respuesta y, si se anuló, de cuánto efectivo devolver.
+  const respuestas = async () => (await get(cajero, "/avisos")).mis_permisos.map(p => [p.id, p.estado, p.referencia_id, p.devolver_efectivo]);
+  assert.deepEqual(await respuestas(), [[primero.id, "RECHAZADO", venta, null]]);
   const pedido = await solicitar(cajero, venta);
   const resultados = await Promise.allSettled([
     post(admin, "/permisos/" + pedido.id + "/resolver", { aprobar: true }),
@@ -58,6 +61,8 @@ test("sólo la confirmación autorizada devuelve stock y efectivo una vez por ve
   assert.equal((await db.get("SELECT COUNT(*) AS n FROM predio_caja_movimiento WHERE venta_id=? AND importe=200 AND tipo='EGRESO'", [venta])).n, 1);
   assert.equal(await N.stockActual(db, admin, caja.boca_id, producto.id), 2);
   assert.equal((await db.get("SELECT estado FROM predio_permiso WHERE id=?", [pedido.id])).estado, "USADO");
+  assert.deepEqual(await respuestas(), [[pedido.id, "USADO", venta, 200], [primero.id, "RECHAZADO", venta, 200]]);
+  assert.deepEqual((await get({ ...cajero, usuario: { ...cajero.usuario, id: 3 } }, "/avisos")).mis_permisos, [], "a nadie más le llega");
   assert.equal((await pendientes()).total, 0);
   await post(delegado, "/ventas/" + segunda + "/anular", { motivo });
   assert.equal((await db.get("SELECT anulacion_autorizacion FROM predio_venta WHERE id=?", [segunda])).anulacion_autorizacion, "DELEGADO");

@@ -171,10 +171,15 @@ async function avisos(ctx) {
       salida.solicitudes_despachar = Number(d.n);
       salida.solicitudes_recibir = Number(r.n);
     }
+    // Una anulación confirmada queda como USADO: quien la pidió necesita enterarse y saber cuánto devolver.
     salida.mis_permisos = await db.all(
-      `SELECT id, tipo, estado, referencia_id, vence, resuelto_por, resuelto_fecha FROM predio_permiso
-       WHERE predio_id = ? AND usuario_id = ? AND (estado = 'PENDIENTE' OR (estado IN ('APROBADO', 'RECHAZADO') AND resuelto_fecha >= ?))
-       ORDER BY id DESC LIMIT 10`, [pid, ctx.usuario.id, U.fechaHora(new Date(Date.now() - 2 * 3600000))]);
+      `SELECT p.id, p.tipo, p.estado, p.referencia_id, p.vence, p.resuelto_por, p.resuelto_fecha,
+        (SELECT SUM(m.importe) FROM predio_caja_movimiento m WHERE m.predio_id = p.predio_id AND p.tipo = 'ANULAR_VENTA'
+          AND m.venta_id = p.referencia_id AND m.concepto = 'ANULACION_VENTA') AS devolver_efectivo
+       FROM predio_permiso p
+       WHERE p.predio_id = ? AND p.usuario_id = ? AND (p.estado = 'PENDIENTE'
+         OR ((p.estado IN ('APROBADO', 'RECHAZADO') OR (p.estado = 'USADO' AND p.tipo = 'ANULAR_VENTA')) AND p.resuelto_fecha >= ?))
+       ORDER BY p.id DESC LIMIT 10`, [pid, ctx.usuario.id, U.fechaHora(new Date(Date.now() - 2 * 3600000))]);
     if (ctx.sesion?.caja_id) {
       salida.apertura = await db.get(
         `SELECT a.id, a.importe, a.verificacion FROM predio_apertura a WHERE a.predio_id=? AND a.caja_id=?

@@ -24,7 +24,7 @@ const QUESO = { id: 12, nombre: "Queso cremoso", codigo: "2000120", precio_venta
 const ETIQUETA_QUESO = "2000120003509"; // 350 g de queso
 const AFILIADO_SIN_DNI = { id: 19, dni: null, legajo: "114", nombre: "Pablo Lago", disponible: 1000000, habilitado_descuento: true };
 
-function pantalla({ modo, rol = "ADMIN", puesto = null, gestionaReservas = false }) {
+function pantalla({ modo, rol = "ADMIN", puesto = null, gestionaReservas = false, archivos = [] }) {
   const pedidos = [], escrituras = [], ventanas = [], avisos = [], navegaciones = [], rutas = [], teclado = [];
   const abiertas = [];
   let limpiezas = [], documento, contenedor = null, reloj = 1000;
@@ -144,7 +144,7 @@ function pantalla({ modo, rol = "ADMIN", puesto = null, gestionaReservas = false
   };
   const entorno = { window: { P, innerHeight: 800, innerWidth: 1200, crypto: webcrypto, addEventListener() {}, removeEventListener() {} },
     document: documento, sessionStorage, setTimeout, clearTimeout, Uint8Array, Event: class { constructor(type) { this.type = type; } } };
-  for (const archivo of ["componentes.js", "pantallas/vender.js"]) vm.runInNewContext(fs.readFileSync(path.join(PUBLICO, archivo), "utf8"), entorno, { filename: archivo });
+  for (const archivo of ["componentes.js", "pantallas/vender.js", ...archivos]) vm.runInNewContext(fs.readFileSync(path.join(PUBLICO, archivo), "utf8"), entorno, { filename: archivo });
 
   const botones = () => contenedor.todos().filter((n) => n.tag === "button").map((b) => b.textContent.trim()).filter(Boolean);
   const boton = (texto, dentro = contenedor) => dentro.todos().find((n) => n.tag === "button" && n.textContent.trim().startsWith(texto));
@@ -196,7 +196,7 @@ test("desde el sistema general «Vender» deja elegir una caja y la muestra sin 
   assert.match(s.textos(), /Ahora la atiende Adrián/);
   assert.ok(s.pedidos.includes("/ventas/alquileres?vista_caja=7"), "pide los alquileres de la caja que se mira");
   assert.match(s.textos(), /Cabaña para 4/);
-  assert.match(s.textos(), /Escaneá el primer producto.*Alquileres por día/);
+  assert.match(s.textos(), /Todavía no hay nada en la venta.*Alquileres por día/);
   for (const ausente of ["Cerrar caja", "Reimprimir último", "¿No aparece el producto?"]) assert.ok(!s.botones().includes(ausente), ausente);
   for (const presente of ["Ver otra caja", "Stock", "Caja", "Transferencia", "Saldo", "Descuento por planilla", "Descuento Turismo", "Cobrar"]) assert.ok(s.botones().some((b) => b.startsWith(presente)), presente);
   assert.equal(s.contenedor().querySelector(".venta-cliente").querySelector("input"), null, "desde la vista no se consulta el padrón del cajero");
@@ -395,7 +395,8 @@ test("en el camping la venta sigue igual: se trabaja en la caja y se cobra", asy
   await s.abrir();
   assert.deepEqual(s.pedidos, ["/ventas/alquileres"], "sin el parámetro de la vista y sin pedir la lista de cajas");
   assert.doesNotMatch(s.textos(), /desde Mi AJB/);
-  for (const presente of ["Cerrar caja", "Reimprimir último", "Stock", "Caja", "¿No aparece el producto?", "Cobrar"]) assert.ok(s.botones().some((b) => b.startsWith(presente)), presente);
+  for (const presente of ["Cerrar caja", "Reimprimir último", "¿No aparece el producto?", "Cobrar"]) assert.ok(s.botones().some((b) => b.startsWith(presente)), presente);
+  for (const repetido of ["Stock", "Caja"]) assert.ok(!s.botones().includes(repetido), repetido + " ya está en el menú de quien atiende la caja");
   assert.ok(!s.botones().includes("Ver otra caja"));
   assert.ok(!s.boton("Descuento por planilla"), "alquilar por día no convierte a Proveeduría en Recepción");
   assert.ok(!s.boton("Orden de compra"), "no ofrece órdenes si la boca no las habilitó");
@@ -460,6 +461,183 @@ test("en Recepción los alquileres quedan debajo del detalle de la venta", async
   await resolver();
   assert.match(s.contenedor().querySelector(".vender-items").textContent, /Cabaña para 4/);
   assert.match(s.textos(), /Cabaña para 4.*Alquileres por día/);
+});
+
+test("Administración, que no tiene Stock ni Mi caja en el menú, los encuentra en «Vender»", async () => {
+  const s = pantalla({ modo: "local", puesto: { ...BOCAS[0], ...BOCAS[0].cajas[0], turno_id: 41, impresion_automatica: 0 } });
+  await s.abrir();
+  for (const presente of ["Stock", "Caja", "Cerrar caja", "Reimprimir último"]) assert.ok(s.botones().includes(presente), presente);
+});
+
+// Como lo carga un predio: un artículo por tarifa, con el nombre completo y sin una escritura pareja.
+const TARIFARIO = ["acampar afiliados diciembre", "acampar invitados diciembre", "Mesas", "mesa y dos bancos",
+  "cabaña 14 afiliados diciembre", "cabañas 4 afiliados diciembre", "cabañas 4 invitados diciembre", "dormi afiliados diciembre", "dormis invitados diciembre", "dormis particulares diciembre",
+  "pasar el día afiliados", "pasar el dia invitados", "sillas", "tráiler afiliados diciembre"]
+  .map((nombre, i) => ({ id: 100 + i, nombre, codigo: String(1001 + i), precio_venta: 1000 * (i + 1), existentes: null, ocupados: 0, libres: null }));
+
+async function conTarifario(productos) {
+  const puesto = { ...BOCAS[1], ...BOCAS[1].cajas[0], turno_id: 41, impresion_automatica: 0 };
+  const s = pantalla({ modo: "local", rol: "CAJERO", puesto });
+  const get = s.P.get;
+  s.P.get = (url) => url.startsWith("/ventas/alquileres") ? Promise.resolve({ habilitado: true, fecha: "2026-12-24", productos }) : get(url);
+  await s.abrir();
+  s.grupos = () => s.contenedor().querySelectorAll(".alquiler-grupo").map((b) => b.textContent);
+  s.tarifas = () => s.contenedor().querySelectorAll(".alquiler").map((b) => b.querySelector("strong").textContent);
+  return s;
+}
+
+test("un tarifario largo se elige en dos toques: qué se alquila y la tarifa, con su nombre completo", async () => {
+  const s = await conTarifario(TARIFARIO);
+  assert.deepEqual(s.grupos(), ["Acampar", "Cabañas", "Dormis", "Mesas", "Pasar el día", "Sillas", "Tráiler"],
+    "junta singular y plural, con y sin tilde, y usa la forma más escrita");
+  assert.deepEqual(s.tarifas(), []);
+  assert.match(s.textos(), /Tocá qué se alquila y después elegí la tarifa/);
+
+  s.boton("Cabañas").click();
+  assert.deepEqual(s.tarifas(), ["cabaña 14 afiliados diciembre", "cabañas 4 afiliados diciembre", "cabañas 4 invitados diciembre"]);
+  assert.deepEqual(s.contenedor().querySelectorAll("[aria-pressed]").filter((b) => b.clases.includes("alquiler-grupo")).map((b) => b.textContent), ["Cabañas"]);
+  assert.doesNotMatch(s.textos(), /Sin cantidad cargada/, "si no se cuentan las unidades, no hace falta decirlo en cada tarifa");
+  s.contenedor().querySelectorAll(".alquiler")[1].click();
+  await resolver();
+  assert.match(s.contenedor().querySelector(".vender-items").textContent, /cabañas 4 afiliados diciembre/);
+  assert.equal(s.tarifas().length, 3, "el grupo sigue abierto para sumar otra tarifa");
+});
+
+test("con pocos alquileres se ven todos de entrada, sin grupos", async () => {
+  const s = await conTarifario(TARIFARIO.slice(0, 12));
+  assert.deepEqual(s.grupos(), []);
+  assert.equal(s.tarifas().length, 12);
+});
+
+// ------------------------------------------------------------------ volver a cobrar una venta anulada
+const ANULADA = {
+  venta: { id: 35, caja_id: 7, estado: "ANULADA", observaciones: "Cabaña 3" }, recepcion: true,
+  afiliado: { id: 17, nombre: "Ana Pérez", dni: "30111222", legajo: "L-77" }, pagos: [{ forma: "EFECTIVO", importe: 61500 }],
+  items: [
+    { producto_id: 21, descripcion: "Cabaña para 4", codigo: null, destino: "ALQUILER", unidad: "DIA", unidades: 1, dias: 2, cantidad: 2, precio_unitario: 30000 },
+    { producto_id: 11, descripcion: "Gaseosa cola", codigo: GASEOSA.codigo, destino: "VENTA_DIRECTA", unidad: null, cantidad: 1, precio_unitario: 1500 },
+  ],
+};
+// La hora de una anulación, como la guarda el sistema: `horas` antes de ahora.
+const haceHoras = (horas) => { const d = new Date(Date.now() - horas * 3600000), dos = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${dos(d.getMonth() + 1)}-${dos(d.getDate())} ${dos(d.getHours())}:${dos(d.getMinutes())}:00`; };
+const enRecepcion = () => pantalla({ modo: "local", rol: "CAJERO", puesto: { ...BOCAS[1], ...BOCAS[1].cajas[0], turno_id: 41, impresion_automatica: 0 } });
+
+test("una venta anulada se vuelve a cobrar sin cargar los productos ni el cliente otra vez", async () => {
+  const s = enRecepcion();
+  assert.equal(s.P.puedeCobrarDeNuevo(ANULADA.venta), true);
+  await s.P.cobrarDeNuevo(ANULADA);
+  await resolver();
+  assert.deepEqual(s.navegaciones, ["/vender"]);
+  assert.match(s.avisos.at(-1), /Ya están cargados los productos de la venta N° 35/);
+  assert.match(s.contenedor().querySelector(".vender-items").textContent, /Cabaña para 4.*Gaseosa cola/);
+  assert.match(s.contenedor().querySelector(".total").textContent, /\$ 61500/);
+  s.boton("QR").click();
+  await s.tecla("F9");
+  const { url, cuerpo } = JSON.parse(JSON.stringify(s.escrituras[0]));
+  assert.equal(url, "/ventas");
+  assert.deepEqual(cuerpo.items, [{ producto_id: 21, cantidad: 1, dias: 2, precio_unitario: 30000 }, { producto_id: 11, cantidad: 1, precio_unitario: 1500 }]);
+  assert.equal(cuerpo.forma_pago, "QR");
+  assert.deepEqual(cuerpo.cliente, { afiliado_id: 17 });
+  assert.equal(cuerpo.observaciones, "Cabaña 3");
+});
+
+test("lo pesado vuelve con sus etiquetas de la balanza y lo escrito a mano aparte", async () => {
+  const s = pantalla({ modo: "local", rol: "CAJERO", puesto: { ...BOCAS[0], ...BOCAS[0].cajas[0], turno_id: 40, impresion_automatica: 0 } });
+  await s.P.cobrarDeNuevo({ venta: { id: 36, caja_id: 3 }, pagos: [], items: [
+    { producto_id: 12, descripcion: QUESO.nombre, codigo: QUESO.codigo, destino: "VENTA_DIRECTA", unidad: "KG", cantidad: 0.85, precio_unitario: 12900, etiquetas: JSON.stringify([{ codigo: ETIQUETA_QUESO, kg: 0.35 }]) },
+  ] });
+  await resolver();
+  await s.tecla("F9");
+  assert.deepEqual(JSON.parse(JSON.stringify(s.escrituras[0].cuerpo.items)), [
+    { producto_id: 12, cantidad: 0.35, etiqueta: ETIQUETA_QUESO, precio_unitario: 12900 }, { producto_id: 12, cantidad: 0.5, precio_unitario: 12900 }]);
+});
+
+test("volver a cobrar no pisa una venta sin terminar sin preguntar, y sólo se ofrece en la caja de esa venta", async () => {
+  const s = enRecepcion();
+  await s.abrir();
+  await s.escanear(GASEOSA.codigo);
+  const preguntas = [];
+  s.P.confirmar = async (texto) => { preguntas.push(texto); return false; };
+  assert.equal(await s.P.cobrarDeNuevo(ANULADA), false);
+  assert.match(preguntas[0], /hay una venta sin cobrar.*la reemplazan los productos de la venta N° 35/);
+  assert.deepEqual(s.navegaciones, []);
+  assert.equal(JSON.parse(s.almacen.get("predio.venta.7")).items.length, 1, "la venta en curso queda como estaba");
+  assert.equal(s.P.puedeCobrarDeNuevo({ caja_id: 3 }), false, "es de otra caja");
+  assert.equal(s.P.puedeCobrarDeNuevo({ caja_id: 7, anulada_fecha: haceHoras(3) }), true);
+  assert.equal(s.P.puedeCobrarDeNuevo({ caja_id: 7, anulada_fecha: haceHoras(30) }), false, "lo de ayer ya se resolvió: sería cobrarla dos veces");
+  assert.equal(pantalla({ modo: "remoto" }).P.puedeCobrarDeNuevo(ANULADA.venta), false, "desde el sistema general no se cobra");
+});
+
+// Ficha de una venta (stock.js): anular, pedirlo o confirmarlo.
+async function fichaDeVenta({ usuario = {}, rol = "CAJERO", venta = {}, respuesta = {} }) {
+  const s = pantalla({ modo: "local", rol, puesto: { ...BOCAS[1], ...BOCAS[1].cajas[0], turno_id: 41 }, archivos: ["pantallas/stock.js"] });
+  Object.assign(s.P.estado.sesion.usuario, usuario);
+  const textos = [];
+  Object.assign(s.P, {
+    FORMAS: { EFECTIVO: "Efectivo", QR: "QR" }, dato: (t, v) => s.P.h("div", t, v), mensaje: (t) => s.P.h("div", t),
+    pedirTexto: async (titulo, opciones) => { textos.push({ titulo, ...opciones }); return "Se cobró en efectivo y era QR"; },
+    get: async () => ({ ...ANULADA, venta: { ...ANULADA.venta, boca: "Recepción", caja: "Caja 1", usuario_nombre: "Quien cobra", fecha: "2026-12-24 10:00:00", total: 61500, forma_pago: "EFECTIVO", estado: "CONFIRMADA", ...venta } }),
+    post: async (url, cuerpo) => { s.escrituras.push({ url, cuerpo: { ...cuerpo } }); return respuesta; },
+  });
+  s.P.verVenta(35);
+  await resolver();
+  s.textosPedidos = textos;
+  s.accion = async (texto) => { s.ventanas.at(-1).acciones.find((b) => b && b.texto === texto).click(); await resolver(); };
+  s.acciones = () => Array.from(s.ventanas.at(-1).acciones).filter(Boolean).map((b) => b.texto);
+  return s;
+}
+
+test("Administración confirma un pedido de anulación con un toque: el motivo ya está en el pedido", async () => {
+  const s = await fichaDeVenta({ rol: "ADMIN", venta: { caja_id: 9, solicitud_anulacion: { id: 4, detalle: "Era por QR", usuario_nombre: "Quien cobra" } },
+    respuesta: { mensaje: "Venta N° 35 anulada", devolver_efectivo: 61500 } });
+  await s.accion("Confirmar anulación");
+  assert.deepEqual(s.textosPedidos, []);
+  assert.deepEqual(s.escrituras, [{ url: "/ventas/35/anular", cuerpo: { motivo: "Era por QR", solicitud_id: 4 } }]);
+  assert.match(s.avisos.at(-1), /Venta N° 35 anulada\. Corresponde devolver \$ 61500 en efectivo/);
+});
+
+test("quien atiende la caja y puede anular ve cuánto devolver y vuelve a cobrar desde ahí", async () => {
+  const s = await fichaDeVenta({ usuario: { puede_anular_ticket: 1 }, respuesta: { mensaje: "Venta N° 35 anulada", devolver_efectivo: 61500 } });
+  await s.accion("Anular ticket");
+  assert.equal(s.textosPedidos.length, 1, "sin un pedido previo, se escribe el motivo");
+  assert.match(s.ventanas.at(-1).contenido.textContent, /Devolvé en efectivo\$ 61500/);
+  await s.accion("Cobrar de nuevo");
+  assert.deepEqual(s.navegaciones, ["/vender"]);
+  assert.equal(JSON.parse(s.almacen.get("predio.venta.7")).items.length, 2);
+});
+
+test("sin permiso para anular se manda el pedido y se avisa que la respuesta llega sola", async () => {
+  const s = await fichaDeVenta({ respuesta: { mensaje: "Pedido enviado." } });
+  assert.ok(!s.acciones().includes("Cobrar de nuevo"), "la venta sigue cobrada");
+  await s.accion("Solicitar anulación");
+  assert.deepEqual(s.escrituras, [{ url: "/permisos", cuerpo: { tipo: "ANULAR_VENTA", referencia_id: 35, detalle: "Se cobró en efectivo y era QR" } }]);
+  assert.match(s.avisos.at(-1), /Te avisamos acá cuando responda/);
+});
+
+test("una venta ya anulada dice cuánto se devuelve y ofrece cobrarla de nuevo", async () => {
+  const s = await fichaDeVenta({ venta: { estado: "ANULADA", anulada_por: "Administración", anulada_fecha: haceHoras(1), anulacion_motivo: "Era por QR" } });
+  assert.match(s.ventanas[0].contenido.textContent, /Anulada por Administración.*Era por QR\. Se devuelve en efectivo: \$ 61500/);
+  assert.deepEqual(s.acciones(), ["Imprimir ticket", "Cobrar de nuevo"]);
+});
+
+test("quien pidió anular una venta recibe la respuesta una sola vez, esté en la pantalla que esté", () => {
+  const fuente = fs.readFileSync(path.join(PUBLICO, "app.js"), "utf8");
+  const bloque = /var CLAVE_PEDIDOS[\s\S]*?\n {2}\}\r?\n/.exec(fuente)[0];
+  const avisos = [], almacen = new Map(), vistas = [];
+  const P = { f: { pesos: (v) => "$ " + v }, verVenta: (id) => vistas.push(id), aviso: (texto, tipo, _ms, accion) => avisos.push({ texto, tipo, accion }) };
+  const avisar = vm.runInNewContext(`${bloque}; avisarAnulaciones`, { P, sessionStorage: { getItem: (k) => almacen.get(k) ?? null, setItem: (k, v) => almacen.set(k, v) } });
+  const pedido = (id, estado, extra) => ({ id, tipo: "ANULAR_VENTA", estado, referencia_id: 30 + id, ...extra });
+  avisar([pedido(9, "USADO", { devolver_efectivo: 500 })]);
+  assert.deepEqual(avisos, [], "una respuesta anterior a esta sesión no se vuelve a anunciar");
+  avisar([pedido(1, "PENDIENTE"), pedido(2, "PENDIENTE")]);
+  assert.deepEqual(avisos, []);
+  avisar([pedido(1, "USADO", { devolver_efectivo: 47200 }), pedido(2, "RECHAZADO")]);
+  assert.deepEqual(avisos.map((a) => a.texto), ["Venta N° 31 anulada. Devolvé $ 47200 en efectivo.", "No autorizaron anular la venta N° 32: sigue cobrada."]);
+  avisos[0].accion.onclick();
+  assert.deepEqual(vistas, [31]);
+  avisar([pedido(1, "USADO", { devolver_efectivo: 47200 }), pedido(2, "RECHAZADO")]);
+  assert.equal(avisos.length, 2);
 });
 
 test("en Recepción se pueden editar, quitar y cobrar por separado dos alquileres del mismo artículo", async () => {
