@@ -10,6 +10,7 @@ const { precioGeneralSql, precioBocaSql, joinMargenSql } = require("./precio-boc
 const { condicionVencimiento } = require("./vencimientos");
 const Porciones = require("./porciones");
 const OpcionesBoca = require("./opciones-boca");
+const { rehechoSql, reemplazaSql, lugarSql, vigenteSql, porRehacerSql } = require("./cierres");
 
 const DESTINOS = [
   { valor: "VENTA_DIRECTA", texto: "Venta directa" },
@@ -106,12 +107,17 @@ const SI_NO = [{ valor: "1", texto: "Sí" }, { valor: "0", texto: "No" }];
 
 const ESTADOS_CIERRE = [
   { valor: "DEFINITIVO", texto: "Cerrado" },
+  { valor: "REHECHO", texto: "Hecho de nuevo" },
   { valor: "CORREGIDO", texto: "Corregido" },
-  { valor: "ANULADO", texto: "Anulado" },
+  { valor: "POR_REHACER", texto: "Falta hacer de nuevo" },
   { valor: "PENDIENTE", texto: "Por completar" },
+  { valor: "ANULADO", texto: "Anulado" },
 ];
+// Durante unos días de diciembre de 2026 un cierre se corregía sobre él mismo, sin cambiar de número.
 const CIERRE_CORREGIDO = "ci.efectivo_detalle LIKE '%\"correcciones\"%'";
-const ESTADO_CIERRE = `CASE WHEN ci.estado IN ('ANULADO', 'PENDIENTE') THEN ci.estado WHEN ${CIERRE_CORREGIDO} THEN 'CORREGIDO' ELSE 'DEFINITIVO' END`;
+const ESTADO_CIERRE = `CASE WHEN ${porRehacerSql("ci")} THEN 'POR_REHACER' WHEN ci.estado IN ('ANULADO', 'PENDIENTE') THEN ci.estado
+  WHEN ${CIERRE_CORREGIDO} THEN 'CORREGIDO' WHEN ${rehechoSql("ci")} THEN 'REHECHO' ELSE 'DEFINITIVO' END`;
+const SIN_ANULADOS = "Todos, sin los anulados";
 
 // Hasta diciembre de 2026, quien tomaba una caja abierta no contaba el efectivo: quedaba un
 // cierre temporal «por relevo» y lo contaba Administración al recibirlo. De esos, «Contado» y
@@ -869,13 +875,16 @@ L.ventas_productos = {
 
 L.caja = {
   titulo: "Movimientos de caja",
-  from: `(SELECT m.*, SUM(CASE WHEN m.tipo = 'INGRESO' THEN m.importe ELSE -m.importe END)
-          OVER (PARTITION BY m.caja_id ORDER BY m.id) AS saldo
-        FROM predio_caja_movimiento m WHERE m.predio_id = :pid) m
+  // El saldo corre por fecha: un cierre hecho de nuevo ocupa el lugar del anulado. Lo de los
+  // anulados no se muestra ni se suma (se compensa solo): es como si no se hubieran hecho.
+  from: `(SELECT m.*, SUM(CASE WHEN x.estado = 'ANULADO' THEN 0 WHEN m.tipo = 'INGRESO' THEN m.importe ELSE -m.importe END)
+          OVER (PARTITION BY m.caja_id ORDER BY m.fecha, m.id) AS saldo
+        FROM predio_caja_movimiento m LEFT JOIN predio_cierre x ON x.predio_id = m.predio_id AND x.id = m.cierre_id WHERE m.predio_id = :pid) m
     JOIN predio_caja c ON c.predio_id = m.predio_id AND c.id = m.caja_id
     JOIN predio_boca b ON b.predio_id = m.predio_id AND b.id = m.boca_id
     LEFT JOIN predio_cierre ci ON ci.predio_id = m.predio_id AND ci.id = m.cierre_id`,
   where: "1 = 1",
+  aparte: { filtro: "vista", valor: "anulados", sql: vigenteSql("ci") },
   alcance: (ctx) => ctx.usuario?.rol === "SUPERVISOR" ? alcanceBocas("m.boca_id")(ctx)
     : esAdmin(ctx) ? null : { sql: "m.caja_id = ?", params: [ctx.sesion?.caja_id || -1] },
   columnas: [
@@ -886,8 +895,8 @@ L.caja = {
     { clave: "ingreso", titulo: "Ingreso", expr: "CASE WHEN m.tipo = 'INGRESO' THEN m.importe ELSE 0 END", tipo: "money" },
     { clave: "egreso", titulo: "Egreso", expr: "CASE WHEN m.tipo = 'EGRESO' THEN m.importe ELSE 0 END", tipo: "money" },
     { clave: "saldo", titulo: "Saldo", expr: "m.saldo", tipo: "money" },
-    { clave: "cierre_id", titulo: "ID cierre", expr: "m.cierre_id", tipo: "int" },
-    { clave: "id", titulo: "ID registro", expr: "m.id", tipo: "int" },
+    { clave: "cierre_id", titulo: "N° de cierre", expr: "m.cierre_id", tipo: "int" },
+    { clave: "id", titulo: "N° de movimiento", expr: "m.id", tipo: "int" },
     { clave: "fecha_cierre", titulo: "Fecha cierre", expr: "ci.fecha", tipo: "dt" },
     { clave: "usuario_nombre", titulo: "Usuario", expr: "m.usuario_nombre", buscar: true },
     { clave: "recibo", titulo: "Recibo", expr: "m.recibo", buscar: true, oculta: true },
@@ -898,19 +907,20 @@ L.caja = {
     { clave: "boca", titulo: "Boca", tipo: "id", expr: "m.boca_id", fuente: "bocas_venta" },
     { clave: "caja", titulo: "Caja", tipo: "id", expr: "m.caja_id", fuente: "cajas" },
     {
-      clave: "vista", titulo: "Ver", tipo: "opciones",
+      clave: "vista", titulo: "Ver", tipo: "opciones", vacio: SIN_ANULADOS,
       opciones: [
         { valor: "movimientos", texto: "Movimientos (sin cierres)", sql: "m.concepto NOT IN ('CIERRE_CAJA', 'CIERRE_TEMPORAL')" },
         { valor: "cierres", texto: "Sólo cierres de caja", sql: "m.concepto IN ('CIERRE_CAJA', 'CIERRE_TEMPORAL')" },
         { valor: "ajustes", texto: "Sólo ajustes manuales", sql: "m.concepto IN ('INGRESO_DINERO', 'RETIRO_DINERO', 'OTROS', 'SALDO_APERTURA')" },
         { valor: "abiertos", texto: "Sin cerrar", sql: "m.cierre_id IS NULL" },
+        { valor: "anulados", texto: "De cierres anulados", sql: "ci.estado = 'ANULADO'" },
       ],
     },
     { clave: "concepto", titulo: "Concepto", tipo: "opciones", expr: "m.concepto", opciones: CONCEPTOS_CAJA },
     { clave: "desde", titulo: "Desde", tipo: "desde", expr: "m.fecha" },
     { clave: "hasta", titulo: "Hasta", tipo: "hasta", expr: "m.fecha" },
   ],
-  orden: { clave: "id", dir: "desc" },
+  orden: { clave: "fecha", dir: "desc" },
   totales: [
     { clave: "ingreso", expr: "SUM(CASE WHEN m.tipo = 'INGRESO' THEN m.importe ELSE 0 END)" },
     { clave: "egreso", expr: "SUM(CASE WHEN m.tipo = 'EGRESO' THEN m.importe ELSE 0 END)" },
@@ -967,14 +977,22 @@ L.cierres = {
     JOIN predio_boca b ON b.predio_id = ci.predio_id AND b.id = ci.boca_id`,
   where: "ci.predio_id = :pid",
   alcance: alcanceBocas("ci.boca_id"),
+  // Un anulado que ya se hizo de nuevo no se lista, salvo que se lo pida o se busque su número:
+  // ahí aparecen los dos, el anulado y el que vale en su lugar.
+  aparte: { filtro: "estado", valor: "ANULADO", sql: `${ESTADO_CIERRE} <> 'ANULADO'` },
+  busquedaExacta: (q) => {
+    const n = Number(/^(?:n\s*[°º]?\s*)?0*(\d{1,9})$/i.exec(q)?.[1]);
+    return n ? { sql: `ci.id = ? OR ${lugarSql("ci")} = ? OR ${reemplazaSql("ci")} = ?`, params: [n, n, n] } : null;
+  },
   columnas: [
-    { clave: "id", titulo: "ID", expr: "ci.id", tipo: "int" },
+    { clave: "id", titulo: "N° de cierre", expr: "ci.id", tipo: "int" },
     { clave: "fecha", titulo: "Fecha", expr: "ci.fecha", tipo: "dt" },
     { clave: "boca", titulo: "Boca", expr: "b.nombre" },
     { clave: "caja", titulo: "Caja", expr: "c.nombre" },
     { clave: "usuario_nombre", titulo: "Cerró", expr: "ci.usuario_nombre", buscar: true },
     { clave: "turno_usuario_nombre", titulo: "Turno de", expr: "ci.turno_usuario_nombre", buscar: true },
     { clave: "estado", titulo: "Estado", expr: ESTADO_CIERRE, tipo: "opcion", opciones: ESTADOS_CIERRE },
+    { clave: "reemplaza", titulo: "Reemplaza al N°", expr: reemplazaSql("ci"), tipo: "int", oculta: true },
     { clave: "ventas_cantidad", titulo: "Ventas", expr: "ci.ventas_cantidad", tipo: "int" },
     { clave: "ventas_total", titulo: "Vendido", expr: "ci.ventas_total", tipo: "money" },
     { clave: "saldo_esperado", titulo: "Efectivo esperado", expr: "ci.saldo_esperado", tipo: "money" },
@@ -984,7 +1002,7 @@ L.cierres = {
     { clave: "saldo", titulo: "Saldo", expr: "ci.queda_en_caja", tipo: "money" },
     { clave: "definitivo_usuario_nombre", titulo: "Última revisión", expr: "ci.definitivo_usuario_nombre", buscar: true, oculta: true },
     { clave: "observaciones", titulo: "Observaciones", expr: "ci.observaciones", buscar: true, oculta: true },
-    { clave: "motivo", titulo: "Motivo de la corrección", expr: "ci.observaciones_definitivo", buscar: true, oculta: true },
+    { clave: "motivo", titulo: "Por qué se anuló o se hizo de nuevo", expr: "ci.observaciones_definitivo", buscar: true, oculta: true },
   ],
   filtros: [
     { clave: "boca", titulo: "Boca", tipo: "id", expr: "ci.boca_id", fuente: "bocas_venta" },
@@ -994,13 +1012,13 @@ L.cierres = {
       opciones: [{ valor: "con", texto: "Con diferencia", sql: `${DIFERENCIA_CIERRE} <> 0` }, { valor: "sin", texto: "Sin diferencia", sql: `${DIFERENCIA_CIERRE} = 0` }],
     },
     {
-      clave: "estado", titulo: "Estado", tipo: "opciones",
+      clave: "estado", titulo: "Estado", tipo: "opciones", vacio: SIN_ANULADOS,
       opciones: ESTADOS_CIERRE.map((e) => ({ ...e, sql: `${ESTADO_CIERRE} = '${e.valor}'` })),
     },
     { clave: "desde", titulo: "Desde", tipo: "desde", expr: "ci.fecha" },
     { clave: "hasta", titulo: "Hasta", tipo: "hasta", expr: "ci.fecha" },
   ],
-  orden: { clave: "id", dir: "desc" },
+  orden: { clave: "fecha", dir: "desc" },
   totales: [
     { clave: "ventas_total", expr: sumaDeCierres("ci.ventas_total") },
     { clave: "diferencia", expr: sumaDeCierres(DIFERENCIA_CIERRE) },
@@ -1413,6 +1431,8 @@ function construirWhere(def, ctx, query, db) {
   const q = String(query.q || "").trim().slice(0, 80);
   // Un código exacto (p. ej. «R-00000025» en comprobantes) reemplaza la búsqueda por palabras.
   const exacta = q && def.busquedaExacta ? def.busquedaExacta(q) : null;
+  // Lo que no se lista mientras no se lo pida con su filtro o se busque por su número.
+  if (def.aparte && !exacta && String(query[`f_${def.aparte.filtro}`] || "") !== def.aparte.valor) partes.push(def.aparte.sql);
   if (exacta) {
     partes.push(exacta.sql);
     valores.push(...exacta.params);
@@ -1445,17 +1465,20 @@ function listadoPorRol(ctx, nombre, def) {
   if (nombre !== "caja") return def;
   return {
     ...def,
-    // Las diferencias se asientan como OTROS al cerrar, y las correcciones posteriores
-    // también las revelan. En un relevo anterior, sin contar, el retiro automático no
-    // corresponde a una declaración de efectivo. De un cierre anulado no se muestra nada:
-    // los movimientos del turno volvieron a estar abiertos y lo demás es del arqueo.
+    // Las diferencias se asientan como OTROS al cerrar. El retiro de un cierre que rehízo
+    // Administración o Supervisión también las revela: no es lo que contó el cajero. En un
+    // relevo anterior, sin contar, el retiro automático no corresponde a una declaración de
+    // efectivo. De un cierre anulado no se muestra nada: los movimientos del turno pasaron
+    // al que lo reemplaza o volvieron a estar abiertos, y lo demás es del arqueo.
     where: `NOT (m.concepto = 'OTROS' AND m.cierre_id IS NOT NULL AND m.fecha >= ci.fecha
         AND (ci.diferencia IS NULL OR m.observaciones LIKE '%cierre%'
           OR ci.diferencia = CASE WHEN m.tipo = 'INGRESO' THEN m.importe ELSE -m.importe END))
-      AND NOT (m.concepto = 'CIERRE_CAJA' AND m.cierre_id IS NOT NULL AND COALESCE(m.observaciones, '') LIKE 'Corrección del retiro%')
-      AND (m.cierre_id IS NULL OR COALESCE(ci.estado, 'CERRADO') <> 'ANULADO')
+      AND NOT (m.concepto = 'CIERRE_CAJA' AND m.cierre_id IS NOT NULL AND (COALESCE(m.observaciones, '') LIKE 'Corrección del retiro%'
+        OR (${rehechoSql("ci")} AND COALESCE(ci.autorizacion, '') <> 'CAJERO')))
+      AND ${vigenteSql("ci")}
       AND (m.concepto <> 'CIERRE_TEMPORAL' OR COALESCE(ci.autorizacion, '') <> 'RELEVO')`,
-    columnas: def.columnas.filter(c => c.clave !== "saldo"), totales: [], resumen: null,
+    columnas: def.columnas.filter(c => c.clave !== "saldo"), totales: [], resumen: null, aparte: null,
+    filtros: def.filtros.map(f => f.clave === "vista" ? { ...f, vacio: undefined, opciones: f.opciones.filter(o => o.valor !== "anulados") } : f),
   };
 }
 
@@ -1629,7 +1652,7 @@ function meta(ctx, nombre) {
       opciones: opciones(c.opciones),
     })),
     filtros: (def.filtros || []).filter((f) => !f.oculto).map((f) => ({
-      clave: f.clave, titulo: f.titulo, tipo: f.tipo, fuente: f.fuente,
+      clave: f.clave, titulo: f.titulo, tipo: f.tipo, fuente: f.fuente, vacio: f.vacio,
       opciones: opciones(f.opciones),
     })),
     orden: def.orden,

@@ -415,7 +415,7 @@ test("el cierre respeta el ancho de la caja y conserva importes, observaciones y
   assert.match(cierre, /FIRMA DE QUIEN RECIBE: _/);
 });
 
-test("el cierre sale en un solo ticket: el del cajero, sin lo que esperaba el sistema, y marcado si se corrigió o se anuló", async () => {
+test("el cierre sale en un solo ticket: el del cajero, sin lo que esperaba el sistema, y marcado si se anuló o se hizo de nuevo", async () => {
   for (const ancho of [58, 80]) {
     const columnas = ancho === 58 ? 32 : 40;
     const s = impresora();
@@ -462,6 +462,15 @@ test("el cierre sale en un solo ticket: el del cajero, sin lo que esperaba el si
     assert.match(anulado, /\*\*\* CIERRE ANULADO \*\*\*/);
     assert.match(anulado, /ANULADO POR: ADRIAN/);
     assert.doesNotMatch(anulado, /FIRMA/, "un cierre anulado no se firma");
+    // El anulado dice cuál vale en su lugar, y el que lo reemplaza, a cuál reemplazó.
+    await s.P.imprimirCierre({ ...gestion, reemplazado_por: 8, cierre: { ...gestion.cierre, ...firma, estado: "ANULADO" } });
+    await s.P.imprimirCierre({ ...gestion, reemplaza: 7, cierre: { ...gestion.cierre, ...firma, id: 8, usuario_nombre: "Adrián", autorizacion: "ADMIN" } });
+    const deUna = (doc) => { const [papel] = partes(doc); verificarPapel([papel], columnas); return papel.replace(/\s+/g, " "); };
+    const [reemplazado, rehecho] = s.trabajos.splice(4).map(deUna);
+    assert.match(reemplazado, /EN SU LUGAR VALE EL CIERRE NRO 8/);
+    assert.match(rehecho, /CIERRE DE CAJA NRO: 000008 .*TURNO DE: ANA LO HIZO DE NUEVO: ADRIAN EL 05\/11\/2026 08:00 .*REEMPLAZA AL CIERRE NRO 7, QUE QUEDO ANULADO MOTIVO: FALTO UN FAJO/);
+    assert.match(rehecho, /FIRMA DE QUIEN CIERRA/);
+    assert.doesNotMatch(rehecho, /CORREGIDO|\*\*\*|CERRO:/);
 
     // Quien tomó la caja que otro dejó abierta contó el efectivo de ese turno.
     await s.P.imprimirCierre({ ancho, empresa: ticket.empresa, ventas_por_forma: [], cierre: { ...comun, autorizacion: "RELEVO", usuario_nombre: "Beto", retiro: 0, queda_en_caja: 1440 } });

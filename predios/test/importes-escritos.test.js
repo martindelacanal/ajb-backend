@@ -149,33 +149,90 @@ test("el cajero repasa los importes antes de cerrar y puede dejar el cambio con 
   assert.equal(s.avisos.length, 0);
 });
 
-test("anular un cierre: contar de nuevo manda lo corregido y volver a abrir la caja no manda importes", async () => {
+test("hacer de nuevo un cierre manda lo que se escribió y muestra el que quedó, aunque a distancia tarde en llegar", async () => {
   const cierre = { id: 12, tipo: "DEFINITIVO", estado: "CERRADO", boca: "Recepción", caja: "Caja 1", caja_id: 5, usuario_nombre: "Mica", turno_usuario_nombre: "Mica", fecha: "2026-12-23 20:00:00",
-    efectivo_contado: 15000, queda_en_caja: 5000, retiro: 10000, diferencia: -135000, saldo_esperado: 150000 };
-  const s = pantalla({ respuestas: { "/caja/cierres/12": { cierre, ventas_por_forma: [], efectivo: { cambio: 30000 }, correcciones: [], anulacion: { revision: "abc", contar: true, reabrir: true, queda_fija: false } } } });
-  let elegir;
-  s.P.segmentado = (_ops, valor, cambio) => { elegir = cambio; return s.nodo({ valor: () => valor }); };
-  s.P.btn = (texto, o) => { if (texto) s.botones[texto] = () => o.onclick({ currentTarget: s.nodo() }); return s.nodo({ lastChild: {} }); };
+    efectivo_contado: 15000, queda_en_caja: 5000, retiro: 10000, diferencia: -135000, saldo_esperado: 150000, ventas_cantidad: 3, ventas_total: 150000 };
+  const respuestas = { "/caja/cierres/12": { cierre, ventas_por_forma: [], efectivo: { cambio: 30000 }, correcciones: [], anulacion: { revision: "abc", contar: true, reabrir: true, queda_fija: false } } };
+  const preguntas = [];
+  const s = pantalla({ respuestas, confirmar: async (_c, o) => { preguntas.push(o.titulo); return true; } });
+  const impresos = [], abiertas = [];
+  s.P.imprimirCierre = async (d) => { impresos.push(d.cierre.id); };
+  s.P.modal = (o) => { abiertas.push(o.titulo); return { cerrar() {} }; };
   s.cargar("pantallas/caja.js");
-  const abrir = async () => { await s.P.verCierre(12); s.botones["Anular y hacer de nuevo"](); };
-  await abrir();
+  const REHACER = "Cerrar de nuevo e imprimir", MOTIVO = "¿Por qué lo anulás?";
+  await s.P.verCierre(12);
+  s.botones["Anular y hacer de nuevo"]();
+  assert.equal(abiertas.at(-1), "Hacer de nuevo el cierre N° 12");
+  assert.equal(s.campos[CONTADO].value, "", "se cuenta de cero");
   s.campos[CONTADO].escribir("150.000");
   s.campos[QUEDA].value = "30.000";
-  s.botones["Guardar e imprimir"]();
+  s.botones[REHACER]();
   await esperar();
   assert.equal(s.envios.length, 0, "falta decir por qué");
   assert.match(s.avisos.at(-1).texto, /por qué/);
-  s.campos["¿Por qué lo anulás?"].value = "Faltó contar un fajo";
-  s.botones["Guardar e imprimir"]();
-  await esperar();
+  s.campos[MOTIVO].value = "Faltó contar un fajo";
+  // Al camping el pedido llega enseguida, pero la copia que se consulta puede tardar un segundo.
+  s.P.modo = "remoto";
+  const leer = s.P.get;
+  let faltan = 2;
+  s.P.get = async (ruta) => {
+    if (!ruta.startsWith("/caja/cierres/9")) return leer(ruta);
+    if (faltan-- > 0) throw Object.assign(new Error("No encontramos el cierre"), { status: 404 });
+    return { cierre: { ...cierre, id: 9, efectivo_contado: 150000, queda_en_caja: 30000, retiro: 120000, autorizacion: "ADMIN" }, reemplaza: 12 };
+  };
+  s.botones[REHACER]();
+  await new Promise(r => setTimeout(r, 1100));
   assert.equal(s.envios[0].ruta, "/caja/cierres/12/anular");
   assert.deepEqual({ ...s.envios[0].datos }, { modo: "CONTAR", motivo: "Faltó contar un fajo", revision: "abc", efectivo_contado: 150000, queda_en_caja: 30000 });
-  await abrir();
-  elegir("REABRIR");
-  s.campos["¿Por qué lo anulás?"].value = "Se cerró antes de tiempo";
-  s.botones["Guardar e imprimir"]();
+  assert.deepEqual(preguntas, [], "sin diferencia no pregunta nada más");
+  assert.equal(abiertas.at(-1), "Listo: ahora vale el cierre N° 9");
+  assert.deepEqual(impresos, [9]);
+});
+
+test("hacer de nuevo un cierre con diferencia pregunta antes, y con la caja ya en uso no toca lo que quedó", async () => {
+  const cierre = { id: 12, tipo: "DEFINITIVO", estado: "CERRADO", boca: "Recepción", caja: "Caja 1", caja_id: 5, fecha: "2026-12-23 20:00:00", efectivo_contado: 15000, queda_en_caja: 5000, saldo_esperado: 150000 };
+  const s = pantalla({ respuestas: { "/caja/cierres/12": { cierre, ventas_por_forma: [], correcciones: [], anulacion: { revision: "abc", contar: true, reabrir: false, impide_reabrir: "Beto ya está atendiendo la caja", queda_fija: true } },
+    "/caja/cierres/9": { cierre: { ...cierre, id: 9 } } }, confirmar: async (_c, o) => { assert.equal(o.titulo, "¿Cerrar con esta diferencia?"); return true; } });
+  s.cargar("pantallas/caja.js");
+  await s.P.verCierre(12);
+  assert.ok(!s.botones["Volver a abrir la caja"], "no se ofrece lo que no se puede hacer");
+  s.botones["Anular y hacer de nuevo"]();
+  s.campos["¿Por qué lo anulás?"].value = "Contó mal";
+  s.campos[CONTADO].escribir("4.000");
+  s.botones["Cerrar de nuevo e imprimir"]();
   await esperar();
-  assert.deepEqual({ ...s.envios[1].datos }, { modo: "REABRIR", motivo: "Se cerró antes de tiempo", revision: "abc" });
+  assert.equal(s.envios.length, 0);
+  assert.match(s.avisos.at(-1).texto, /al menos lo que quedó en la caja/);
+  s.campos[CONTADO].escribir("149.000");
+  s.botones["Cerrar de nuevo e imprimir"]();
+  await esperar();
+  assert.deepEqual([s.envios[0].datos.efectivo_contado, s.envios[0].datos.queda_en_caja], [149000, 5000]);
+});
+
+test("volver a abrir la caja pide el motivo, no manda importes y ofrece cerrarla de nuevo", async () => {
+  const cierre = { id: 12, tipo: "DEFINITIVO", estado: "CERRADO", boca: "Recepción", caja: "Caja 1", caja_id: 5, fecha: "2026-12-23 20:00:00", efectivo_contado: 15000, queda_en_caja: 5000, saldo_esperado: 150000 };
+  const s = pantalla({ respuestas: { ...previa, "/caja/cierre/previa": { ...previa["/caja/cierre/previa"], por_rehacer: { id: 12 } }, "/caja/cierres/9": { cierre: { ...cierre, id: 9 } },
+    "/caja/cierres/12": { cierre, ventas_por_forma: [], correcciones: [], anulacion: { revision: "abc", contar: true, reabrir: true } } } });
+  const abiertas = [];
+  s.P.modal = (o) => { abiertas.push(o.titulo); return { cerrar() {} }; };
+  s.cargar("pantallas/caja.js");
+  await s.P.verCierre(12);
+  s.botones["Volver a abrir la caja"]();
+  s.botones["Volver a abrir"]();
+  await esperar();
+  assert.equal(s.envios.length, 0);
+  s.campos["¿Por qué lo anulás?"].value = "Falta anular una venta";
+  s.botones["Volver a abrir"]();
+  await esperar();
+  assert.deepEqual({ ...s.envios[0].datos }, { modo: "REABRIR", motivo: "Falta anular una venta", revision: "abc" });
+  s.botones["Hacer de nuevo el cierre"]();
+  await esperar();
+  assert.equal(abiertas.at(-1), "Hacer de nuevo el cierre N° 12 · Caja 1", "la pantalla de cierre dice cuál reemplaza");
+  s.campos[CONTADO].escribir("350.000");
+  s.botones[CERRAR]();
+  await esperar();
+  assert.equal(s.envios[1].ruta, "/caja/cierre");
+  assert.equal(abiertas.at(-1), "Listo: ahora vale el cierre N° 9");
 });
 
 test("completar un cierre temporal anterior respeta el punto de miles", async () => {

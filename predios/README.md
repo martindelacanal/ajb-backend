@@ -210,23 +210,33 @@ solicitudes, bajas o movimientos se da de baja para no romper el historial (`lib
   en ningún lado: los ve Administración, que recibe un aviso por cada cierre de un cajero
   (`CIERRE_CAJA`) con lo contado y la diferencia. En «Mi caja» y «Mis ventas» el cajero
   puede revisar las operaciones individuales sin ver el saldo acumulado ni el total vendido.
-- **Anular un cierre para hacerlo de nuevo** (`POST /caja/cierres/:id/anular`): lo hacen
-  Administración y Supervisión desde Caja → Cierres de caja → elegir el cierre → «Anular y
-  hacer de nuevo», indicando el motivo. Hay dos maneras:
-  - **Contar de nuevo** (`modo: "CONTAR"`): se vuelve a cargar el efectivo. El cierre
-    conserva su número y sus ventas; cambian lo contado, la diferencia y el retiro. Sirve
-    aunque otra persona ya haya seguido en la caja (en ese caso no se puede cambiar lo que
-    había quedado para el turno siguiente).
-  - **Volver a abrir la caja** (`modo: "REABRIR"`): el cierre queda ANULADO y la caja vuelve
-    a estar como antes de cerrarla, con sus ventas, su efectivo y el turno de quien la
-    atendía. Sirve si se cerró antes de tiempo o falta anular una venta. Sólo si nadie
-    trabajó después: con ventas, movimientos, otro turno u otro cierre responde 409
-    `CAJA_CON_ACTIVIDAD`.
-  - No se borra nada: cada movimiento del cierre se compensa con otro del mismo cierre, y lo
-    que decía antes queda en el propio cierre y en la auditoría. En el listado figura como
-    «Corregido» o «Anulado»; los anulados no suman en los totales.
-  - Capacidad remota `cierre-anular-v1`: desde Mi AJB, la orden espera a que la notebook
-    tenga esta versión.
+- **Anular un cierre y hacerlo de nuevo** (`POST /caja/cierres/:id/anular`): lo hacen
+  Administración y Supervisión desde Caja → Cierres de caja → elegir el cierre, indicando el
+  motivo. El anulado queda como si no se hubiera hecho. Las ventas no se tocan ni se vuelven
+  a cargar. Hay dos maneras:
+  - **Anular y hacer de nuevo** (`modo: "CONTAR"`): se vuelve a contar el efectivo ahí mismo
+    y queda otro cierre en su lugar, con otro número y con el turno, la fecha y las ventas
+    del anulado. Sirve aunque otra persona ya haya seguido en la caja (en ese caso no se
+    puede cambiar lo que había quedado para el turno siguiente).
+  - **Volver a abrir la caja** (`modo: "REABRIR"`): la caja vuelve a estar como antes de
+    cerrarla, con sus ventas, su efectivo y el turno de quien la atendía. Sirve si se cerró
+    antes de tiempo o falta anular una venta. Sólo si nadie trabajó después: con ventas,
+    movimientos, otro turno u otro cierre responde 409 `CAJA_CON_ACTIVIDAD`. Hasta que se la
+    cierra otra vez, la caja y la lista avisan que falta hacer de nuevo ese cierre.
+  - El nuevo guarda a cuál reemplaza y qué lugar ocupa al principio de `efectivo_detalle`
+    (`{"reemplaza":25,"lugar":25,…}`): aunque su número sea mayor, sigue estando antes que los
+    cierres que vinieron después. Ese orden está en `lib/cierres.js`: una consulta que
+    necesite el último cierre o el anterior tiene que usarlo en vez de ordenar por número.
+  - No se borra nada: lo que había generado el anulado se compensa con otro movimiento suyo.
+    Las listas no muestran los cierres anulados ni sus movimientos. Se consultan con el
+    filtro («Anulado» y «De cierres anulados») o buscando el número del cierre, que trae el
+    anulado y el que vale en su lugar. El ticket del nuevo dice a cuál reemplaza.
+  - Antes de cambiar algo se comprueba que los movimientos del turno coincidan con los
+    totales del cierre; si no coinciden responde 409 `CIERRE_INCONSISTENTE`.
+  - Durante unos días de diciembre de 2026 los cierres se corregían sobre ellos mismos, sin
+    cambiar de número. Figuran como «Corregido» y también se pueden hacer de nuevo.
+  - Capacidad remota `cierre-anular-v1`: desde Mi AJB, la orden espera a que la notebook la
+    tenga.
 - Hasta diciembre de 2026 el cajero hacía un cierre temporal, con el efectivo en dos bolsas.
   Los que quedaron sin completar aparecen en Caja, en «Cierres anteriores por completar»: se
   anota el efectivo recibido (`POST /caja/cierres/:id/definitivo`) y no tocan la caja actual.
@@ -363,9 +373,9 @@ pendiente. El descuento de haberes siempre queda pendiente de la departamental.
   contado sigue en la caja y es el saldo con el que arranca el turno nuevo: retirar dinero
   es de Administración o Supervisión. Administración recibe el aviso con la diferencia. Las
   anulaciones pendientes no dejan tomar la caja.
-  - Si se contó mal, el cierre se corrige con «Contar de nuevo» y cambia también el saldo
-    con el que arrancó el turno actual. Cuando ese turno ya se cerró, la diferencia quedó en
-    su cierre y el anterior no se toca (409 `CIERRE_POSTERIOR`).
+  - Si se contó mal, el cierre se anula y se hace de nuevo, y cambia también el saldo con el
+    que arrancó el turno actual. Cuando ese turno ya se cerró, la diferencia quedó en su
+    cierre y el anterior no se toca (409 `CIERRE_POSTERIOR`).
   - Los relevos anteriores a diciembre de 2026 no se contaban: quedaron como cierre temporal
     y muestran «Contado» y «Diferencia» recién cuando Administración los completa.
   - No se le puede sacar la caja a quien la está usando: si su responsable registró una
@@ -427,7 +437,7 @@ pendiente. El descuento de haberes siempre queda pendiente de la departamental.
   Gestión → Productos y stock → Más → Conteos de stock ajusta cada una al conteo (movimiento
   `AJUSTE_CONTEO` por la diferencia) o la mantiene con motivo. El cierre del cajero exige el
   conteo enviado (409 `CONTEO_PENDIENTE`); si el turno se cierra sin contar, queda ANULADO.
-  Al anular un cierre y volver a abrir la caja, el conteo ya enviado sigue valiendo.
+  Al anular un cierre, el conteo ya enviado sigue valiendo para el que lo reemplaza.
 - **Stock mínimo**: el aviso es para Administración y Supervisión de la boca; los cajeros ya
   no lo reciben (los avisos que tenían se cierran al volver a evaluar).
 - Capacidad remota `conteo-balanza-v1`: Mi AJB retiene las órdenes de conteos, venta por kilo,

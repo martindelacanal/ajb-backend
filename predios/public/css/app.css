@@ -650,6 +650,7 @@ table.tabla { width: 100%; border-collapse: separate; border-spacing: 0; font-si
 .cierre-importe span { font-size: 13px; font-weight: 700; color: var(--texto-3); }
 .cierre-importe strong { font-size: 24px; font-weight: 800; color: var(--azul); font-variant-numeric: tabular-nums; }
 .cierre-correcciones { display: grid; gap: 4px; }
+.cierre-reabrir { gap: 2px 6px; }
 .cierre-correcciones p { margin: 0; }
 .cierres-temporales { margin-bottom: 16px; }
 .cierres-temporales .lista-simple li > div:first-child { min-width: 0; flex: 1 1 220px; }

@@ -157,8 +157,8 @@
     PENDIENTE: "accion", DESPACHADA: "curso", ENTREGADO: "curso", USADO: "anillo", VENCIDO: "anillo", CANCELADO: "anillo", CERRADO: "anillo",
     // Conteos de stock al cerrar la caja.
     COMPLETO: "ok", CON_DIFERENCIAS: "error", REVISADO: "anillo", ANULADO: "anillo", DIFERENCIA: "error", AJUSTADO: "ok", DESCARTADO: "anillo",
-    // Un cierre de caja que se volvió a contar.
-    CORREGIDO: "curso",
+    // Un cierre de caja que se anuló y se hizo de nuevo, o que falta volver a hacer.
+    REHECHO: "curso", CORREGIDO: "curso", POR_REHACER: "accion",
   };
   P.chip = function (texto, valor) {
     var tipo = CHIPS[valor] || (valor === true ? "ok" : valor === false ? "anillo" : "");
@@ -858,7 +858,7 @@
         var valor = estado.filtros[f.clave] || "";
         var control;
         if (f.tipo === "opciones") {
-          control = P.select(f.opciones, valor, { vacio: "Todos", alCambiar: function (v) { estado.filtros[f.clave] = v; estado.pagina = 1; cargar(); } });
+          control = P.select(f.opciones, valor, { vacio: f.vacio || "Todos", alCambiar: function (v) { estado.filtros[f.clave] = v; estado.pagina = 1; cargar(); } });
         } else if (f.tipo === "id") {
           control = P.select([], valor, { vacio: "Todos", alCambiar: function (v) { estado.filtros[f.clave] = v; estado.pagina = 1; cargar(); } });
           P.opciones(f.fuente).then(function (ops) {
@@ -993,7 +993,7 @@
             } : null,
           }, sel ? celdaSeleccion(f) : null, cols.map(function (c) {
             var especial = opciones.celdas && opciones.celdas[c.clave];
-            var contenido = especial ? especial(f[c.clave], f) : P.formatoCelda(c, f[c.clave]);
+            var contenido = especial ? especial(f[c.clave], f, c) : P.formatoCelda(c, f[c.clave]);
             var derecha = ALINEA_DERECHA.indexOf(c.tipo) >= 0;
             var sinCorte = derecha || c.tipo === "opcion" || c.tipo === "dt" || c.tipo === "date";
             return h("td" + (derecha ? ".der" : "") + (sinCorte ? ".sin-corte" : ""),

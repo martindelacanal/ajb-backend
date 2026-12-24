@@ -2,7 +2,8 @@
    cajero lo confirma), dinero recibido, ajustes, cierre y movimientos. El cierre es uno solo:
    se cuenta el efectivo, se dice cuánto queda para el próximo turno y lo demás se retira. El
    cajero cuenta a ciegas. Si alguien se fue sin cerrar, quien sigue cuenta al tomar la caja.
-   Administración y Supervisión pueden anular un cierre mal hecho para hacerlo de nuevo. */
+   Administración y Supervisión pueden anular un cierre mal hecho y hacerlo de nuevo: el nuevo
+   lleva otro número y el anulado queda como si no se hubiera hecho. Las ventas no se tocan. */
 (function () {
   "use strict";
   if (window.__SIN_SOPORTE) return;
@@ -187,7 +188,7 @@
   // Dos trabajos independientes para poder elegir la impresora de hojas A4
   // después del resumen. Reimprimir uno no vuelve a emitir el otro.
   function imprimirCierreHecho(id) {
-    return P.get("/caja/cierres/" + id).then(function (d) {
+    return esperarCierre(id).then(function (d) {
       return P.imprimirCierre(d).then(function () {
         if (d.listado_recepcion) return imprimirVentasRecepcion({ cierre_id: id }, true);
       });
@@ -380,11 +381,21 @@
     };
   }
 
-  function repasoCierre(x) {
-    return h("div.resumen-cuentas.cierre-resumen",
-      filaImporte("Efectivo contado", x.contado, "fuerte"),
-      filaImporte("Queda en la caja", x.queda),
-      filaImporte("Se retira", x.retiro));
+  // El cierre es definitivo: antes de guardarlo se repasan los importes. A quien gestiona la
+  // caja se le pregunta sólo si hay una diferencia. Devuelve si hay que seguir.
+  function repasarImportes(x, control) {
+    if (control && !x.diferencia) return Promise.resolve(true);
+    return P.confirmar(h("div.columna",
+      h("div.resumen-cuentas.cierre-resumen",
+        filaImporte("Efectivo contado", x.contado, "fuerte"),
+        filaImporte("Queda en la caja", x.queda),
+        filaImporte("Se retira", x.retiro)),
+      h("p", { style: { margin: 0 } }, control
+        ? "Hay " + (x.diferencia > 0 ? "un sobrante" : "un faltante") + " de " + P.f.pesos(Math.abs(x.diferencia)) + " respecto de lo que espera el sistema."
+        : "El cierre es definitivo. Si después ves que algo quedó mal, avisale a Administración o a Supervisión: pueden anularlo y hacerlo de nuevo.")), {
+      titulo: control ? "¿Cerrar con esta diferencia?" : "¿Están bien los importes?",
+      cancelar: "Volver a contar", aceptar: "Sí, cerrar la caja",
+    });
   }
 
   function cajaCerrada(d) {
@@ -434,7 +445,8 @@
             liberarPuesto(r.caja.id);
             if (alTerminar) alTerminar(hecho);
             if (control) {
-              P.aviso(hecho.mensaje, hecho.diferencia === 0 ? "ok" : "error", 8000);
+              if (anulado) mostrarRehecho(anulado.id, hecho.id);
+              else P.aviso(hecho.mensaje, hecho.diferencia === 0 ? "ok" : "error", 8000);
               imprimirCierreHecho(hecho.id);
               return;
             }
@@ -445,32 +457,26 @@
           });
         }).catch(function () {});
       }
-      // El cierre es definitivo: antes de guardarlo se repasan los importes. A quien
-      // gestiona la caja se le pregunta sólo si hay una diferencia.
       function confirmar(ev) {
         var boton = ev.currentTarget;
         var x = campos.leer();
-        if (!x) return;
-        if (control && !x.diferencia) { guardar(boton, x); return; }
-        P.confirmar(h("div.columna", repasoCierre(x),
-          h("p", { style: { margin: 0 } }, control
-            ? "Hay " + (x.diferencia > 0 ? "un sobrante" : "un faltante") + " de " + P.f.pesos(Math.abs(x.diferencia)) + " respecto de lo que espera el sistema."
-            : "El cierre es definitivo. Si después ves que algo quedó mal, avisale a Administración o a Supervisión: pueden anularlo para hacerlo de nuevo.")), {
-          titulo: control ? "¿Cerrar con esta diferencia?" : "¿Están bien los importes?",
-          cancelar: "Volver a contar", aceptar: "Sí, cerrar la caja",
-        }).then(function (ok) { if (ok) guardar(boton, x); });
+        if (x) repasarImportes(x, control).then(function (si) { if (si) guardar(boton, x); });
       }
 
+      // La caja había quedado abierta después de anular un cierre: este es el que lo reemplaza.
+      var anulado = r.por_rehacer;
       var m = P.modal({
-        titulo: "Cerrar caja · " + r.caja.nombre,
+        titulo: (anulado ? "Hacer de nuevo el cierre N° " + anulado.id : "Cerrar caja") + " · " + r.caja.nombre,
         subtitulo: s.ultimo_cierre ? "Desde el cierre N° " + s.ultimo_cierre.id + " (" + P.f.fechaHora(s.ultimo_cierre.fecha) + ")" : "Primer cierre de esta caja",
         ancho: "ancha",
-        contenido: h("div.grilla.grilla-2",
-          h("div.resumen-cuentas.cierre-resumen",
-            control ? P.resumenEfectivoCierre(s.efectivo) : null,
-            control ? h("div.fuerte", h("span", "Efectivo esperado en la caja"), h("span.dinero", P.f.pesos(s.saldo_esperado))) : null,
-            resumenVentas(s, s.ventas_por_forma, control)),
-          h("div.columna", campos.el, P.campo("Observaciones", obs))),
+        contenido: h("div.columna",
+          anulado ? P.mensaje("El cierre N° " + anulado.id + " está anulado y este lo reemplaza, con otro número. Las ventas ya están cargadas: sólo falta contar el efectivo y cerrar.", "info") : null,
+          h("div.grilla.grilla-2",
+            h("div.resumen-cuentas.cierre-resumen",
+              control ? P.resumenEfectivoCierre(s.efectivo) : null,
+              control ? h("div.fuerte", h("span", "Efectivo esperado en la caja"), h("span.dinero", P.f.pesos(s.saldo_esperado))) : null,
+              resumenVentas(s, s.ventas_por_forma, control)),
+            h("div.columna", campos.el, P.campo("Observaciones", obs)))),
         acciones: [
           P.btn("Cancelar", { onclick: function () { m.cerrar(); } }),
           P.btn("Cerrar la caja e imprimir", { tipo: "primario", icono: "candado", onclick: confirmar }),
@@ -479,77 +485,139 @@
     }).catch(P.error);
   }
 
-  // Anula un cierre mal hecho para hacerlo de nuevo. Se vuelve a contar sobre el mismo
-  // cierre o, si nadie trabajó después, se vuelve a abrir la caja para cerrarla otra vez.
-  function anularCierre(d, alTerminar) {
+  // Quien anula un cierre tiene que decir por qué: queda escrito en los dos.
+  function campoMotivo(ejemplo) {
+    var motivo = P.input({ max: 250, placeholder: ejemplo });
+    motivo.addEventListener("input", function () { motivo.classList.remove("invalido"); });
+    return {
+      el: P.campo("¿Por qué lo anulás?", motivo, { requerido: true }),
+      leer: function () {
+        if (motivo.value.trim()) return motivo.value;
+        motivo.classList.add("invalido");
+        motivo.focus();
+        P.aviso("Escribí por qué lo anulás.", "error");
+        return null;
+      },
+    };
+  }
+
+  // Hace de nuevo un cierre que quedó mal, en la misma pantalla con la que se cierra la caja y
+  // con las ventas de ese turno. El anterior queda anulado y el nuevo lleva otro número.
+  function rehacerCierre(d, alTerminar) {
     var ci = d.cierre, puede = d.anulacion;
-    var temporal = ci.tipo === "TEMPORAL";
-    var modo = puede.contar ? "CONTAR" : "REABRIR";
-    var motivo = P.input({ max: 250, placeholder: "Ej.: se contó mal el efectivo" });
-    var antes = temporal ? (Number(ci.recibido_ventas) || 0) + (Number(ci.recibido_cambio) || 0) : Number(ci.efectivo_contado) || 0;
+    var decia = ci.tipo !== "TEMPORAL" ? Number(ci.efectivo_contado) || 0 : (Number(ci.recibido_ventas) || 0) + (Number(ci.recibido_cambio) || 0);
     var quedo = Number(ci.queda_en_caja) || 0;
-    var campos = puede.contar ? camposCierre({
-      etiqueta: temporal ? "Efectivo recibido" : "Efectivo contado",
-      ayuda: "El cierre dice " + P.f.pesos(antes) + ".",
-      esperado: temporal ? (Number(ci.efectivo_ventas) || 0) + (Number(ci.efectivo_cambio) || 0) : Number(ci.saldo_esperado) || 0,
-      queda: quedo, cambio: d.efectivo && !puede.queda_fija ? d.efectivo.cambio : 0, sigueTodo: temporal || puede.sigue_todo,
-      fija: puede.queda_fija && !temporal ? "En la caja quedaron " + P.f.pesos(quedo) + " y con eso siguió el turno siguiente: ese importe no cambia." : null,
-    }) : null;
-    var zona = h("div");
-    var boton = P.btn("Guardar e imprimir", { tipo: "primario", icono: "check", onclick: function (ev) { guardar(ev.currentTarget); } });
-    function pintar() {
-      var contar = modo === "CONTAR";
-      boton.lastChild.textContent = contar ? "Guardar e imprimir" : "Anular y volver a abrir";
-      P.reemplazar(zona, contar ? h("div.columna",
-        h("p", { style: { margin: 0 } }, "Lo que se cargó queda anulado y vale lo que escribas acá. El cierre conserva su número y sus ventas."),
-        campos.el,
-        puede.reabrir ? null : h("p.texto-3.chico", { style: { margin: 0 } }, "La caja no se puede volver a abrir porque " + puede.impide_reabrir + "."))
-        : h("div.columna",
-          h("p", { style: { margin: 0 } }, "El cierre N° " + ci.id + " queda anulado y la caja vuelve a estar como antes de cerrarla: con sus ventas, su efectivo"
-            + (ci.turno_usuario_nombre ? " y el turno de " + ci.turno_usuario_nombre : "") + "."),
-          P.mensaje("Sirve si se cerró antes de tiempo o si falta anular una venta. Después cerrás la caja de nuevo.", "info")));
-    }
-    function guardar(b) {
-      var x = modo === "CONTAR" ? campos.leer() : {};
-      if (!x) return;
-      if (!motivo.value.trim()) { motivo.classList.add("invalido"); motivo.focus(); P.aviso("Escribí por qué lo anulás.", "error"); return; }
-      P.ejecutar(b, function () {
+    var campos = camposCierre({
+      ayuda: (puede.sigue_todo ? "Todo lo que había al tomar la caja" : "Todo lo que había en la caja al cerrarla, con el cambio incluido") + ". El N° " + ci.id + " decía " + P.f.pesos(decia) + ".",
+      esperado: Number(ci.saldo_esperado) || 0, queda: quedo, cambio: d.efectivo && !puede.queda_fija ? d.efectivo.cambio : 0, sigueTodo: puede.sigue_todo,
+      fija: puede.queda_fija ? "En la caja quedaron " + P.f.pesos(quedo) + " y con eso siguió el turno siguiente: ese importe no cambia." : null,
+    });
+    var motivo = campoMotivo("Ej.: se contó mal el efectivo");
+    function guardar(boton, x, porque) {
+      P.ejecutar(boton, function () {
         return P.post("/caja/cierres/" + ci.id + "/anular", {
-          modo: modo, motivo: motivo.value, revision: puede.revision, efectivo_contado: x.contado, queda_en_caja: x.queda,
+          modo: "CONTAR", motivo: porque, revision: puede.revision, efectivo_contado: x.contado, queda_en_caja: x.queda,
         }).then(function (r) {
           m.cerrar();
           if (alTerminar) alTerminar(r);
           if (r.encolado) return;
-          if (modo === "REABRIR") return esperarCierre(ci.id, function (c) { return c.estado === "ANULADO"; }).then(function () { cajaReabierta(ci, alTerminar); });
-          P.aviso(r.mensaje, "ok", 9000);
-          return esperarCierre(ci.id, function (c) { return Number(c.definitivo_usuario_id) !== Number(ci.definitivo_usuario_id) || c.definitivo_fecha !== ci.definitivo_fecha; })
-            .then(function () { imprimirCierreHecho(ci.id); });
+          // Hasta que el camping se actualice, corrige el mismo cierre en vez de hacer otro.
+          if (Number(r.id) === Number(ci.id)) P.aviso(r.mensaje, "ok", 9000);
+          else mostrarRehecho(ci.id, r.id);
+          imprimirCierreHecho(r.id);
         });
       }).catch(function () {});
     }
-    motivo.addEventListener("input", function () { motivo.classList.remove("invalido"); });
     var m = P.modal({
-      titulo: "Anular el cierre N° " + ci.id + " y hacerlo de nuevo",
-      subtitulo: ci.boca + " · " + ci.caja + (ci.turno_usuario_nombre ? " · turno de " + ci.turno_usuario_nombre : ""),
+      titulo: "Hacer de nuevo el cierre N° " + ci.id,
+      subtitulo: ci.boca + " · " + ci.caja + " · " + P.f.fechaHora(ci.fecha) + (ci.turno_usuario_nombre ? " · turno de " + ci.turno_usuario_nombre : ""),
+      ancho: "ancha",
       modalFijo: true,
       contenido: h("div.columna",
-        puede.contar && puede.reabrir ? P.segmentado([{ valor: "CONTAR", texto: "Contar de nuevo" }, { valor: "REABRIR", texto: "Volver a abrir la caja" }], modo, function (v) { modo = v; pintar(); }) : null,
-        zona,
-        P.campo("¿Por qué lo anulás?", motivo, { requerido: true })),
-      acciones: [P.btn("Cancelar", { onclick: function () { m.cerrar(); } }), boton],
+        P.mensaje("Las ventas ya quedaron hechas: no hay que cargarlas otra vez. Escribí el efectivo como corresponde y cerrá. El cierre N° " + ci.id
+          + " queda anulado, como si no se hubiera hecho, y en su lugar vale el nuevo, con otro número.", "info"),
+        h("div.grilla.grilla-2",
+          h("div.resumen-cuentas.cierre-resumen",
+            P.resumenEfectivoCierre(d.efectivo),
+            h("div.fuerte", h("span", "Efectivo esperado en la caja"), h("span.dinero", P.f.pesos(ci.saldo_esperado))),
+            resumenVentas(ci, d.ventas_por_forma, true)),
+          h("div.columna", campos.el, motivo.el))),
+      acciones: [
+        P.btn("Cancelar", { onclick: function () { m.cerrar(); } }),
+        P.btn("Cerrar de nuevo e imprimir", { tipo: "primario", icono: "candado", onclick: function (ev) {
+          var boton = ev.currentTarget;
+          var x = campos.leer();
+          var porque = x && motivo.leer();
+          if (porque) repasarImportes(x, true).then(function (si) { if (si) guardar(boton, x, porque); });
+        } }),
+      ],
     });
-    pintar();
     return m;
   }
 
-  // A distancia, el cambio se aplica en el camping y la copia que se consulta llega unos
-  // segundos después. Espera un momento a que llegue antes de seguir con ese cierre.
+  // Qué cierre vale ahora y qué pasó con el anulado.
+  function mostrarRehecho(anulado, id) {
+    esperarCierre(id).then(function (d) {
+      var c = d.cierre;
+      var m = P.modal({
+        titulo: "Listo: ahora vale el cierre N° " + c.id,
+        subtitulo: c.boca + " · " + c.caja,
+        contenido: h("div.columna",
+          h("div.cierre-importes",
+            Number(c.retiro) || c.autorizacion !== "RELEVO" ? importeGrande("Se retira de la caja", c.retiro) : null,
+            importeGrande("Queda en la caja", c.queda_en_caja)),
+          P.mensaje("El N° " + anulado + " quedó anulado y ya no aparece en las listas: es como si no se hubiera hecho. Las ventas ya están hechas: no hay que cargar nada más.", "ok")),
+        acciones: [
+          P.btn("Reimprimir ticket", { tipo: "suave", icono: "imprimir", onclick: function () { P.imprimirCierre(d).catch(P.error); } }),
+          P.btn("Listo", { tipo: "primario", icono: "check", onclick: function () { m.cerrar(); } }),
+        ],
+      });
+    }).catch(P.error);
+  }
+
+  // La caja vuelve a estar como antes de cerrarla, para cobrar algo que faltaba o anular una
+  // venta. Si lo que está mal es el efectivo alcanza con hacer de nuevo el cierre.
+  function reabrirCaja(d, alTerminar) {
+    var ci = d.cierre;
+    var motivo = campoMotivo("Ej.: falta anular una venta");
+    var m = P.modal({
+      titulo: "Volver a abrir la caja",
+      subtitulo: ci.boca + " · " + ci.caja,
+      contenido: h("div.columna",
+        h("p", { style: { margin: 0 } }, "El cierre N° " + ci.id + " queda anulado y la caja vuelve a estar como antes de cerrarla: con sus ventas, su efectivo"
+          + (ci.turno_usuario_nombre ? " y el turno de " + ci.turno_usuario_nombre : "") + "."),
+        P.mensaje("Cuando termines, hay que cerrar la caja otra vez. Si lo que quedó mal es sólo el efectivo, no hace falta abrirla: usá «Anular y hacer de nuevo».", "aviso"),
+        motivo.el),
+      acciones: [
+        P.btn("Cancelar", { onclick: function () { m.cerrar(); } }),
+        P.btn("Volver a abrir", { tipo: "primario", icono: "refrescar", onclick: function (ev) {
+          var porque = motivo.leer();
+          if (!porque) return;
+          P.ejecutar(ev.currentTarget, function () {
+            return P.post("/caja/cierres/" + ci.id + "/anular", { modo: "REABRIR", motivo: porque, revision: d.anulacion.revision }).then(function (r) {
+              m.cerrar();
+              if (alTerminar) alTerminar(r);
+              if (r.encolado) return;
+              return esperarCierre(ci.id, function (c) { return c.estado === "ANULADO"; }).then(function () { cajaReabierta(ci, alTerminar); });
+            });
+          }).catch(function () {});
+        } }),
+      ],
+    });
+    return m;
+  }
+
+  // A distancia, el cambio se aplica en el camping y la copia que se consulta puede llegar unos
+  // segundos después. Espera un momento a que esté antes de seguir con ese cierre.
   function esperarCierre(id, listo) {
     var intentos = P.modo === "remoto" ? 12 : 1;
+    function otraVez() { return new Promise(function (ok) { setTimeout(ok, 1000); }).then(mirar); }
     function mirar() {
       return P.get("/caja/cierres/" + id).then(function (d) {
-        if (listo(d.cierre) || --intentos <= 0) return d;
-        return new Promise(function (ok) { setTimeout(ok, 1000); }).then(mirar);
+        return !listo || listo(d.cierre) || --intentos <= 0 ? d : otraVez();
+      }, function (e) {
+        if (e.status !== 404 || --intentos <= 0) throw e;
+        return otraVez();
       });
     }
     return mirar();
@@ -560,13 +628,13 @@
       titulo: "La caja volvió a abrirse",
       subtitulo: ci.boca + " · " + ci.caja,
       contenido: h("div.columna",
-        h("p", { style: { margin: 0 } }, "El cierre N° " + ci.id + " quedó anulado. " + (ci.turno_usuario_nombre
-          ? "Si falta anular una venta o cobrar algo, " + ci.turno_usuario_nombre + " puede volver a entrar a la caja y seguir en su turno."
-          : "Podés hacer lo que falte y después cerrarla.")),
-        P.mensaje("Cuando esté todo bien, cerrá la caja de nuevo.", "info")),
+        h("p", { style: { margin: 0 } }, "El cierre N° " + ci.id + " quedó anulado y sus ventas siguen en la caja. " + (ci.turno_usuario_nombre
+          ? "Si falta cobrar algo o anular una venta, " + ci.turno_usuario_nombre + " puede volver a entrar y seguir en su turno."
+          : "Podés hacer lo que falte.")),
+        P.mensaje("Falta hacer el cierre de nuevo. Podés hacerlo ahora o más tarde, con el botón «Hacer de nuevo el cierre» que aparece en la caja.", "aviso")),
       acciones: [
         P.btn("Más tarde", { onclick: function () { m.cerrar(); } }),
-        P.btn("Cerrar la caja de nuevo", { tipo: "primario", icono: "candado", onclick: function () { m.cerrar(); P.cerrarCaja(ci.caja_id, alTerminar); } }),
+        P.btn("Hacer de nuevo el cierre", { tipo: "primario", icono: "candado", onclick: function () { m.cerrar(); P.cerrarCaja(ci.caja_id, alTerminar); } }),
       ],
     });
   }
@@ -638,11 +706,21 @@
       })));
   }
 
+  // Cada movimiento dice en qué cierre entró: por eso todos los de un turno llevan el mismo número.
+  var CELDAS_MOVIMIENTOS = {
+    cierre_id: function (v) { return v ? P.f.entero(v) : h("span.texto-3", "Sin cerrar"); },
+  };
+  var CELDAS_CIERRES = {
+    estado: function (v, f, col) { return v === "REHECHO" && f.reemplaza ? P.chip("Hecho de nuevo · reemplaza al N° " + f.reemplaza, v) : P.formatoCelda(col, v); },
+  };
+
   // El mismo detalle se abre desde el puesto o desde el panel, sin cambiar de turno.
   function detalleCaja(c, cajaId, desdePanel) {
     var rutaEstado = "/caja/estado" + P.qs({ caja_id: cajaId });
     var control = P.puedeGestionarCajas();
     var cifras = h(control ? "div.grilla.grilla-4" : "div.grilla.grilla-2");
+    var porRehacer = h("div", { "aria-live": "polite" });
+    var cerrar = P.btn("Cerrar caja", { tipo: "primario", icono: "candado", onclick: function () { P.cerrarCaja(cajaId, refrescar); } });
     var tabla;
     function refrescar() {
       P.get(rutaEstado).then(mostrarCifras).catch(P.error);
@@ -656,6 +734,10 @@
         !control ? null : desdePanel ? P.cifra("Ventas en efectivo", P.f.pesos(r.resumen.ventas_efectivo)) :
           P.cifra("Tu turno", r.turno ? P.f.pesos(r.turno.total) : "—"),
         P.cifra("Saldo de apertura", a ? P.f.pesos(a.importe) : "Sin cargar"));
+      // Mientras falte cerrarla, la caja sigue sumando sobre el turno del cierre anulado.
+      cerrar.lastChild.textContent = r.por_rehacer ? "Hacer de nuevo el cierre" : "Cerrar caja";
+      P.reemplazar(porRehacer, r.por_rehacer ? P.mensaje("El cierre N° " + r.por_rehacer.id + " está anulado y sus ventas siguen en la caja. Falta cerrarla de nuevo.", "aviso") : null);
+      porRehacer.style.marginBottom = r.por_rehacer ? "16px" : "";
     }
     c.appendChild(h("a.volver", { href: desdePanel ? "#/caja" : "#/vender" }, P.icono("volver"), desdePanel ? "Todas las cajas" : "Vender"));
     return P.get(rutaEstado).then(function (r) {
@@ -673,11 +755,12 @@
         acciones.push(P.btn("Saldo de apertura", { tipo: "suave", chico: true, icono: "efectivo", onclick: function () { P.verificarApertura(true); } }));
         acciones.push(P.btn("Cargar dinero recibido", { tipo: "suave", chico: true, icono: "mas", onclick: function () { P.cargarDineroRecibido(refrescar); } }));
       }
-      acciones.push(P.btn("Cerrar caja", { tipo: "primario", icono: "candado", onclick: function () { P.cerrarCaja(cajaId, refrescar); } }));
+      acciones.push(cerrar);
       c.appendChild(P.cabeceraConAcciones(esPropia ? "Mi caja" : "Caja", esPropia ? null : nombre, acciones));
       mostrarCifras(r);
+      c.appendChild(porRehacer);
       c.appendChild(cifras);
-      tabla = P.tabla({ listado: "caja", sinEtiquetaBuscar: true, filtrosFijos: { f_caja: cajaId }, columnasOcultas: ["boca", "caja"],
+      tabla = P.tabla({ listado: "caja", sinEtiquetaBuscar: true, filtrosFijos: { f_caja: cajaId }, columnasOcultas: ["boca", "caja"], celdas: CELDAS_MOVIMIENTOS,
         filtrosOcultos: ["boca", "caja"], claveEstado: "detalle-caja-" + cajaId, alClickFila: function (f) { if (f.cierre_id) P.verCierre(f.cierre_id, refrescar); } });
       c.appendChild(h("div", { style: { marginTop: "16px" } }, tabla.el));
     });
@@ -781,9 +864,17 @@
       var control = P.puedeGestionarCajas();
       var correcciones = d.correcciones || [];
       var revisado = (ci.definitivo_usuario_nombre || "Administración") + " · " + P.f.fechaHora(ci.definitivo_fecha);
+      var porque = ci.observaciones_definitivo ? " Motivo: " + ci.observaciones_definitivo : "";
+      // Se hizo de nuevo después: la fecha sigue siendo la del turno que se cerró.
+      var rehecho = !!d.reemplaza && !anulado, despues = rehecho && ci.definitivo_fecha !== ci.fecha;
       var estado = anulado ? P.chip("Anulado · " + revisado, "ANULADO")
         : pendiente ? P.chip("Cierre temporal por completar", "PENDIENTE")
-          : correcciones.length ? P.chip("Corregido · " + revisado, "CORREGIDO") : P.chip("Cerrado", "CORRECTO");
+          : rehecho ? P.chip("Hecho de nuevo" + (despues ? " · " + revisado : ""), "REHECHO")
+            : correcciones.length ? P.chip("Corregido · " + revisado, "CORREGIDO") : P.chip("Cerrado", "CORRECTO");
+      var explicacion = d.por_rehacer ? P.mensaje("Este cierre está anulado y la caja quedó abierta, con todas sus ventas. Falta cerrarla de nuevo." + porque, "aviso")
+        : anulado ? P.mensaje("Este cierre está anulado: es como si no se hubiera hecho." + (d.reemplazado_por ? " En su lugar vale el N° " + d.reemplazado_por + "." : "") + porque, "info")
+          : rehecho ? P.mensaje("Reemplaza al cierre N° " + d.reemplaza + ", que quedó anulado." + porque, "info") : null;
+      function abrir(formulario) { m.cerrar(); formulario(d, alCambiar); }
       // Lo que se contó: lo ve quien gestiona la caja y quien hizo el cierre.
       var contado = temporal ? [
         control || ci.efectivo_contado != null ? (relevo ? h("strong", "Nadie contó el efectivo al tomar la caja") : filaImporte("Declaró al cerrar", ci.efectivo_contado)) : null,
@@ -797,10 +888,10 @@
       ] : null;
       var m = P.modal({
         titulo: "Cierre N° " + ci.id,
-        subtitulo: ci.boca + " · " + ci.caja + " · " + P.f.fechaHora(ci.fecha) + " · " + ci.usuario_nombre + (relevo ? " al tomar la caja" : ""),
+        subtitulo: ci.boca + " · " + ci.caja + " · " + P.f.fechaHora(ci.fecha) + " · " + ci.usuario_nombre + (relevo && !despues ? " al tomar la caja" : ""),
         contenido: h("div.columna",
           h("div", estado),
-          anulado && ci.observaciones_definitivo ? P.mensaje("Motivo: " + ci.observaciones_definitivo, "info") : null,
+          explicacion,
           h("div.resumen-cuentas.cierre-resumen",
             ci.turno_usuario_nombre ? h("div.texto-3.chico", h("span", "Turno de"), h("span", ci.turno_usuario_nombre + (ci.turno_inicio ? " · desde " + P.f.fechaHora(ci.turno_inicio) : ""))) : null,
             !control ? null : d.efectivo ? P.resumenEfectivoCierre(d.efectivo) : [
@@ -815,16 +906,17 @@
             return h("p.texto-3.chico", "Contado " + P.f.pesos(k.contado) + (k.queda != null ? ", con " + P.f.pesos(k.queda) + " que quedaban en la caja" : "")
               + ". Lo corrigió " + k.usuario + " el " + P.f.fechaHora(k.fecha) + ". Motivo: " + k.motivo);
           })) : null,
-          control && d.anulacion && d.anulacion.impide_contar ? h("p.texto-3.chico", { style: { margin: 0 } }, d.anulacion.impide_contar) : null),
+          control && d.anulacion && d.anulacion.impide_contar ? h("p.texto-3.chico", { style: { margin: 0 } }, d.anulacion.impide_contar) : null,
+          control && d.anulacion && d.anulacion.reabrir ? h("div.fila.texto-3.chico.cierre-reabrir", h("span", "¿Se cerró antes de tiempo o falta anular una venta?"),
+            P.btn("Volver a abrir la caja", { tipo: "texto", chico: true, onclick: function () { abrir(reabrirCaja); } })) : null),
         acciones: [
-          control && d.anulacion && (d.anulacion.contar || d.anulacion.reabrir) ? P.btn("Anular y hacer de nuevo", { tipo: "peligro", icono: "refrescar", onclick: function () {
-            m.cerrar();
-            anularCierre(d, alCambiar);
-          } }) : null,
+          control && d.anulacion && d.anulacion.contar ? P.btn("Anular y hacer de nuevo", { tipo: "peligro", icono: "refrescar", onclick: function () { abrir(rehacerCierre); } }) : null,
           d.listado_recepcion ? P.btn("Imprimir ventas", { tipo: "suave", icono: "imprimir", onclick: function (ev) {
             P.ejecutar(ev.currentTarget, function () { return imprimirVentasRecepcion({ cierre_id: ci.id }); }).catch(function () {});
           } }) : null,
-          P.btn("Imprimir cierre", { tipo: pendiente && control ? "secundario" : "primario", icono: "imprimir", onclick: function () { P.imprimirCierre(d).catch(P.error); } }),
+          P.btn("Imprimir cierre", { tipo: anulado || (pendiente && control) ? "secundario" : "primario", icono: "imprimir", onclick: function () { P.imprimirCierre(d).catch(P.error); } }),
+          d.reemplazado_por ? P.btn("Ver el cierre N° " + d.reemplazado_por, { tipo: "primario", icono: "caja", onclick: function () { m.cerrar(); P.verCierre(d.reemplazado_por, alCambiar); } }) : null,
+          d.por_rehacer && control ? P.btn("Hacer de nuevo el cierre", { tipo: "primario", icono: "candado", onclick: function () { m.cerrar(); P.cerrarCaja(ci.caja_id, alCambiar); } }) : null,
           pendiente && control ? P.btn("Completar", { tipo: "primario", icono: "check", onclick: function () {
             m.cerrar();
             P.recibirTemporal(Object.assign({}, ci, { efectivo: d.efectivo }), alCambiar);
@@ -855,8 +947,8 @@
     var tabla = null;
     function pintarTabla() {
       tabla = vista === "movimientos"
-        ? P.tabla({ listado: "caja", sinEtiquetaBuscar: true, alClickFila: function (f) { if (f.cierre_id) P.verCierre(f.cierre_id, refrescar); } })
-        : P.tabla({ listado: "cierres", sinEtiquetaBuscar: true, alClickFila: function (f) { P.verCierre(f.id, refrescar); } });
+        ? P.tabla({ listado: "caja", sinEtiquetaBuscar: true, celdas: CELDAS_MOVIMIENTOS, alClickFila: function (f) { if (f.cierre_id) P.verCierre(f.cierre_id, refrescar); } })
+        : P.tabla({ listado: "cierres", sinEtiquetaBuscar: true, placeholderBuscar: "Buscar por número o nombre…", celdas: CELDAS_CIERRES, alClickFila: function (f) { P.verCierre(f.id, refrescar); } });
       P.reemplazar(zonaTabla, tabla.el);
     }
     function cargarTarjetas() {
@@ -880,11 +972,12 @@
             h("div.texto-3.chico", P.f.entero(cj.ventas_cantidad) + (cj.ventas_cantidad === 1 ? " venta" : " ventas")),
             h("div.texto-3.chico", P.f.pesos(cj.ventas_total) + " desde el último cierre"),
             h("div.texto-3.chico", cj.turno ? "Atiende " + cj.turno.usuario_nombre + " desde " + P.f.fechaHora(cj.turno.inicio) : "Disponible"),
+            cj.por_rehacer ? h("div", { style: { marginTop: "6px" } }, P.chip("Falta hacer de nuevo el cierre N° " + cj.por_rehacer.id, "POR_REHACER")) : null,
             cj.temporales_pendientes ? h("div", { style: { marginTop: "6px" } }, P.chip(cj.temporales_pendientes + (cj.temporales_pendientes === 1 ? " cierre anterior por completar" : " cierres anteriores por completar"), "PENDIENTE")) : null,
             h("div.fila", { style: { marginTop: "12px", gap: "6px" } },
               P.btn("Apertura", { tipo: "suave", chico: true, onclick: function () { modalApertura(cajaElegida, cj.id, refrescar); } }),
               P.btn("Ajuste", { tipo: "suave", chico: true, onclick: function () { modalAjuste(cajaElegida, cj.id, refrescar); } }),
-              P.btn("Cerrar", { tipo: "suave", chico: true, onclick: function () { P.cerrarCaja(cj.id, refrescar); } })));
+              P.btn(cj.por_rehacer ? "Hacer de nuevo el cierre" : "Cerrar", { tipo: cj.por_rehacer ? "primario" : "suave", chico: true, onclick: function () { P.cerrarCaja(cj.id, refrescar); } })));
         }));
       });
     }

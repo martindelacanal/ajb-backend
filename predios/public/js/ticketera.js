@@ -211,6 +211,8 @@
     var temporal = c.tipo === "TEMPORAL", relevo = c.autorizacion === "RELEVO";
     var anulado = c.estado === "ANULADO", pendiente = c.estado === "PENDIENTE";
     var corregido = !anulado && (datos.correcciones || []).length > 0;
+    // Uno hecho de nuevo dice a cuál reemplaza, y el anulado, cuál vale en su lugar.
+    var despues = !anulado && !!datos.reemplaza && c.definitivo_fecha !== c.fecha;
     // Quien cuenta a ciegas recibe el mismo papel, sin lo que esperaba el sistema.
     var control = c.saldo_esperado != null;
     var p = new Papel(ancho);
@@ -218,8 +220,14 @@
     p.texto("CIERRE DE CAJA NRO: " + String(c.id).padStart(6, "0"));
     fechaHora(p, c.fecha);
     if (c.turno_usuario_nombre && c.turno_usuario_nombre !== c.usuario_nombre) p.texto("TURNO DE: " + c.turno_usuario_nombre);
-    if (c.usuario_nombre) p.texto((!relevo ? "CERRO: " : temporal ? "TOMO LA CAJA: " : "CONTO AL TOMAR LA CAJA: ") + c.usuario_nombre);
+    if (c.usuario_nombre) p.texto((despues ? "LO HIZO DE NUEVO: " : !relevo ? "CERRO: " : temporal ? "TOMO LA CAJA: " : "CONTO AL TOMAR LA CAJA: ") + c.usuario_nombre);
+    if (despues) p.texto("EL " + P.f.fechaHora(c.definitivo_fecha));
     if (c.turno_inicio) p.texto("TURNO DESDE: " + P.f.fechaHora(c.turno_inicio));
+    if (datos.reemplaza && !anulado) {
+      p.texto("REEMPLAZA AL CIERRE NRO " + datos.reemplaza + ", QUE QUEDO ANULADO");
+      if (c.observaciones_definitivo) p.texto("MOTIVO: " + c.observaciones_definitivo);
+    }
+    if (datos.reemplazado_por) p.texto("EN SU LUGAR VALE EL CIERRE NRO " + datos.reemplazado_por);
     if (anulado || corregido) {
       p.texto((anulado ? "ANULADO POR: " : "CORREGIDO POR: ") + (c.definitivo_usuario_nombre || "ADMINISTRACION"));
       p.texto("EL " + P.f.fechaHora(c.definitivo_fecha));
