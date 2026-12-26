@@ -243,6 +243,11 @@ Comprobar el acuse de la orden y comparar cantidades y huellas con la réplica.
 
 ## Lectores de códigos y stock en ventas
 
+- En **Gestión → Productos y stock general**, escaneá con un lector que envíe Enter.
+  Si hay una única coincidencia exacta y activa, se abre la ficha aunque el cursor
+  esté fuera del buscador. La búsqueda manual y los códigos dudosos muestran el listado.
+  Cerrá la ficha para leer otro artículo. Dentro de la ficha se puede escanear en
+  **Código de barras** y en **Insumo base**.
 - En **Gestión → Productos y stock general**, Administración y Supervisión pueden
   crear productos y editar la ficha con un clic en la fila o con Enter. El costo,
   el margen y el precio general son comunes al predio. Supervisión ve el stock,

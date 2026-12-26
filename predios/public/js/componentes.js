@@ -873,6 +873,14 @@
     }
 
     var limpiarControles = [];
+    var buscar, esperaBusqueda;
+    function fijarBusqueda(texto) {
+      clearTimeout(esperaBusqueda);
+      estado.q = texto.trim();
+      estado.pagina = 1;
+      if (buscar) buscar.value = texto;
+      if (meta) return cargar();
+    }
     function armarBarra() {
       // Descartar también los temporizadores de los campos que se reemplazan.
       limpiarControles.forEach(function (limpiar) { limpiar(); });
@@ -880,15 +888,14 @@
       P.vaciar(barra);
       P.vaciar(panelFiltros);
       if (meta.buscador && opciones.buscador !== false) {
-        var buscar = P.input({ tipo: "search", valor: estado.q, placeholder: opciones.placeholderBuscar || "Buscar…" });
-        var t = null;
-        limpiarControles.push(function () { clearTimeout(t); buscar.value = ""; });
+        buscar = P.input({ tipo: "search", valor: estado.q, placeholder: opciones.placeholderBuscar || "Buscar…" });
+        limpiarControles.push(function () { clearTimeout(esperaBusqueda); buscar.value = ""; });
         buscar.addEventListener("input", function () {
-          clearTimeout(t);
+          clearTimeout(esperaBusqueda);
           estado.q = buscar.value.trim(); estado.pagina = 1;
-          t = setTimeout(cargar, 300);
+          esperaBusqueda = setTimeout(cargar, 300);
         });
-        buscar.addEventListener("keydown", function (ev) { if (ev.key === "Enter") { ev.preventDefault(); clearTimeout(t); cargar(); } });
+        buscar.addEventListener("keydown", function (ev) { if (ev.key === "Enter") { ev.preventDefault(); clearTimeout(esperaBusqueda); cargar(); } });
         buscar.setAttribute("aria-label", "Buscar en " + meta.titulo);
         barra.appendChild(P.campo(null, buscar, { clase: "tabla-buscar" }));
       }
@@ -1137,6 +1144,7 @@
     return {
       el: raiz,
       recargar: recargar,
+      fijarBusqueda: fijarBusqueda,
       fijarFiltro: function (clave, valor) { estado.filtros[clave] = valor; estado.pagina = 1; if (meta) { armarBarra(); cargar(); } },
       parametros: function () { return parametros(); },
     };

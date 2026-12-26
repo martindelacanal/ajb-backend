@@ -25,12 +25,17 @@ function pantalla(history) {
     }
     get childNodes() { return this.hijos; }
     get firstChild() { return this.hijos[0]; }
+    get tagName() { return this.tag.toUpperCase(); }
+    get type() { return this.attrs.type; }
     appendChild(n) { if (n instanceof Nodo) n.parentNode = this; this.hijos.push(n); if (this.tag === "select" && n.selected) this.value = n.value; return n; }
     insertBefore(n, antes) { const i = this.hijos.indexOf(antes); n.parentNode = this; this.hijos.splice(i < 0 ? this.hijos.length : i, 0, n); }
     setAttribute(k, v) { this.attrs[k] = String(v); if (k === "class") this.clases = String(v).split(" "); }
     getAttribute(k) { return this.attrs[k] ?? this[k] ?? null; }
     addEventListener(k, fn) { (this.events[k] ||= []).push(fn); }
-    removeEventListener() {}
+    removeEventListener(k, fn) { this.events[k] = (this.events[k] || []).filter(f => f !== fn); }
+    dispatchEvent(ev) {
+      for (let n = this; n; n = ev.bubbles && n.parentNode) n.disparar(ev.type, this);
+    }
     contains(n) { return n === this || this.hijos.some(x => x instanceof Nodo && x.contains(n)); }
     querySelectorAll(selector) {
       const casilla = /^input\[(data-sel(?:-todos)?)\]$/.exec(selector);
@@ -56,7 +61,8 @@ function pantalla(history) {
     for (const x of hijos.flat(Infinity)) if (x !== undefined && x !== null && x !== false) n.appendChild(x);
     return n;
   }
-  const documento = { body: new Nodo("body") };
+  const documento = new Nodo("document");
+  documento.body = new Nodo("body");
   const P = {
     h, cache: {}, f: { entero: String, numero: String, sinCorte: (t) => t }, numeroDe: Number, importeDe: Number,
     vaciar: n => { n.hijos = []; }, reemplazar(n, ...hijos) { n.hijos = []; hijos.forEach(x => { if (x != null) n.appendChild(x); }); },
@@ -72,10 +78,10 @@ function pantalla(history) {
     menuFlotante: (_boton, items) => { menus.push(items); },
   };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, "../public/js/componentes.js"), "utf8"), {
-    window: { P, addEventListener() {}, removeEventListener() {} }, document: documento, history, setTimeout, clearTimeout,
+    window: { P, addEventListener() {}, removeEventListener() {} }, document: documento, history, setTimeout, clearTimeout, Event,
   });
   P.menuFlotante = (_boton, items) => { menus.push(items); };
-  return { P, solicitudes, descargas, menus };
+  return { P, solicitudes, descargas, menus, documento };
 }
 const resolver = () => new Promise(resolve => setImmediate(resolve));
 
@@ -203,8 +209,7 @@ test("Solicitudes y Compras permiten enviar sin autorización sólo con permiso 
   }
 });
 
-// El resultado de la lectura debe abrir la ficha editable desde la tabla real.
-async function escanearEnGestion(t, rol, lectura = "7791813444411") {
+async function gestionConProductos(t, rol, lectura = "7791813444411") {
   const db = crearSqlite(":memory:", { predioId: 1 });
   t.after(() => db.cerrar());
   asegurarEsquema(db);
@@ -222,12 +227,16 @@ async function escanearEnGestion(t, rol, lectura = "7791813444411") {
   await api.ejecutar({ ...admin, body: { receta: { insumo_id: insumo.id, rendimiento: 20 },
     margenes_boca: [{ boca_id: 2, margen: 50 }] } }, "PUT", "/productos/" + id);
 
-  const { P } = pantalla();
-  const s = { id, codigo };
+  const { P, documento } = pantalla();
+  const salidas = [];
+  const s = { id, codigo, db, P, insumo: insumo.id, aperturas: [], salir: () => salidas.splice(0).forEach(fn => fn()) };
   let abrir;
   P.estado = { sesion: { usuario: ctx.usuario } };
   P.esAdmin = () => rol === "ADMIN";
   P.esSupervisor = () => rol === "SUPERVISOR";
+  P.alSalir = fn => salidas.push(fn);
+  P.hayVentana = () => !!s.modal;
+  P.ventanasAbiertas = () => s.modal ? [s.modal] : [];
   P.botonEnviarMercaderia = () => null;
   P.continuidad = { registrarVentana() {} };
   P.ruta = { registrar(patron, fn) { if (patron.test("/gestion/productos")) abrir = fn; } };
@@ -236,21 +245,46 @@ async function escanearEnGestion(t, rol, lectura = "7791813444411") {
     const url = new URL(ruta, "http://fixture");
     return api.ejecutar({ ...ctx, query: Object.fromEntries(url.searchParams) }, "GET", url.pathname);
   };
-  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "../public/js/pantallas/gestion.js"), "utf8"), { window: { P } });
-  P.formProducto = (base, guardar, eliminar) => {
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "../public/js/pantallas/gestion.js"), "utf8"), { window: { P }, document: documento });
+  P.formProducto = (base, guardar, eliminar, reanudar, serie, vigente) => {
     s.editar = base.id;
     s.eliminar = eliminar;
     s.ficha = base.id ? P.get("/productos/" + base.id) : null;
+    return s.ficha?.then(detalle => {
+      if (!vigente || vigente(detalle)) s.aperturas.push(detalle.producto.id);
+    });
   };
   const pagina = P.h("div");
+  documento.body.appendChild(pagina);
   abrir(pagina);
   await resolver();
   const buscar = pagina.querySelector(".tabla-buscar").querySelector("input");
-  buscar.value = lectura;
-  buscar.disparar("input");
-  buscar.disparar("keydown");
-  await resolver();
-  if (pagina.querySelector(".tabla-vacia")) return Object.assign(s, { pagina, buscar });
+  let reloj = 0;
+  // El lector emite teclas normales. El Enter sólo llega a la fila o al
+  // buscador si el manejador del documento no interceptó la ráfaga.
+  async function teclear(texto, campo = buscar, ritmo = 8) {
+    documento.activeElement = campo;
+    reloj += 1000;
+    for (const key of [...texto, "Enter"]) {
+      reloj += ritmo;
+      let frenada = false;
+      const ev = { target: campo, key, timeStamp: reloj, preventDefault() {}, stopPropagation() { frenada = true; } };
+      for (const fn of documento.events.keydown || []) fn(ev);
+      if (frenada) continue;
+      if (key === "Enter") campo.disparar("keydown");
+      else if (campo.tag === "input") { campo.value += key; campo.dispatchEvent(new Event("input", { bubbles: true })); }
+    }
+    await resolver();
+  }
+  return Object.assign(s, { pagina, buscar, teclear });
+}
+
+// La búsqueda manual debe seguir ofreciendo la ficha editable desde la fila.
+async function buscarEnGestion(t, rol, lectura = "7791813444411") {
+  const s = await gestionConProductos(t, rol, lectura);
+  const { pagina } = s;
+  await s.teclear(lectura, s.buscar, 170);
+  if (pagina.querySelector(".tabla-vacia")) return s;
   const filas = pagina.querySelector("tbody").querySelectorAll("tr");
   assert.equal(filas.length, 1);
   assert.equal(s.editar, undefined);
@@ -259,9 +293,109 @@ async function escanearEnGestion(t, rol, lectura = "7791813444411") {
   return s;
 }
 
+test("el lector de Gestión abre directamente la ficha editable y conserva la búsqueda manual para ambos roles", async t => {
+  for (const rol of ["SUPERVISOR", "ADMIN"]) {
+    const s = await gestionConProductos(t, rol);
+    await s.teclear("Paquete", s.buscar, 160);
+    assert.equal(s.editar, undefined);
+    await s.teclear("7791813444411"); // El importador conservó el código sin el verificador.
+    assert.deepEqual(s.aperturas, [s.id]);
+    assert.equal(s.buscar.value, "Paquete");
+    assert.equal((await s.ficha).producto.codigo, s.codigo);
+    assert.equal(typeof s.eliminar === "function", rol === "ADMIN");
+
+    // Código literal cotejado con el envase, aun sin verificador EAN válido.
+    await s.db.run("UPDATE predio_producto SET codigo='6924840243475' WHERE id=?", [s.id]);
+    const fila = s.pagina.querySelector("tbody").querySelector("tr");
+    await s.teclear("6924840243475", fila);
+    assert.deepEqual(s.aperturas, [s.id, s.id], "el Enter no activa la fila que tenía el foco");
+    assert.equal(s.buscar.value, "Paquete");
+  }
+});
+
+test("el lector de Gestión deja en la tabla las lecturas dudosas, inexistentes, repetidas o dadas de baja", async t => {
+  const s = await gestionConProductos(t, "SUPERVISOR", "6924840243475");
+  await s.teclear("6924840243475");
+  assert.equal(s.buscar.value, "6924840243475");
+  assert.ok(s.pagina.querySelector(".tabla-vacia").querySelector(".seccion-titulo").hijos.includes("Posible coincidencia"));
+  await s.teclear("1111111111111");
+  assert.equal(s.buscar.value, "1111111111111");
+  assert.ok(s.pagina.querySelector(".tabla-vacia"));
+  await s.db.run("UPDATE predio_producto SET codigo=? WHERE id=?", [s.codigo, s.insumo]);
+  await s.teclear(s.codigo);
+  assert.equal(s.buscar.value, s.codigo);
+  assert.equal(s.pagina.querySelector("tbody").querySelectorAll("tr").length, 2);
+  await s.db.run("UPDATE predio_producto SET activo=0, codigo='0012345' WHERE id=?", [s.id]);
+  await s.teclear("0012345");
+  assert.equal(s.buscar.value, "0012345");
+  assert.equal(s.editar, undefined);
+  assert.deepEqual(s.aperturas, []);
+
+  const upc = await gestionConProductos(t, "ADMIN", "0360002914522");
+  await upc.teclear("0360002914522");
+  assert.equal(upc.buscar.value, "0360002914522");
+  assert.equal(upc.pagina.querySelector("tbody").querySelectorAll("tr").length, 1);
+  assert.equal(upc.editar, undefined, "si el código guardado ya era un UPC válido se exige cotejar el envase");
+});
+
+test("el lector de Gestión no interfiere en las ventanas ni se queda activo al salir de Productos", async t => {
+  const s = await gestionConProductos(t, "ADMIN");
+  const campo = s.P.input();
+  s.modal = true;
+  await s.teclear(s.codigo, campo);
+  assert.equal(campo.value, s.codigo);
+  const nombre = s.P.input({ valor: "Café" });
+  s.modal = { admiteCodigoProducto: input => input === campo };
+  await s.teclear("0012345", nombre);
+  assert.equal(nombre.value, "Café");
+  campo.value = "";
+  await s.teclear("0012345", campo);
+  assert.equal(campo.value, "0012345");
+  s.modal = false;
+  s.salir();
+  await s.teclear(s.codigo, s.pagina);
+  assert.equal(s.buscar.value, "");
+  assert.equal(s.editar, undefined);
+});
+
+test("Gestión descarta búsquedas y fichas tardías al escanear un segundo código", async t => {
+  for (const demorar of ["busqueda", "ficha"]) {
+    const s = await gestionConProductos(t, "SUPERVISOR");
+    await s.db.run("UPDATE predio_producto SET codigo='0012345' WHERE id=?", [s.insumo]);
+    const get = s.P.get;
+    let completar;
+    s.P.get = ruta => {
+      const pendiente = demorar === "busqueda" ? ruta.startsWith("/productos/buscar?") && ruta.includes(s.codigo)
+        : ruta === "/productos/" + s.id;
+      if (pendiente) return new Promise(resolve => { completar = () => resolve(get(ruta)); });
+      return get(ruta);
+    };
+    await s.teclear(s.codigo);
+    assert.equal(typeof completar, "function");
+    await s.teclear("0012345");
+    completar();
+    await resolver();
+    assert.deepEqual(s.aperturas, [s.insumo]);
+    assert.equal(s.buscar.value, "");
+  }
+});
+
+test("Gestión evita abrir una ficha si el código cambió entre la lectura y la edición", async t => {
+  const s = await gestionConProductos(t, "SUPERVISOR");
+  const get = s.P.get;
+  s.P.get = async ruta => {
+    if (ruta === "/productos/" + s.id) await s.db.run("UPDATE predio_producto SET codigo='12345' WHERE id=?", [s.id]);
+    return get(ruta);
+  };
+  await s.teclear(s.codigo);
+  assert.equal(s.editar, s.id);
+  assert.deepEqual(s.aperturas, []);
+  assert.equal(s.buscar.value, s.codigo);
+});
+
 test("Gestión ofrece revisar una lectura dudosa sin seleccionarla ni editarla automáticamente", async t => {
   for (const rol of ["SUPERVISOR", "ADMIN"]) {
-    const s = await escanearEnGestion(t, rol, "6924840243475");
+    const s = await buscarEnGestion(t, rol, "6924840243475");
     const ayuda = s.pagina.querySelector(".tabla-vacia");
     assert.equal(s.editar, undefined);
     assert.equal(s.pagina.querySelector("tbody"), null);
@@ -281,8 +415,8 @@ test("Gestión ofrece revisar una lectura dudosa sin seleccionarla ni editarla a
   }
 });
 
-test("Gestión abre la edición del producto escaneado a Supervisión desde la fila y el nombre", async t => {
-  const s = await escanearEnGestion(t, "SUPERVISOR");
+test("Gestión abre la edición del producto buscado a Supervisión desde la fila y el nombre", async t => {
+  const s = await buscarEnGestion(t, "SUPERVISOR");
   s.fila.disparar("click", { closest: () => null });
   assert.equal(s.editar, s.id);
   assert.equal(s.eliminar, null);
@@ -303,7 +437,7 @@ test("Gestión abre la edición del producto escaneado a Supervisión desde la f
 });
 
 test("Gestión conserva la edición y eliminación con Enter en la fila para Administración", async t => {
-  const s = await escanearEnGestion(t, "ADMIN");
+  const s = await buscarEnGestion(t, "ADMIN");
   s.fila.disparar("keydown");
   assert.equal(s.editar, s.id);
   assert.equal(typeof s.eliminar, "function");

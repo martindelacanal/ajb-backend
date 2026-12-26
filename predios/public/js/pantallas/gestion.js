@@ -180,11 +180,12 @@
   }
 
   // `enSerie` ofrece cargar otro al terminar: para una lista de productos o un tarifario.
-  P.formProducto = function (base, alGuardar, alEliminar, reanudar, enSerie) {
+  P.formProducto = function (base, alGuardar, alEliminar, reanudar, enSerie, vigente) {
     base = base || {};
     var editar = !!base.id;
     var cargar = editar ? P.get("/productos/" + base.id) : P.opciones("bocas_producto", true);
     return cargar.then(function (datos) {
+      if (vigente && !vigente(datos)) return;
       var detalle = editar ? datos : null;
       var p = detalle ? detalle.producto : base;
       var bocas = detalle ? detalle.margenes_boca : datos.map(function (b) {
@@ -436,6 +437,9 @@
             : P.btn("Crear y cargar otro", { tipo: "secundario", icono: "mas", onclick: function (ev) { guardar(ev, true); } }),
           P.btn(editar ? "Guardar cambios" : "Crear producto", { tipo: "primario", icono: "check", onclick: function (ev) { guardar(ev, false); } })],
       });
+      // La ficha recibe el foco en el nombre. Una segunda lectura no debe
+      // agregarle números ni activar el botón que haya quedado seleccionado.
+      m.admiteCodigoProducto = function (campo) { return campo === codigo || (insumo && campo === insumo.input); };
       function guardar(ev, otro) {
         var alquiler = esAlquiler();
         var porDia = alquiler ? P.importeDe(precioDia.value) : null;
@@ -522,8 +526,19 @@
   P.ruta.registrar(/^\/gestion\/productos$/, function (c) {
     P.solapasGestion(c, "/gestion/productos");
     function recargar() { tabla.recargar(); }
-    function abrirProducto(base) {
-      return P.formProducto(base, recargar, base.id && P.esAdmin() ? recargar : null, { id: "gestion-producto", datos: base }, true);
+    var pedido = 0;
+    function descartarLectura() { pedido++; }
+    function abrirProducto(base, escaneo) {
+      var actual = ++pedido;
+      return P.formProducto(base, recargar, base.id && P.esAdmin() ? recargar : null, { id: "gestion-producto", datos: base }, true, function (datos) {
+        if (actual !== pedido || P.hayVentana()) return false;
+        if (escaneo && (datos.producto.codigo !== escaneo.codigo || !Number(datos.producto.activo))) {
+          tabla.fijarBusqueda(escaneo.leido);
+          P.aviso("La ficha cambió. Revisá el código antes de editar el producto.", "info");
+          return false;
+        }
+        return true;
+      });
     }
     var tabla = P.tabla({
       listado: "productos",
@@ -571,6 +586,37 @@
       } })),
       h("div.gestion-accion-nueva", P.btn("Nuevo producto", { tipo: "primario", icono: "mas", onclick: function () { abrirProducto({}); } }))));
     c.appendChild(tabla.el);
+    // La lectura es independiente de la página, los filtros y el texto previo.
+    // Sólo el servidor sabe si es un código literal, importado o de balanza.
+    tabla.el.addEventListener("input", descartarLectura);
+    tabla.el.addEventListener("click", descartarLectura, true);
+    var dejarDeLeer = P.lectorCodigos(function (leido, lectura) {
+      if (P.hayVentana()) {
+        var abierta = P.ventanasAbiertas().pop();
+        if (!abierta.admiteCodigoProducto || abierta.admiteCodigoProducto(lectura.campo)) return false;
+        lectura.deshacer();
+        P.aviso("Cerrá la ficha antes de escanear otro producto.", "info");
+        return true;
+      }
+      lectura.deshacer();
+      var actual = ++pedido;
+      if (leido.length > 60) {
+        P.aviso("El código leído es demasiado largo. Volvé a escanearlo.", "error");
+        return true;
+      }
+      P.get("/productos/buscar" + P.qs({ q: leido })).then(function (filas) {
+        if (actual !== pedido || P.hayVentana()) return;
+        var exactas = filas.filter(function (p) { return p.exacto === true; });
+        if (exactas.length === 1) {
+          abrirProducto({ id: exactas[0].id }, { leido: leido, codigo: exactas[0].codigo });
+          return;
+        }
+        tabla.fijarBusqueda(leido);
+        if (exactas.length > 1) P.aviso("Varios productos tienen ese código. Elegí la ficha de la lista.", "info");
+      }).catch(function (e) { if (actual === pedido) P.error(e); });
+      return true;
+    });
+    P.alSalir(function () { descartarLectura(); dejarDeLeer(); });
     P.continuidad.registrarVentana("gestion-producto", abrirProducto);
   }, { cajas: true, titulo: "Productos y stock" });
 
