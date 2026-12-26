@@ -84,6 +84,19 @@ test("Usuario de boca con solo Almacén carga compras y despacha pedidos autoriz
   assert.equal(await saldo(2, 1), 3);
 });
 
+test("el envío sin saldo orienta a vender el plato en Comedor sin inventar una entrega", async t => {
+  const { db, ctx, supervisor, envio, post, saldo } = await escenario(t);
+  const producto_id = await db.tx(tx => N.insertar(tx, ctx, "predio_producto", {
+    nombre: "Ravioles", destino: "VENTA_COMPUESTA", precio_venta: 12000, activo: 1
+  }));
+  const pedido = { ...envio, lineas: [{ producto_id, cantidad: 1 }], confirmar_sin_stock: true };
+  await assert.rejects(post(supervisor, "/envios", pedido), { codigo: "SIN_STOCK", message: /Ravioles.*Comedor.*Vender/ });
+  await assert.rejects(post(supervisor, "/envios", { ...pedido, boca_destino_id: 5 }), { codigo: "SIN_STOCK", message: /Stock insuficiente/ });
+  assert.equal((await db.get("SELECT COUNT(*) n FROM predio_solicitud")).n, 0);
+  assert.equal(await saldo(1, producto_id), 0);
+  assert.equal(await saldo(2, producto_id), 0);
+});
+
 test("un envío descuenta sólo Almacén y cada renglón lo recibe una sola vez el destino", async t => {
   const { db, supervisor, boca, envio, post, lista, saldo } = await escenario(t);
   const r = await post(supervisor, "/envios", { ...envio, baja_automatica: true, directo: true });

@@ -300,15 +300,19 @@ Comprobar el acuse de la orden y comparar cantidades y huellas con la réplica.
   no se agregan al desplegable; un escaneo exacto permite informar el motivo.
   El aviso de falta de precio aparece al escanear ese producto.
   «¿No aparece el producto?» permite buscar en todo el catálogo, incluidos los agotados,
-  elegir un producto y enviar el aviso en un solo diálogo. La búsqueda habitual de
-  ventas exige stock positivo también para productos compuestos y alquileres (salvo los
-  alquileres por día de las bocas que alquilan: ver «Recepción como boca de venta»).
+  elegir un producto y enviar el aviso en un solo diálogo. Se exceptúan del control de
+  stock los alquileres por día en bocas habilitadas y los platos indicados a continuación.
   Si el stock disponible resulta insuficiente, la caja mantiene el carrito pendiente y
   permite avisar al administrador. El cobro se habilita al corregir cantidades o reponer stock.
   Para vender porciones, en la ficha de la venta compuesta se puede elegir un insumo
   base e indicar cuántas porciones rinde cada unidad. Distintos tamaños pueden compartir
   el mismo paquete. Caja registra las porciones vendidas y el consumo estimado del insumo
-  en los movimientos de la boca. Sin insumo configurado descuenta porciones del stock propio.
+  en los movimientos de la boca. Sin insumo configurado normalmente descuenta stock propio.
+- En **Comedor (Cocina), Confitería y Eventos de Miramar**, buscá el plato directamente en **Vender**. Los productos
+  activos de venta compuesta por unidad, con precio y sin insumo configurado, muestran
+  «No requiere stock». Cobrar o anular esos platos no modifica existencias. No hace falta
+  enviarlos desde Almacén. Los envíos físicos, los pesables y los insumos de las recetas
+  conservan su control de stock.
 - Cada caja conserva su opción «Imprimir comanda». El ticket del cliente y la copia
   completa marcada COMANDA se imprimen en un único trabajo. En rollos de 58 y 80 mm,
   la comanda empieza con 2 cm en blanco para facilitar el corte después del ticket
@@ -806,7 +810,8 @@ disponible. Recuperar el archivo no instala servicios ni habilita otro escritor.
 - Los traspasos aceptan fracciones como 0,5. El despacho de un compuesto físico o de un insumo
   usado por una porción puede dejar stock negativo en el origen con confirmación explícita.
 - La caja comprueba todas las cantidades en la boca del puesto. La venta directa descuenta
-  unidades y la compuesta descuenta porciones o su insumo. El alquiler comprueba disponibilidad
+  unidades y la compuesta descuenta porciones o su insumo, salvo los platos identificados
+  como «No requiere stock» en Miramar. El alquiler comprueba disponibilidad
   y conserva las unidades para el siguiente alquiler; en las bocas con «Alquileres por día»
   se cobra por cantidad y días sin comprobar stock.
 - Disponible de un afiliado = límite − consumos con descuento todavía sin liquidar.

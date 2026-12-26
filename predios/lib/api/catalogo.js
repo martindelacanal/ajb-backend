@@ -101,9 +101,10 @@ async function opciones(ctx) {
 
 // ------------------------------------------------------------------ productos
 
-function presentarBusqueda(f, { q, costos, catalogoAviso, ocultarStock, etiqueta, idImportado, confirmar, alquila }) {
+function presentarBusqueda(f, { q, costos, catalogoAviso, ocultarStock, etiqueta, idImportado, confirmar, opcionesBoca }) {
   // En una boca que alquila, el alquiler se cobra por día y no depende del stock.
-  const porDia = !!alquila && f.destino === "ALQUILER";
+  const porDia = opcionesBoca?.alquileres && f.destino === "ALQUILER";
+  const sinControl = OpcionesBoca.sinControlStock(opcionesBoca, f);
   const exacto = !!etiqueta || (!!idImportado && !confirmar) || (!!q && f.codigo === q);
   const aproximado = !exacto && !!q && proximidadCodigo(f.codigo, q) !== null;
   const coincidencia = idImportado ? (confirmar ? "GTIN_POR_CONFIRMAR" : "GTIN_IMPORTADO")
@@ -119,13 +120,14 @@ function presentarBusqueda(f, { q, costos, catalogoAviso, ocultarStock, etiqueta
     // Mientras el cajero cuenta a ciegas, el servidor sigue filtrando lo vendible pero no dice cuánto hay.
     stock_boca: ocultarStock ? null : stock, stock_oculto: ocultarStock || undefined,
     por_dia: porDia || undefined,
+    sin_control_stock: sinControl || undefined,
     receta: f.insumo_id ? { insumo_id: Number(f.insumo_id), nombre: f.insumo_nombre, rendimiento: Number(f.rendimiento), unidad: f.insumo_unidad === "KG" ? "KG" : null } : undefined,
     etiqueta: etiqueta ? etiqueta.etiqueta : undefined, peso: etiqueta ? etiqueta.kg : undefined,
     exacto,
     sugerido: aproximado,
     coincidencia,
     estado_venta: catalogoAviso ? (f.destino === "USO_INTERNO" ? "USO_INTERNO" : Number(f.precio_venta || 0) <= 0 ? "SIN_PRECIO"
-      : !porDia && (stock <= 0 || (peso && stock < peso)) ? "SIN_STOCK" : "DISPONIBLE") : undefined,
+      : !porDia && !sinControl && (stock <= 0 || (peso && stock < peso)) ? "SIN_STOCK" : "DISPONIBLE") : undefined,
   };
 }
 
@@ -161,7 +163,7 @@ async function buscarProductos(ctx) {
   }
   const params = [bocaId || -1, ctx.pid];
   const enCaja = soloVenta || catalogoAviso;
-  const alquila = enCaja && (await OpcionesBoca.leer(db, ctx, bocaId)).alquileres;
+  const opcionesBoca = enCaja ? await OpcionesBoca.leer(db, ctx, bocaId) : null;
   const stockSql = enCaja ? Porciones.stockVentaSql : "COALESCE(s.cantidad, 0)";
   const uniones = `LEFT JOIN predio_boca b ON b.predio_id = p.predio_id AND b.id = ?
     ${PB.joinMargenSql} ${enCaja ? Porciones.joinStockVenta : `${Porciones.joinReceta}
@@ -177,10 +179,14 @@ async function buscarProductos(ctx) {
   let where = "p.predio_id = ? AND p.activo = 1";
   if (soloVenta) {
     where += ` AND p.destino <> 'USO_INTERNO' AND (${PB.precioBocaSql}) > 0`;
-    where += alquila ? ` AND ((${stockSql}) > 0 OR p.destino = 'ALQUILER')` : ` AND (${stockSql}) > 0`;
+    const disponibles = [`(${stockSql}) > 0`];
+    if (opcionesBoca.alquileres) disponibles.push("p.destino = 'ALQUILER'");
+    // Aplicar la misma regla de sinControlStock antes del límite de resultados.
+    if (opcionesBoca.compuestos_sin_stock) disponibles.push("(p.destino = 'VENTA_COMPUESTA' AND COALESCE(p.unidad, '') <> 'KG' AND ri.id IS NULL)");
+    where += ` AND (${disponibles.join(" OR ")})`;
   }
   const baseWhere = where;
-  const opcionesPresentar = { q, costos, catalogoAviso, ocultarStock, alquila };
+  const opcionesPresentar = { q, costos, catalogoAviso, ocultarStock, opcionesBoca };
   if (lectura.etiqueta || lectura.idImportado) {
     const filas = await db.all(`SELECT ${columnas} FROM predio_producto p ${uniones} WHERE ${baseWhere} AND p.codigo = ? ORDER BY p.nombre LIMIT 2`,
       [...params, lectura.codigo]);
@@ -227,22 +233,24 @@ async function consultarCodigo(ctx, lectura) {
   const { codigo: guardado, etiqueta, idImportado, confirmar } = lectura || await resolverLectura(ctx, codigo);
   if (confirmar) return { producto: null, estado: "REQUIERE_CONFIRMACION" };
   const filas = await ctx.db.all(
-    `SELECT p.id, p.nombre, p.codigo, ${PB.precioBocaSql} AS precio_venta, p.destino, p.unidad, ${Porciones.stockVentaSql} AS stock_boca
+    `SELECT p.id, p.nombre, p.codigo, ${PB.precioBocaSql} AS precio_venta, p.destino, p.unidad, ${Porciones.stockVentaSql} AS stock_boca, ri.id AS receta_id
      FROM predio_producto p JOIN predio_boca b ON b.predio_id = p.predio_id AND b.id = ? ${PB.joinMargenSql}
      ${Porciones.joinStockVenta}
      WHERE p.predio_id = ? AND p.activo = 1 AND p.destino <> 'USO_INTERNO' AND p.codigo = ? LIMIT 2`, [puesto.boca_id, ctx.pid, guardado]);
   if (filas.length !== 1) return { producto: null, estado: filas.length ? "CODIGO_DUPLICADO" : "NO_ENCONTRADO" };
-  const p = filas[0];
+  const { receta_id, ...p } = filas[0];
   if (idImportado && p.id !== idImportado) return { producto: null, estado: "NO_ENCONTRADO" };
   p.precio_venta = Number(p.precio_venta || 0);
   p.stock_boca = Number(p.stock_boca || 0);
   p.unidad = p.unidad === "KG" ? "KG" : null;
   const peso = etiqueta && p.unidad === "KG" ? etiqueta.kg : null;
   if (etiqueta) Object.assign(p, { etiqueta: etiqueta.etiqueta, peso: etiqueta.kg });
-  // Un alquiler, en una boca que alquila, se cobra por día y no depende del stock.
-  const porDia = p.destino === "ALQUILER" && (await OpcionesBoca.leer(ctx.db, ctx, puesto.boca_id)).alquileres;
-  if (porDia) p.por_dia = true;
-  const estado = p.precio_venta <= 0 ? "SIN_PRECIO" : (!porDia && (p.stock_boca <= 0 || (peso && p.stock_boca < peso)) ? "SIN_STOCK" : "DISPONIBLE");
+  if (p.destino === "ALQUILER" || p.destino === "VENTA_COMPUESTA") {
+    const opciones = await OpcionesBoca.leer(ctx.db, ctx, puesto.boca_id);
+    if (p.destino === "ALQUILER" && opciones.alquileres) p.por_dia = true;
+    if (OpcionesBoca.sinControlStock(opciones, p, receta_id)) p.sin_control_stock = true;
+  }
+  const estado = p.precio_venta <= 0 ? "SIN_PRECIO" : (!p.por_dia && !p.sin_control_stock && (p.stock_boca <= 0 || (peso && p.stock_boca < peso)) ? "SIN_STOCK" : "DISPONIBLE");
   if (await Conteo.conteoEnCurso(ctx.db, ctx)) { p.stock_boca = null; p.stock_oculto = true; }
   return { producto: p, estado };
 }

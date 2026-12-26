@@ -445,6 +445,33 @@ test("desde Vender, el cajero cierra la caja contando a ciegas: coteja QR y plan
   assert.deepEqual(impresos, [9]);
 });
 
+test("Cocina agrega por lector y por consulta un plato que no requiere stock y lo cobra sin enviar excepciones", async () => {
+  const puesto = { caja_id: 4, caja: "Caja 1", boca_id: 8, boca: "Cocina", turno_id: 41, impresion_automatica: 0, opciones: { compuestos_sin_stock: true } };
+  const s = pantalla({ modo: "local", rol: "CAJERO", puesto });
+  const plato = { id: 21, nombre: "Ravioles", codigo: "90001", exacto: true, destino: "VENTA_COMPUESTA", precio_venta: 1500, stock_boca: 0, sin_control_stock: true };
+  s.P.get = async url => {
+    if (url.startsWith("/productos/buscar?")) return [plato];
+    if (url.startsWith("/productos/consultar-codigo?")) return { estado: "DISPONIBLE", producto: plato };
+    throw new Error(url);
+  };
+  await s.abrir();
+  assert.match(s.textos(), /Buscá el plato por nombre.*sin recibir mercadería/);
+  await s.escanear(plato.codigo);
+  const items = s.contenedor().querySelector(".vender-items");
+  assert.match(items.textContent, /Ravioles.*No requiere stock/);
+  assert.doesNotMatch(items.textContent, /Stock en la boca/);
+  s.contenedor().querySelector(".vender-buscador").querySelector("input").value = plato.codigo;
+  s.boton("¿No aparece el producto?").click();
+  await resolver();
+  const ventana = s.ventanas.at(-1);
+  assert.doesNotMatch(ventana.contenido.textContent, /stock suficiente|Stock en la boca/);
+  ventana.acciones.find(b => b.textContent === "Agregar a la venta").click();
+  await resolver();
+  await s.tecla("F9");
+  assert.deepEqual(s.escrituras.map(x => x.url), ["/ventas"]);
+  assert.deepEqual(JSON.parse(JSON.stringify(s.escrituras[0].cuerpo.items)), [{ producto_id: 21, cantidad: 2, precio_unitario: 1500 }]);
+});
+
 test("en el camping la venta sigue igual: se trabaja en la caja y se cobra", async () => {
   const puesto = { caja_id: 3, caja: "Caja 1", boca_id: 5, boca: "Proveeduría", turno_id: 40, imprimir_comanda: false, impresion_automatica: 0,
     opciones: { transferencia: false, dividir: false, alquileres: true } };

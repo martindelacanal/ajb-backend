@@ -7,13 +7,13 @@ const { sembrarPredio } = require("../lib/semilla");
 const N = require("../lib/negocio");
 const api = require("../lib/api");
 
-async function datos(t) {
+async function datos(t, nombreBoca = "Proveeduría") {
   const db = crearSqlite(":memory:", { predioId: 1 });
   asegurarEsquema(db);
   t.after(() => db.cerrar());
-  const admin = { db, pid: 1, modo: "local", origen: "LOCAL", usuario: { id: 1, rol: "ADMIN", nombre: "Admin", bocas: [] }, sesion: {} };
+  const admin = { db, pid: 1, codigoPredio: "MIRAMAR", modo: "local", origen: "LOCAL", usuario: { id: 1, rol: "ADMIN", nombre: "Admin", bocas: [] }, sesion: {} };
   await db.tx((tx) => sembrarPredio(tx, admin, "MIRAMAR"));
-  const boca = await db.get("SELECT id FROM predio_boca WHERE nombre = 'Proveeduría'");
+  const boca = await db.get("SELECT id FROM predio_boca WHERE nombre = ?", [nombreBoca]);
   const caja = await db.get("SELECT id FROM predio_caja WHERE boca_id = ? LIMIT 1", [boca.id]);
   const cajero = { ...admin, usuario: { id: 2, rol: "CAJERO", nombre: "Caja", bocas: [boca.id] }, sesion: { boca_id: boca.id, caja_id: caja.id } };
   const llamar = (ctx, m, ruta, body = {}, query = {}) => api.ejecutar({ ...ctx, body, query }, m, ruta);
@@ -25,7 +25,7 @@ async function datos(t) {
   return { db, admin, cajero, boca, crear, llamar };
 }
 
-test("el buscador general exige stock positivo en la boca para todos los destinos incluso al escribir", async (t) => {
+test("el buscador de Proveeduría exige stock positivo para todos los destinos incluso al escribir", async (t) => {
   const { cajero, crear, llamar } = await datos(t);
   const conStock = [];
   const agotados = [];
@@ -42,6 +42,73 @@ test("el buscador general exige stock positivo en la boca para todos los destino
   assert.deepEqual(await llamar(cajero, "GET", "/productos/buscar", {}, { venta: "1", q: "agotado" }), []);
   assert.deepEqual(await llamar(cajero, "GET", "/productos/buscar", {}, { venta: "1", q: "negativo" }), []);
   for (const p of agotados) assert.ok(!lista.some((r) => r.id === p.id));
+});
+
+for (const nombre of ["Comedor", "Confitería", "Eventos"]) {
+  test(nombre + " vende ravioles sin traspaso ni movimientos al cobrar o anular", async t => {
+    const { db, admin, cajero, boca, crear, llamar } = await datos(t, nombre);
+    const plato = await crear("VENTA_COMPUESTA", "RAVIOLES", 0, 12000, "7790001");
+    const sinPrecio = await crear("VENTA_COMPUESTA", "Pasta sin precio", 0, 0);
+    for (const q of ["", "ravio", "7790001"]) {
+      const lista = await llamar(cajero, "GET", "/productos/buscar", {}, { venta: "1", q });
+      assert.deepEqual(lista.map(p => p.id), [plato.id]);
+      assert.equal(lista[0].sin_control_stock, true);
+      assert.equal(lista[0].unidad, null);
+    }
+    const lectura = await llamar(cajero, "GET", "/productos/consultar-codigo", {}, { codigo: "7790001" });
+    assert.equal(lectura.estado, "DISPONIBLE");
+    assert.equal(lectura.producto.sin_control_stock, true);
+    const [aviso] = await llamar(cajero, "GET", "/productos/buscar", {}, { contexto: "aviso", q: "Ravioles" });
+    assert.equal(aviso.estado_venta, "DISPONIBLE");
+    await assert.rejects(llamar(cajero, "POST", "/ventas/avisar-sin-stock", { producto_id: plato.id, confirmar: true }), { codigo: "STOCK_DISPONIBLE" });
+    const vender = p => llamar(cajero, "POST", "/ventas", { forma_pago: "QR", items: [{ producto_id: p.id, cantidad: 2 }] });
+    await assert.rejects(vender(sinPrecio), { codigo: "SIN_PRECIO" });
+    const venta = await vender(plato);
+    assert.equal(venta.total, 24000);
+    assert.equal(venta.ticket.items[0].cantidad, 2);
+    assert.equal(await N.stockActual(db, admin, boca.id, plato.id), 0);
+    await llamar(admin, "POST", "/ventas/" + venta.id + "/anular", { motivo: "Pedido duplicado" });
+    assert.equal(await N.stockActual(db, admin, boca.id, plato.id), 0);
+    assert.equal((await db.get("SELECT COUNT(*) AS n FROM predio_movimiento WHERE referencia_tipo='venta' AND referencia_id=?", [venta.id])).n, 0);
+  });
+}
+
+test("el nombre de la boca y una bandera del cliente no exceptúan a otros predios", async t => {
+  const { cajero, crear, llamar } = await datos(t, "Comedor");
+  const plato = await crear("VENTA_COMPUESTA", "Ravioles", 0, 12000);
+  const otra = { ...cajero, codigoPredio: "PARADOR" };
+  assert.deepEqual(await llamar(otra, "GET", "/productos/buscar", {}, { venta: "1" }), []);
+  await assert.rejects(llamar(otra, "POST", "/ventas", {
+    forma_pago: "QR", items: [{ producto_id: plato.id, cantidad: 1, sin_control_stock: true }],
+  }), { codigo: "SIN_STOCK" });
+});
+
+test("en Comedor se sigue controlando el stock de bebidas, pesables y porciones con insumo", async t => {
+  const { db, admin, cajero, boca, crear, llamar } = await datos(t, "Comedor");
+  const plato = await crear("VENTA_COMPUESTA", "Ravioles", 0, 12000);
+  const bebida = await crear("VENTA_DIRECTA", "Agua", 0, 2000, "7790002");
+  const queso = await llamar(admin, "POST", "/productos", { nombre: "Queso", destino: "VENTA_COMPUESTA", unidad: "KG", precio_venta_manual: 17000, codigo: "7790003" });
+  const paquete = await crear("USO_INTERNO", "Paquete de café", 0);
+  const taza = await crear("VENTA_COMPUESTA", "Taza de café", 0, 3000, "7790004");
+  await llamar(admin, "PUT", "/productos/" + taza.id, { receta: { insumo_id: paquete.id, rendimiento: 20 } });
+  const lista = await llamar(cajero, "GET", "/productos/buscar", {}, { venta: "1" });
+  assert.deepEqual(lista.map(p => p.id), [plato.id]);
+  const vender = p => llamar(cajero, "POST", "/ventas", { forma_pago: "QR", items: [
+    { producto_id: plato.id, cantidad: 1 }, { producto_id: p.id, cantidad: 1, sin_control_stock: true },
+  ] });
+  for (const [p, codigo, faltante] of [[bebida, "7790002", bebida], [queso, "7790003", queso], [taza, "7790004", paquete]]) {
+    const lectura = await llamar(cajero, "GET", "/productos/consultar-codigo", {}, { codigo });
+    assert.equal(lectura.estado, "SIN_STOCK");
+    await assert.rejects(vender(p), e => e.codigo === "SIN_STOCK" && e.faltantes.length === 1 && e.faltantes[0].producto_id === faltante.id);
+  }
+  assert.equal((await db.get("SELECT COUNT(*) AS n FROM predio_venta")).n, 0);
+  await db.tx(tx => N.moverStock(tx, admin, { bocaId: boca.id, productoId: bebida.id, cantidad: 1, tipo: "AJUSTE" }));
+  const venta = await vender(bebida);
+  assert.equal(venta.total, 14000);
+  assert.equal(await N.stockActual(db, admin, boca.id, bebida.id), 0);
+  await llamar(admin, "POST", "/ventas/" + venta.id + "/anular", { motivo: "Pedido duplicado" });
+  assert.equal(await N.stockActual(db, admin, boca.id, bebida.id), 1);
+  assert.equal(await N.stockActual(db, admin, boca.id, plato.id), 0);
 });
 
 test("el selector de aviso permite buscar todo activo y muestra stock/precio sin revelar costos ni otra boca", async (t) => {

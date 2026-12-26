@@ -9,6 +9,7 @@ const U = require("../util");
 const N = require("../negocio");
 const { puedeEnviar } = require("../permiso-envio");
 const Porciones = require("../porciones");
+const OpcionesBoca = require("../opciones-boca");
 const { bloquearPrecios } = require("../precio-boca");
 const { MOTIVOS_BAJA } = require("../listados");
 const { exigirAdmin, esAdmin, exigirBoca, bocasDe, autorizar, ROLES_GESTION_CAJA } = require("./comun");
@@ -316,6 +317,13 @@ async function traspaso(ctx, directo) {
       : await verificarDisponibles(t, ctx, origenId, lineas, { mover: true, soloActivos: true });
     if (!directo && faltantes.length) {
       const f = faltantes[0];
+      // Un envío físico sí exige saldo. Si solo querían habilitar un plato,
+      // indicar dónde cobrarlo sin registrar un movimiento ficticio.
+      if (f.destino === "VENTA_COMPUESTA" && !porciones.some(p => p.insumo_id === f.producto_id)
+          && OpcionesBoca.sinControlStock(await OpcionesBoca.leer(t, ctx, destinoId, destino.nombre), f)) {
+        throw U.error(`No alcanza el stock para despachar «${f.producto}». En ${destino.nombre} podés buscarlo en Vender sin enviarlo desde Almacén. Verificá que tenga precio de venta.`, 409,
+          { codigo: "SIN_STOCK", faltantes });
+      }
       throw U.error(`Stock insuficiente de «${f.producto}». Hay ${f.disponible} y se necesitan ${f.pedido}.`, 409, { codigo: "SIN_STOCK", faltantes });
     }
     const ahora = U.fechaHora();

@@ -583,8 +583,9 @@
           vista_caja: opciones.vistaCaja ? opciones.vistaCaja() : null })).then(function (r) {
           return r.filter(function (p) {
             // Con el stock oculto (conteo a ciegas en curso) el servidor ya filtró lo vendible.
-            // Un alquiler por día no depende del stock de la boca.
-            return !opciones.venta || (Number(p.precio_venta) > 0 && p.destino !== "USO_INTERNO" && (p.stock_oculto || p.por_dia || Number(p.stock_boca) > 0));
+            // El servidor indica qué platos se venden sin stock en la boca de la caja.
+            return !opciones.venta || (Number(p.precio_venta) > 0 && p.destino !== "USO_INTERNO" &&
+              (p.stock_oculto || p.por_dia || p.sin_control_stock || Number(p.stock_boca) > 0));
           }).map(function (p) {
             var porKilo = p.unidad === "KG" ? "/kg" : p.por_dia ? "/día" : "";
             return {
@@ -596,7 +597,8 @@
                 p.codigo ? "Código " + p.codigo : null,
                 p.receta ? "Sale de " + p.receta.nombre : null,
                 p.por_dia ? "Alquiler por día" : null,
-                opciones.mostrarStock && opciones.bocaId && opciones.bocaId() && !p.stock_oculto && !p.por_dia ? "Stock en la boca: " + P.f.cantidad(p.stock_boca, p.unidad) : null].filter(Boolean).join(" · "),
+                p.sin_control_stock ? "No requiere stock" :
+                  opciones.mostrarStock && opciones.bocaId && opciones.bocaId() && !p.stock_oculto && !p.por_dia ? "Stock en la boca: " + P.f.cantidad(p.stock_boca, p.unidad) : null].filter(Boolean).join(" · "),
               lado: (opciones.ladoCompra ? P.f.costo(p.precio_compra) : P.f.pesos(p.precio_venta)) + porKilo,
             };
           });

@@ -207,7 +207,7 @@ test("volver del popup no deja un cierre de blur pendiente que quite la nueva li
   assert.equal(s.elegidos.length, 0);
 });
 
-test("ventas excluye todo producto sin stock o sin precio, incluso compuestos al escribir", async () => {
+test("ventas excluye los agotados sin excepción de la boca y todo producto sin precio", async () => {
   const s = pantalla();
   s.P.get = async () => [
     { id: 1, nombre: "Sin precio", precio_venta: 0, destino: "VENTA_DIRECTA", stock_boca: 20 },
@@ -217,9 +217,23 @@ test("ventas excluye todo producto sin stock o sin precio, incluso compuestos al
     { id: 5, nombre: "Servicio sin precio", precio_venta: 0, destino: "VENTA_COMPUESTA", stock_boca: 0 },
     { id: 6, nombre: "Servicio", precio_venta: 100, destino: "VENTA_COMPUESTA", stock_boca: 0 },
     { id: 7, nombre: "Interno", precio_venta: 100, destino: "USO_INTERNO", stock_boca: 1 },
+    { id: 8, nombre: "Plato sin precio", precio_venta: 0, destino: "VENTA_COMPUESTA", stock_boca: 0, sin_control_stock: true },
   ];
   await enter(s.crear({ venta: true }), "producto");
   const opciones = s.documento.body.querySelectorAll(".combo-opcion");
   assert.equal(opciones.length, 1);
   assert.equal(s.elegidos.length, 0);
+});
+
+test("el selector permite elegir por nombre el plato habilitado por la boca sin enviar mercadería", async () => {
+  const s = pantalla();
+  const plato = { id: 9, nombre: "Ravioles", precio_venta: 1500, destino: "VENTA_COMPUESTA", stock_boca: 0, sin_control_stock: true };
+  s.P.get = async () => [plato, { ...plato, id: 10, nombre: "Ravioles por kilo", unidad: "KG", sin_control_stock: undefined }];
+  await enter(s.crear({ venta: true, mostrarStock: true, bocaId: () => 4 }), "ravioles");
+  assert.equal(s.documento.body.querySelectorAll(".combo-opcion").length, 1);
+  assert.equal(opcion(s).querySelectorAll(".combo-opcion-detalle")[0].hijos[0], "No requiere stock");
+  opcion(s).disparar("click");
+  await resolver();
+  assert.equal(s.elegidos[0].dato.id, plato.id);
+  assert.deepEqual(s.errores, []);
 });

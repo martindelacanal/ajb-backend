@@ -72,6 +72,9 @@ async function avisarSinStock(ctx) {
       const avisoInsumo = ctx.body.insumo === true && await Porciones.esInsumo(t, ctx, productoId);
       if ((!Number(producto.activo) || producto.destino === "USO_INTERNO") && !avisoInsumo) throw U.error("Este producto no se puede vender", 409, { codigo: "PRODUCTO_NO_VENDIBLE" });
       const receta = producto.destino === "VENTA_COMPUESTA" ? await Porciones.leer(t, ctx, productoId) : null;
+      if (!avisoInsumo && producto.destino === "VENTA_COMPUESTA" && OpcionesBoca.sinControlStock(await OpcionesBoca.leer(t, ctx, puesto.boca_id), producto, receta)) {
+        throw U.error("Este plato se vende sin stock. Buscalo en la lista de ventas.", 409, { codigo: "STOCK_DISPONIBLE" });
+      }
       stock = await N.stockActual(t, ctx, puesto.boca_id, receta?.insumo_id || productoId);
       if (receta) stock = Number(receta.activo) && stock > 0 ? Porciones.disponibles(stock, receta.rendimiento) : 0;
       if (!Number(producto.activo)) stock = 0;
@@ -349,11 +352,12 @@ async function crearVenta(ctx) {
       if (precio <= 0) throw U.error(`«${p.nombre}» no tiene precio de venta: pedile al administrador que lo cargue`, 409, { codigo: "SIN_PRECIO" });
       const receta = p.destino === "VENTA_COMPUESTA" ? await Porciones.leer(t, ctx, productoId) : null;
       if (receta && !Number.isInteger(cantidad)) throw U.error(`Ingresá una cantidad entera de porciones para «${p.nombre}».`);
-      const stockId = Number(receta?.insumo_id || productoId);
+      // Solo la boca de la caja y la ficha vigente determinan si se mueve stock.
+      const stockId = OpcionesBoca.sinControlStock(opcionesBoca, p, receta) ? null : Number(receta?.insumo_id || productoId);
       const linea = { producto: p, cantidad, precio, stockId, rendimiento: receta?.rendimiento, subtotal: U.redondear(precio * cantidad, 2),
         dias: diasLinea, unidades: porDia ? pedida : null, etiquetas };
       lineas.push(linea);
-      if (porDia) continue;
+      if (porDia || stockId === null) continue;
       const grupo = requeridos.get(stockId) || { producto: receta?.nombre || p.nombre, unidad: (receta || p).unidad || null, lineas: [] };
       grupo.lineas.push(linea);
       if (receta) {
@@ -418,7 +422,7 @@ async function crearVenta(ctx) {
         etiquetas: l.dias ? JSON.stringify({ dias: l.dias, unidades: l.unidades })
           : (l.etiquetas.length ? JSON.stringify(l.etiquetas) : null),
       });
-      if (l.producto.destino !== "ALQUILER") {
+      if (l.stockId !== null && l.producto.destino !== "ALQUILER") {
         await N.moverStock(t, ctx, {
           bocaId: caja.boca_id, productoId: l.stockId, cantidad: -l.consumo, tipo: "VENTA",
           referenciaTipo: "venta", referenciaId: ventaId, motivo: l.stockId !== l.producto.id ? "CONSUMO_ESTIMADO" : null,
