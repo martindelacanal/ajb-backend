@@ -6,7 +6,7 @@
 const U = require("../util");
 const N = require("../negocio");
 const PB = require("../precio-boca");
-const { limiteRedondeoCompra, subtotalCompra } = require("../../public/js/redondeo-compra");
+const { evaluarRedondeoCompra, subtotalCompra } = require("../../public/js/redondeo-compra");
 const { resolverRevisionProducto, fuentePrecioVigente } = require("../precios");
 const { esAdmin, bocasDe } = require("./comun");
 
@@ -100,10 +100,10 @@ async function crearCompra(ctx, temporal = false) {
     if (!Number.isFinite(totalFactura) || totalFactura < 0) problemas.push("El total de la factura no es válido.");
     else if (!temporal) {
       redondeo = U.redondear(U.redondear(totalFactura) - totalItems);
-      const limite = limiteRedondeoCompra(lineas);
-      if (Math.abs(redondeo) > limite) {
+      const { limite, excede, requiereConfirmacion } = evaluarRedondeoCompra(lineas, redondeo);
+      if (excede) {
         problemas.push(`En la suma de los productos ${redondeo > 0 ? "faltan" : "sobran"} ${U.pesos(Math.abs(redondeo))}. Supera el redondeo admisible de ${U.pesos(limite)}. Revisá cantidades y precios unitarios.`);
-      } else if (Math.abs(redondeo) > 0.05 && b.redondeo_confirmado !== redondeo) {
+      } else if (requiereConfirmacion && b.redondeo_confirmado !== redondeo) {
         problemas.push(`Confirmá el redondeo de ${U.pesos(redondeo)} para cargar la factura.`);
       }
     }

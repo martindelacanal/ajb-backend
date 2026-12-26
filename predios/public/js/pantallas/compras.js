@@ -394,6 +394,16 @@
       }, 0);
       return centavos / 100;
     }
+    function estadoDeFactura(dif) {
+      if (dif === null) return h("div.texto-3.chico", "Cargá el total de la factura para controlar las cuentas.");
+      if (!estado.lineas.length) return h("div.texto-3.chico", "Agregá productos para comparar los importes.");
+      if (dif === 0) return h("div.fuerte.cuadra", P.icono("check"), h("span", "Las cuentas cierran"));
+      var ajuste = P.evaluarRedondeoCompra(estado.lineas, dif);
+      var monto = h("span.dinero", P.f.pesos(dif));
+      if (ajuste.excede) return h("div.fuerte.no-cuadra", h("span", "Diferencia de factura"), monto);
+      if (ajuste.requiereConfirmacion) return h("div.fuerte", h("span", "Redondeo a confirmar"), monto);
+      return h("div.fuerte.cuadra", h("span", "Redondeo automático"), monto);
+    }
     function pintarResumen() {
       var s = suma();
       var t = P.importeDe(estado.total_factura);
@@ -402,9 +412,7 @@
         h("div", h("span", "Productos"), h("strong", String(estado.lineas.length))),
         h("div", h("span", "Suma de los productos"), h("strong.dinero", P.f.pesos(s))),
         h("div", h("span", "Total de la factura"), h("strong.dinero", isNaN(t) ? "—" : P.f.pesos(t))),
-        dif === null ? h("div.texto-3.chico", "Cargá el total de la factura para controlar las cuentas.")
-          : dif === 0 ? h("div.fuerte.cuadra", P.icono("check"), h("span", "Las cuentas cierran"))
-            : h("div.fuerte.no-cuadra", h("span", "Diferencia de factura"), h("span.dinero", P.f.pesos(dif)))));
+        estadoDeFactura(dif)));
     }
 
     function revisarTemporal() {
@@ -430,7 +438,7 @@
       P.vaciar(problemas);
       var total = P.importeDe(estado.total_factura);
       var diferencia = P.redondear(total - suma());
-      var limite = P.limiteRedondeoCompra(estado.lineas);
+      var ajuste = P.evaluarRedondeoCompra(estado.lineas, diferencia);
       var error;
       if (!estado.proveedor) error = "Elegí el proveedor de la factura.";
       else if (!estado.lineas.length) error = "Agregá al menos un producto a la compra.";
@@ -438,7 +446,7 @@
       else if (estado.factura.trim() && !estado.fecha_factura) error = "Cargá la fecha de la factura.";
       else if (estado.remito.trim() && !estado.fecha_remito) error = "Cargá la fecha del remito.";
       else if (!Number.isFinite(total)) error = "Cargá el total de la factura.";
-      else if (Math.abs(diferencia) > limite) error = "La diferencia supera el redondeo admisible de " + P.f.pesos(limite) + ". Revisá las cantidades y los precios unitarios.";
+      else if (ajuste.excede) error = "La diferencia supera el redondeo admisible de " + P.f.pesos(ajuste.limite) + ". Revisá las cantidades y los precios unitarios.";
       if (error) { P.reemplazar(problemas, P.mensaje(error, "error")); return; }
       var contador = h("strong", { "aria-live": "polite" });
       var todos = P.check("Seleccionar todos", false, null, function (marcar) {
@@ -462,7 +470,7 @@
         return h("li", control, alerta ? h("div.compra-oferta", P.icono("alerta"), alerta) : null);
       }));
       var redondeoAceptado = previa && previa.redondeo === diferencia;
-      var aceptarRedondeo = Math.abs(diferencia) > 0.05 ? P.check("Aplicar redondeo de " + P.f.pesos(diferencia), redondeoAceptado, null, function (aceptado) { confirmar.disabled = !aceptado; }) : null;
+      var aceptarRedondeo = ajuste.requiereConfirmacion ? P.check("Aplicar redondeo de " + P.f.pesos(diferencia), redondeoAceptado, null, function (aceptado) { confirmar.disabled = !aceptado; }) : null;
       var confirmar = P.btn("Confirmar compra", { tipo: "primario", icono: "check", onclick: function (ev) { enviar(ev.currentTarget, controles, m, diferencia); } });
       confirmar.disabled = !!aceptarRedondeo && !redondeoAceptado;
       var m = P.modal({
@@ -475,7 +483,8 @@
         } },
         subtitulo: (compra ? "El stock se ajustará sólo por las diferencias con la recepción anterior." : "El stock entra en " + recibe + ".") + " Marcá los precios que deban cambiar en caja.",
         contenido: h("div.columna",
-          diferencia ? P.mensaje("Suma de productos: " + P.f.pesos(suma()) + ". Total facturado: " + P.f.pesos(total) + ". Redondeo: " + P.f.pesos(diferencia) + ".", "aviso") : null,
+          aceptarRedondeo ? P.mensaje("Los productos suman " + P.f.pesos(suma()) + ". Para registrar el total facturado de " + P.f.pesos(total) + ", confirmá el redondeo.", "aviso")
+            : diferencia ? P.mensaje("Los productos suman " + P.f.pesos(suma()) + ". Se aplicará un redondeo de " + P.f.pesos(diferencia) + " al confirmar la compra. El total queda en " + P.f.pesos(total) + ".", "ok") : null,
           aceptarRedondeo,
           estado.lineas.some(oferta) ? P.mensaje("Hay productos con un costo más bajo. Si son ofertas, dejalos sin marcar para conservar su precio de venta.", "aviso") : null,
           h("div.fila-separada", todos, contador), seleccion,

@@ -18,9 +18,17 @@
     }, 0);
     return Math.ceil((1 + unidades) * 50) / 100;
   }
-  if (typeof module === "object" && module.exports) module.exports = { limiteRedondeoCompra, subtotalCompra };
+  // La diferencia ya está expresada en pesos y redondeada a centavos.
+  // El resumen, la revisión y la validación de la factura usan el mismo criterio.
+  function evaluarRedondeoCompra(lineas, diferencia) {
+    var limite = limiteRedondeoCompra(lineas);
+    var importe = Math.abs(diferencia);
+    return { limite: limite, excede: importe > limite, requiereConfirmacion: importe > 0.05 && importe <= limite };
+  }
+  if (typeof module === "object" && module.exports) module.exports = { limiteRedondeoCompra, subtotalCompra, evaluarRedondeoCompra };
   else if (!window.__SIN_SOPORTE) {
     window.P.limiteRedondeoCompra = limiteRedondeoCompra;
     window.P.subtotalCompra = subtotalCompra;
+    window.P.evaluarRedondeoCompra = evaluarRedondeoCompra;
   }
 })();

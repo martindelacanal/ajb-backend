@@ -561,6 +561,99 @@ test("Compras conserva milésimos al sugerir, agregar, editar y confirmar, y sum
   assert.deepEqual(datos.items.map(i => [i.cantidad, i.precio_unitario, i.costo_referencia]), [[3750, 12.347, 13.001], [1, 10.075, 10.075]]);
 });
 
+function revisarRedondeo(total, productos = [[1, 100]]) {
+  const s = pantalla();
+  const { lector } = conLector(s);
+  const { P, nodo } = s;
+  let abrir, proveedor;
+  P.estado.sesion = { usuario: { rol: "SUPERVISOR" }, puestos: [{ es_almacen: true }] };
+  P.esAdmin = () => false;
+  P.ruta = { registrar(patron, fn) { if (patron.test("/compras/nueva")) abrir = fn; }, ir() {} };
+  P.combo = o => { proveedor = o; return { el: nodo() }; };
+  P.continuidad = { registrarVentana() {}, datosPantalla: () => null, guardarPantalla() {} };
+  const { h, check } = P;
+  P.h = (tag, ...hijos) => Object.assign(h(tag, ...hijos), { hijos });
+  P.reemplazar = (_destino, contenido) => {
+    if (contenido.tag === "div.resumen-cuentas") s.resumen = contenido.hijos.at(-1);
+    if (contenido.tipo === "error") s.error = contenido.texto;
+  };
+  P.mensaje = (texto, tipo) => ({ texto, tipo });
+  P.check = (texto, marcado, ayuda, cambio) => {
+    const control = check(texto, marcado, ayuda, cambio);
+    if (texto.startsWith("Aplicar redondeo")) s.casilla = { texto, marcar(valor) { control.input.checked = valor; cambio(valor); } };
+    return control;
+  };
+  P.modal = o => {
+    s.mensaje = o.contenido.hijos[0];
+    s.confirmar = o.acciones.at(-1);
+    return { cerrar() {} };
+  };
+  s.cargar("precio-venta.js");
+  s.cargar("pantallas/compras.js");
+  abrir(nodo());
+  proveedor.alElegir({ valor: 1, texto: "Proveedor" });
+  s.campos.Factura.escribir("A-1");
+  productos.forEach(([cantidad, precio_compra], i) => {
+    lector.elegir({ id: i + 1, nombre: "Producto " + i, precio_compra, precio_venta: 8000, margen: 30 });
+    s.campos.Cantidad.value = String(cantidad);
+    s.botones.Agregar();
+  });
+  s.campos["Total de la factura"].escribir(total);
+  s.botones["Revisar compra"]();
+  return s;
+}
+
+test("Compras muestra el centavo de diferencia como redondeo automático y respeta el total facturado", async () => {
+  const productos = [[30, 5535.288], [30, 4942.22], [30, 3953.757], ...Array(10).fill([30, 5000]), [1, 62138.01]];
+  const s = revisarRedondeo("1.995.075,95", productos); // Los 14 renglones suman 1.995.075,96.
+  assert.equal(s.resumen.tag, "div.fuerte.cuadra");
+  assert.deepEqual(s.resumen.hijos.map(n => n.hijos[0]), ["Redondeo automático", "-$ 0,01"]);
+  assert.equal(s.mensaje.tipo, "ok");
+  assert.match(s.mensaje.texto, /Se aplicará un redondeo de -\$ 0,01.*\$ 1\.995\.075,95/);
+  assert.equal(s.casilla, undefined);
+  assert.equal(s.confirmar.disabled, false);
+  s.botones["Confirmar compra"]();
+  await esperar();
+  const { ruta, datos } = s.envios[0];
+  assert.equal(ruta, "/compras");
+  assert.equal(datos.redondeo_confirmado, -0.01);
+  assert.equal(datos.total_factura, 1995075.95);
+  assert.deepEqual(datos.items.map(i => [i.cantidad, i.precio_unitario]), productos);
+  assert.ok(datos.items.every(i => !i.actualizar_precio));
+});
+
+test("Compras admite hasta cinco centavos en ambos sentidos y pide confirmar los redondeos mayores admisibles", () => {
+  for (const total of ["99,95", "100,05"]) {
+    const s = revisarRedondeo(total);
+    assert.equal(s.resumen.tag, "div.fuerte.cuadra");
+    assert.equal(s.mensaje.tipo, "ok");
+    assert.equal(s.casilla, undefined);
+    assert.equal(s.confirmar.disabled, false);
+  }
+  for (const [total, ajuste] of [["99,94", "-$ 0,06"], ["100,06", "$ 0,06"]]) {
+    const s = revisarRedondeo(total);
+    assert.deepEqual(s.resumen.hijos.map(n => n.hijos[0]), ["Redondeo a confirmar", ajuste]);
+    assert.equal(s.mensaje.tipo, "aviso");
+    assert.equal(s.casilla.texto, "Aplicar redondeo de " + ajuste);
+    assert.equal(s.confirmar.disabled, true);
+    s.casilla.marcar(true);
+    assert.equal(s.confirmar.disabled, false);
+    s.casilla.marcar(false);
+    assert.equal(s.confirmar.disabled, true);
+  }
+});
+
+test("Compras destaca y bloquea las diferencias que exceden el redondeo admisible", () => {
+  for (const total of ["98,99", "101,01"]) {
+    const s = revisarRedondeo(total);
+    assert.equal(s.resumen.tag, "div.fuerte.no-cuadra");
+    assert.equal(s.resumen.hijos[0].hijos[0], "Diferencia de factura");
+    assert.match(s.error, /supera el redondeo admisible de \$ 1,00/);
+    assert.equal(s.botones["Confirmar compra"], undefined);
+    assert.equal(s.envios.length, 0);
+  }
+});
+
 test("al corregir la cantidad de una compra, el costo del mismo renglón conserva el cursor", async () => {
   const s = pantalla();
   const { lector } = conLector(s);

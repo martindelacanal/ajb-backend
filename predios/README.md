@@ -635,9 +635,11 @@ pendiente. El descuento de haberes siempre queda pendiente de la departamental.
   la factura definitiva. Cada corrección ajusta sólo la diferencia de stock.
   Si hay que retirar más de lo que queda en esa boca, se deben revisar primero
   las ventas y los traspasos.
-- Si la factura redondea al peso, la revisión muestra la diferencia entre los
-  renglones y el total facturado. Los ajustes mayores a cinco centavos requieren
-  confirmación. El comprobante conserva ambos importes.
+- La diferencia entre los renglones y el total facturado se indica como
+  **Redondeo automático** hasta cinco centavos inclusive, a favor o en contra.
+  Se aplica al confirmar la compra. Si figura **Redondeo a confirmar**, marcá
+  **Aplicar redondeo** en la revisión. Si supera el límite admitido, la diferencia
+  aparece en rojo y hay que revisar los importes. El comprobante conserva ambos totales.
 - Cada boca puede tener un margen de venta sobre el costo de referencia. En Gestión
   → Productos → Precios por boca se puede fijar un margen especial para ese producto.
   Si faltan ambos márgenes, la caja usa el precio general del producto. El precio

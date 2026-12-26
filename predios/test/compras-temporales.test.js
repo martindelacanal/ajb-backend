@@ -79,6 +79,46 @@ test("descartar repone la situación anterior y no permite descontar dos veces",
   await assert.rejects(llamar("POST", ruta + "/anular", descarte), /cambió de estado/);
 });
 
+test("Supervisión registra los 14 artículos con un centavo de redondeo automático y conserva los costos", async t => {
+  const { db, llamar, proveedor, producto, almacen } = await preparar(t);
+  const supervisor = { usuario: { id: 2, nombre: "Depósito", rol: "SUPERVISOR", bocas: [almacen.id] } };
+  // Los once primeros renglones completan la suma de la factura. Los últimos tres
+  // reproducen las cantidades y los costos unitarios informados en Miramar.
+  const renglones = [...Array(10).fill([1, 100000]), [1, 562138.01], [30, 5535.288], [30, 4942.22], [30, 3953.757]];
+  const items = [];
+  for (const [cantidad, precio_unitario] of renglones) {
+    const p = await producto("Artículo " + (items.length + 1));
+    items.push({ producto_id: p.id, cantidad, precio_unitario });
+  }
+  items[13].actualizar_precio = true;
+  const factura = { proveedor_id: proveedor.id, factura: "F-14", fecha_factura: hoy(), total_factura: 1995075.95, items };
+  const { id } = await llamar("POST", "/compras", factura, {}, supervisor);
+  const detalle = await llamar("GET", `/compras/${id}`, {}, {}, supervisor);
+  assert.deepEqual([detalle.compra.estado, detalle.compra.total_items, detalle.compra.total_factura], ["CARGADA", 1995075.96, 1995075.95]);
+  assert.deepEqual(detalle.items.map(i => [i.cantidad, i.precio_unitario]), renglones);
+  assert.deepEqual(detalle.items.slice(-3).map(i => i.subtotal), [166058.64, 148266.60, 118612.71]);
+  assert.deepEqual(detalle.items.map(i => i.costo_vigente), [...Array(13).fill(10), 3953.757]);
+  const registro = await db.get("SELECT usuario_id, detalle FROM predio_auditoria WHERE entidad='compra' AND entidad_id=? AND accion='Carga de compra'", [id]);
+  const auditado = JSON.parse(registro.detalle);
+  assert.equal(registro.usuario_id, supervisor.usuario.id);
+  assert.deepEqual([auditado.productos, auditado.total_items, auditado.total, auditado.redondeo], [14, 1995075.96, 1995075.95, -0.01]);
+});
+
+test("el redondeo automático admite hasta cinco centavos en ambos sentidos y exige confirmar seis", async t => {
+  const { llamar, proveedor, producto, stock } = await preparar(t);
+  const p = await producto("Arroz");
+  for (const centavos of [-6, -5, 5, 6]) {
+    const factura = { proveedor_id: proveedor.id, factura: "F-" + centavos, fecha_factura: hoy(),
+      total_factura: (10000 + centavos) / 100, items: [{ producto_id: p.id, cantidad: 1, precio_unitario: 100 }] };
+    if (Math.abs(centavos) === 6) {
+      await assert.rejects(llamar("POST", "/compras", factura), /Confirmá el redondeo/);
+      factura.redondeo_confirmado = centavos / 100;
+    }
+    assert.equal((await llamar("POST", "/compras", factura)).total, factura.total_factura);
+  }
+  assert.equal(await stock(p), 4);
+});
+
 test("el redondeo firmado exige aceptar la diferencia exacta y admite el total entero", async t => {
   const { llamar, proveedor, producto, stock } = await preparar(t);
   const p = await producto("Yerba");
