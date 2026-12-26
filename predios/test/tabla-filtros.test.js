@@ -6,6 +6,11 @@ const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
 const listados = require("../lib/listados");
+const { crearSqlite, asegurarEsquema } = require("../lib/db-sqlite");
+const { sembrarPredio } = require("../lib/semilla");
+const { importarCatalogo } = require("../lib/importacion");
+const N = require("../lib/negocio");
+const api = require("../lib/api");
 
 function pantalla() {
   const solicitudes = [], descargas = [], menus = [];
@@ -32,7 +37,7 @@ function pantalla() {
       return this.hijos.flatMap(n => n instanceof Nodo ? (coincide(n) ? [n] : []).concat(n.querySelectorAll(selector)) : []);
     }
     querySelector(s) { return this.querySelectorAll(s)[0] || null; }
-    disparar(tipo) { for (const fn of this.events[tipo] || []) fn({ preventDefault() {}, key: tipo === "keydown" ? "Enter" : undefined }); }
+    disparar(tipo, target = this) { for (const fn of this.events[tipo] || []) fn({ target, preventDefault() {}, key: tipo === "keydown" ? "Enter" : undefined }); }
   }
   function h(nombre, attrs, ...hijos) {
     const partes = nombre.split(/(?=[.#])/);
@@ -52,7 +57,7 @@ function pantalla() {
   const documento = { body: new Nodo("body") };
   const P = {
     h, cache: {}, f: { entero: String, numero: String, sinCorte: (t) => t }, numeroDe: Number, importeDe: Number,
-    vaciar: n => { n.hijos = []; }, reemplazar(n, ...hijos) { n.hijos = []; hijos.forEach(x => n.appendChild(x)); },
+    vaciar: n => { n.hijos = []; }, reemplazar(n, ...hijos) { n.hijos = []; hijos.forEach(x => { if (x != null) n.appendChild(x); }); },
     icono: () => h("svg"), btn(texto, opts) { return h("button", { onclick: opts.onclick }, h("svg"), texto); },
     qs: obj => "?" + new URLSearchParams(Object.entries(obj).filter(([, v]) => v != null)),
     get: async ruta => {
@@ -194,6 +199,94 @@ test("Solicitudes y Compras permiten enviar sin autorización sólo con permiso 
     usuario.rol = rol;
     assert.ok(P.botonEnviarMercaderia());
   }
+});
+
+// La misma lectura en la tabla real tiene que abrir consulta o edición según el rol.
+async function escanearEnGestion(t, rol) {
+  const db = crearSqlite(":memory:", { predioId: 1 });
+  t.after(() => db.cerrar());
+  asegurarEsquema(db);
+  const admin = { db, pid: 1, codigoPredio: "MIRAMAR", modo: "local", origen: "LOCAL", sesion: {},
+    usuario: { id: 1, rol: "ADMIN", nombre: "Administración", bocas: [] } };
+  await db.tx(async tx => {
+    await sembrarPredio(tx, admin, "MIRAMAR");
+    for (const boca_id of [1, 2]) await N.insertar(tx, admin, "predio_usuario_boca", { usuario_id: 2, boca_id });
+  });
+  const ctx = rol === "ADMIN" ? admin : { ...admin, usuario: { id: 2, rol, nombre: "Depósito", bocas: [1, 2] } };
+  const lectura = "7791813444411", codigo = lectura.slice(0, -1);
+  await importarCatalogo(admin, { productos: [{ nombre: "Café por taza", codigo, destino: "VENTA_COMPUESTA", precio_venta: 900, precio_compra: 328 }] });
+  const { id } = await db.get("SELECT id FROM predio_producto WHERE codigo = ?", [codigo]);
+  const insumo = await api.ejecutar({ ...admin, body: { nombre: "Paquete de café", destino: "VENTA_DIRECTA", cantidad_almacen: 4 } }, "POST", "/productos");
+  await api.ejecutar({ ...admin, body: { receta: { insumo_id: insumo.id, rendimiento: 20 },
+    margenes_boca: [{ boca_id: 2, margen: 50 }] } }, "PUT", "/productos/" + id);
+
+  const { P } = pantalla();
+  const s = { id, codigo, consultas: [] };
+  let abrir;
+  P.estado = { sesion: { usuario: ctx.usuario } };
+  P.esAdmin = () => rol === "ADMIN";
+  P.esSupervisor = () => rol === "SUPERVISOR";
+  P.botonEnviarMercaderia = () => null;
+  P.continuidad = { registrarVentana() {} };
+  P.ruta = { registrar(patron, fn) { if (patron.test("/gestion/productos")) abrir = fn; } };
+  Object.assign(P.f, { pesos: n => "$" + n, cantidad: String, pct: String, fecha: String, fechaHora: String });
+  P.get = ruta => {
+    const url = new URL(ruta, "http://fixture");
+    s.consultas.push(url);
+    return api.ejecutar({ ...ctx, query: Object.fromEntries(url.searchParams) }, "GET", url.pathname);
+  };
+  P.modal = opciones => { s.ventana = opciones; return { cerrar() { s.ventana = null; } }; };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "../public/js/pantallas/gestion.js"), "utf8"), { window: { P } });
+  P.formProducto = base => { s.editar = base.id; };
+  const pagina = P.h("div");
+  abrir(pagina);
+  await resolver();
+  const buscar = pagina.querySelector(".tabla-buscar").querySelector("input");
+  buscar.value = lectura;
+  buscar.disparar("input");
+  buscar.disparar("keydown");
+  await resolver();
+  const filas = pagina.querySelector("tbody").querySelectorAll("tr");
+  assert.equal(filas.length, 1);
+  assert.equal(s.ventana, undefined);
+  s.fila = filas[0];
+  return s;
+}
+
+test("Gestión permite consultar el producto escaneado a Supervisión con stock y precios sólo de sus bocas", async t => {
+  const s = await escanearEnGestion(t, "SUPERVISOR");
+  s.fila.disparar("click", { closest: () => null });
+  await resolver();
+  assert.equal(s.editar, undefined);
+  const consulta = s.consultas.at(-1);
+  assert.equal(consulta.pathname, "/listados/stock");
+  assert.equal(consulta.searchParams.get("f_producto"), String(s.id));
+  const { titulo, subtitulo, contenido, acciones } = s.ventana;
+  assert.equal(titulo, "Café por taza");
+  assert.ok(subtitulo.includes(s.codigo));
+  assert.match(subtitulo, /solo lectura/i);
+  const texto = n => n.hijos ? n.hijos.map(texto).join(" ").trim() : String(n);
+  const bocas = contenido.querySelector("tbody").querySelectorAll("tr").map(texto);
+  assert.equal(bocas.length, 2);
+  assert.match(bocas[0], /Almacén.*80 porciones estimadas.*\$900/);
+  assert.match(bocas[1], /Comedor.*0 porciones estimadas.*\$500/);
+  assert.doesNotMatch(texto(contenido), /Confitería|compra|margen|costo|328/i);
+  assert.equal(contenido.querySelector("input"), null);
+  assert.deepEqual(Array.from(acciones, texto), ["Cerrar"]);
+  acciones[0].disparar("click");
+  assert.equal(s.ventana, null);
+  const nombre = s.fila.querySelector(".consultar-producto");
+  assert.equal(nombre.getAttribute("aria-haspopup"), "dialog");
+  nombre.disparar("click");
+  await resolver();
+  assert.equal(s.ventana.titulo, titulo);
+});
+
+test("Gestión conserva la edición con Enter en la fila del producto para Administración", async t => {
+  const s = await escanearEnGestion(t, "ADMIN");
+  s.fila.disparar("keydown");
+  assert.equal(s.editar, s.id);
+  assert.equal(s.ventana, undefined);
 });
 
 test("todas las secciones comparten buscador y exportación fuera del panel cerrado con controles accesibles únicos", async () => {

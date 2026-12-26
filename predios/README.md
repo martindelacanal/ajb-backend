@@ -217,6 +217,10 @@ el comprobante guardado. Las facturas históricas se tratan por separado.
 
 ## Lectores de códigos y stock en ventas
 
+- En **Gestión → Productos y stock general**, Supervisión puede abrir una ficha
+  de solo lectura con un clic en la fila o con Enter sobre la fila enfocada.
+  Muestra el precio general y, para las bocas asignadas, el precio de venta y
+  el stock, incluso en cero. Administración conserva la ficha de edición.
 - En Miramar, algunas fichas de AJBGestion tienen el código sin el último dígito.
   Al leer el GTIN completo (8, 12, 13 o 14 cifras), se valida el verificador y se
   busca primero el código literal. Se respeta la configuración de la balanza.

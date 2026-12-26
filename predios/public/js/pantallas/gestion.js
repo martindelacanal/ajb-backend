@@ -516,6 +516,45 @@
   function stockAlmacenDe(detalle) { var fila = almacenDe(detalle); return fila ? Number(fila.cantidad) : 0; }
   function nombreAlmacenDe(detalle) { var fila = almacenDe(detalle); return fila ? fila.boca : "la boca que recibe las compras"; }
 
+  // Supervisión consulta el mismo listado de stock que filtra el servidor por
+  // bocas asignadas. La ficha de edición incluye costos y es sólo de Administración.
+  function consultarProducto(f) {
+    var contenido = h("div.columna", { "aria-live": "polite" });
+    var m = P.modal({
+      titulo: f.nombre,
+      subtitulo: "ID " + f.id + (f.codigo ? " · Código " + f.codigo : "") + " · Solo lectura",
+      contenido: contenido,
+      acciones: [P.btn("Cerrar", { tipo: "primario", onclick: function () { m.cerrar(); } })],
+    });
+    function precio(v) {
+      return Number(v) > 0 ? P.f.pesos(v) + (f.unidad === "KG" ? "/kg" : "") : "Sin precio";
+    }
+    function cargar() {
+      P.reemplazar(contenido, P.cargando("Consultando stock…"));
+      return P.get("/listados/stock" + P.qs({ f_producto: f.id, orden: "boca", tam: 200 })).then(function (r) {
+        var destino = DESTINOS.find(function (d) { return d.valor === f.destino; });
+        P.reemplazar(contenido,
+          Number(f.activo) === 0 ? P.mensaje("Este producto está dado de baja.", "aviso") : null,
+          h("div.datos",
+            P.dato("Precio general de venta", precio(f.precio_venta)),
+            P.dato("Stock en tus bocas", r.filas.length ? P.f.cantidad(r.totales.cantidad, f.unidad) : null),
+            P.dato("Destino", destino ? destino.texto : f.destino),
+            P.dato("Se vende", f.unidad === "KG" ? "Por kilo" : "Por unidad"),
+            f.fecha_caducidad ? P.dato("Vencimiento", P.f.fecha(f.fecha_caducidad)) : null),
+          h("h3.seccion-titulo", "Stock por boca"),
+          r.filas.length ? h("div.tabla-desplazable", h("table.tabla",
+            h("thead", h("tr", h("th", "Boca"), h("th.der", "Stock"), h("th.der", "Venta"))),
+            h("tbody", r.filas.map(function (s) {
+              return h("tr", h("td", s.boca), h("td.der", P.cantidadPorBoca(s.cantidad, s)), h("td.der.dinero", precio(s.precio_venta)));
+            })))) : P.mensaje("No hay bocas asignadas para consultar.", "info"));
+      }).catch(function (e) {
+        P.reemplazar(contenido, P.mensaje(e.message || "No se pudo consultar el stock.", "error"),
+          P.btn("Reintentar", { onclick: cargar }));
+      });
+    }
+    return cargar();
+  }
+
   P.ruta.registrar(/^\/gestion\/productos$/, function (c) {
     P.solapasGestion(c, "/gestion/productos");
     function recargar() { tabla.recargar(); }
@@ -524,10 +563,14 @@
     }
     var tabla = P.tabla({
       listado: "productos",
-      alClickFila: P.esAdmin() ? function (f) { abrirProducto({ id: f.id }); } : null,
+      alClickFila: P.esAdmin() ? function (f) { abrirProducto({ id: f.id }); } : consultarProducto,
       placeholderBuscar: "Nombre o código",
       seleccion: P.esAdmin() ? seleccionEliminar("productos") : null,
       celdas: {
+        nombre: P.esAdmin() ? null : function (nombre, f) {
+          return h("button.tabla-texto.consultar-producto", { type: "button", title: "Ver ficha de " + nombre,
+            "aria-haspopup": "dialog", onclick: function () { consultarProducto(f); } }, nombre);
+        },
         stock: function (v, f) { return h("span.numero" + (Number(v) < 0 ? ".negativo" : ""), P.f.cantidad(v, f.unidad)); },
         revision_precio: function (v) { return /^Revisar/.test(v || "") ? P.chip(v, "PENDIENTE") : (v || ""); },
         fecha_caducidad: function (v, f) {
