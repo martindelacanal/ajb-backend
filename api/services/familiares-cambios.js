@@ -2239,19 +2239,13 @@ async function obtenerCambiosPendientesPorPersona(db, personaIds) {
   }
 }
 
-/** Cantidad de personas de una subconsulta (columna `id`) con un pedido pendiente. */
-async function contarPendientesEnSubconsulta(db, subconsulta, params = []) {
+/** La tabla del grupo debe seguir disponible si aún falta la migración de solicitudes. */
+async function consultarConCambiosOpcionales(consultar) {
   try {
-    const [filas] = await db.query(
-      `SELECT COUNT(*) AS pendientes
-         FROM (${subconsulta}) base
-         INNER JOIN familiar_cambio_solicitud fcs ON fcs.pendiente_persona = base.id`,
-      params
-    );
-    return Number(filas?.[0]?.pendientes) || 0;
+    return await consultar(true);
   } catch (error) {
-    if (esTablaNoDisponible(error)) return 0;
-    throw error;
+    if (!esTablaNoDisponible(error)) throw error;
+    return consultar(false);
   }
 }
 
@@ -2278,7 +2272,7 @@ module.exports = {
   cancelarSolicitud,
   cerrarFrase,
   codigoSolicitud,
-  contarPendientesEnSubconsulta,
+  consultarConCambiosOpcionales,
   cuerpoErrorCambio,
   departamentalActualDelTitular,
   detalleSolicitud,

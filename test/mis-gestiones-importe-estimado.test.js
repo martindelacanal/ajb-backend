@@ -26,8 +26,7 @@ const SESION = {
 async function consultar(sql, params = []) {
   if (esConsultaAutorizacion(sql)) return [[{ ...SESION }]];
   llamadas.push({ sql, params });
-  if (/SELECT g\.tipo, COUNT\(\*\) AS total/.test(sql)) return [[{ tipo: "coseguro", total: filasPagina.length }]];
-  if (/SELECT g\.\* FROM \(/.test(sql)) return [filasPagina];
+  if (/WITH gestiones AS \(/.test(sql)) return [filasPagina.map((fila) => ({ ...fila, total_coseguro: filasPagina.length }))];
   return [[]];
 }
 
@@ -72,7 +71,7 @@ async function pedirGestiones() {
 
 /** Alias de cada columna (en orden) de las ramas del UNION de la consulta paginada. */
 function columnasPorRama(sql) {
-  const union = sql.slice(sql.indexOf("FROM (") + "FROM (".length, sql.lastIndexOf(") g"));
+  const union = sql.slice(sql.indexOf("WITH gestiones AS (") + "WITH gestiones AS (".length, sql.search(/\),\s*filtradas AS/));
   return union.split(/\bUNION ALL\b/).map((rama) => {
     // El FROM de la rama ocupa su renglón («FROM reserva r»); el del subselect de conceptos, no
     const select = rama.slice(0, rama.search(/^\s*FROM\s+\w+\s+\w+\s*\r?$/m));
@@ -83,7 +82,7 @@ function columnasPorRama(sql) {
 test("todas las ramas del UNION traen importe_es_estimado en la misma posición", async () => {
   filasPagina = [];
   const { consultas } = await pedirGestiones();
-  const pagina = consultas.find(({ sql }) => /SELECT g\.\* FROM \(/.test(sql));
+  const pagina = consultas.find(({ sql }) => /WITH gestiones AS \(/.test(sql));
   assert.ok(pagina, "falta la consulta de la página");
 
   const ramas = columnasPorRama(pagina.sql);
@@ -97,8 +96,8 @@ test("todas las ramas del UNION traen importe_es_estimado en la misma posición"
 test("sólo el reintegro sin importe autorizado se marca como estimado", async () => {
   filasPagina = [];
   const { consultas } = await pedirGestiones();
-  const { sql } = consultas.find(({ sql: texto }) => /SELECT g\.\* FROM \(/.test(texto));
-  const ramas = sql.slice(sql.indexOf("FROM (")).split(/\bUNION ALL\b/);
+  const { sql } = consultas.find(({ sql: texto }) => /WITH gestiones AS \(/.test(texto));
+  const ramas = sql.split(/\bUNION ALL\b/);
   const coseguro = ramas.find((rama) => /'coseguro' AS tipo/.test(rama));
   assert.match(coseguro, /CASE WHEN \(CASE WHEN cs\.estado_id IN \(7, 8, 9, 10\) THEN cs\.importe_autorizado END\) IS NULL THEN 1 ELSE 0 END AS importe_es_estimado/);
   assert.match(coseguro, /cs\.importe_estimado, cs\.importe - cs\.importe_otra_cobertura\) AS importe/);

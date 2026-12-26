@@ -743,54 +743,84 @@ test("GET /acompaniantes/:id y POST /tabla/acompaniantes informan el pedido en r
   assert.equal(detalle.body.cambio_pendiente.codigo, "FC-7");
   assert.deepEqual(detalle.body.cambio_pendiente.datos_propuestos, { telefono: "2215550000" });
 
+  const resumen = { total: 2, total_filtrado: 2, familiares: 2, acompaniantes: 0, listos_coseguro: 2, pendientes: 1 };
   preparar([
-    [/^SELECT base\.\* FROM/, [[{ id: 8, nombre: "Carla", apellido: "Ortega" }, { id: 9, nombre: "Walter", apellido: "Olmos" }]]],
-    [/^SELECT COUNT\(\*\) AS count FROM/, [[{ count: 2 }]]],
-    [/^SELECT COUNT\(\*\) AS total, COALESCE/, [[{ total: 2, familiares: 2, acompaniantes: 0, listos_coseguro: 2 }]]],
+    [/^WITH viajes AS/, [[{ id: 8, nombre: "Carla", apellido: "Ortega", ...resumen }, { id: 9, nombre: "Walter", apellido: "Olmos", ...resumen }]]],
     [/FROM familiar_cambio_solicitud WHERE pendiente_persona IN \(\?\)/, [[pendiente]]],
-    [/INNER JOIN familiar_cambio_solicitud fcs ON fcs\.pendiente_persona = base\.id/, [[{ pendientes: 1 }]]],
   ]);
   const tabla = await pedir("/api/tabla/acompaniantes", { usuario: 2, method: "POST", body: {} });
   assert.equal(tabla.status, 200);
   assert.equal(tabla.body.results[0].cambio_pendiente.id, 7);
   assert.equal(tabla.body.results[1].cambio_pendiente, null);
   assert.equal(tabla.body.stats.pendientes, 1);
+  assert.equal(tabla.body.totalItems, 2);
+  assert.equal(llamadas.filter(({ sql }) => !esConsultaSesion(sql)).length, 2);
 });
 
 test("POST /tabla/acompaniantes: por reservas compartidas no lista a quien integra el grupo de otro afiliado", async () => {
   preparar([
-    [/^SELECT base\.\* FROM/, [[]]],
-    [/^SELECT COUNT\(\*\) AS count FROM/, [[{ count: 0 }]]],
-    [/^SELECT COUNT\(\*\) AS total, COALESCE/, [[{ total: 0, familiares: 0, acompaniantes: 0, listos_coseguro: 0 }]]],
-    [/INNER JOIN familiar_cambio_solicitud fcs ON fcs\.pendiente_persona = base\.id/, [[{ pendientes: 0 }]]],
+    [/^WITH viajes AS/, [[{ id: null, total: 0, total_filtrado: 0, familiares: 0, acompaniantes: 0, listos_coseguro: 0, pendientes: 0 }]]],
   ]);
   const tabla = await pedir("/api/tabla/acompaniantes", { usuario: 2, method: "POST", body: {} });
   assert.equal(tabla.status, 200);
+  assert.deepEqual(tabla.body.results, []);
+  assert.equal(tabla.body.totalItems, 0);
 
   // Misma restricción que personaEnUniversoAfiliado (services/familiares-cambios.js),
   // para que la tabla no ofrezca personas que después dan 403 PERSONA_FUERA_DEL_GRUPO.
-  const restriccion = /\( \(u\.usuario_familiar_id IS NULL OR u\.usuario_familiar_id = \?\) AND u\.id IN \( SELECT rf5\.usuario_id FROM reserva_familiar rf5 WHERE rf5\.reserva_id IN \(SELECT rf6\.reserva_id FROM reserva_familiar rf6 WHERE rf6\.usuario_id = \?\) \) \)/;
-  const listado = consultas(/^SELECT base\.\* FROM/);
-  const conteo = consultas(/^SELECT COUNT\(\*\) AS count FROM/);
-  const stats = consultas(/^SELECT COUNT\(\*\) AS total, COALESCE/);
-  const pendientes = consultas(/INNER JOIN familiar_cambio_solicitud fcs ON fcs\.pendiente_persona = base\.id/);
-  for (const [consulta] of [listado, conteo, stats, pendientes]) {
-    assert.ok(consulta, "falta una de las consultas del universo");
-    assert.match(consulta.sql, restriccion);
-    // Cada placeholder tiene su parámetro y todos son el afiliado de la sesión.
-    assert.equal((consulta.sql.match(/\?/g) || []).length, consulta.params.length);
-    assert.ok(consulta.params.every((param) => param === 2));
-  }
+  assert.equal(llamadas.filter(({ sql }) => !esConsultaSesion(sql)).length, 1);
+  const [{ sql, params }] = consultas(/^WITH viajes AS/);
+  assert.match(sql, /FROM usuario familiar WHERE familiar\.usuario_familiar_id = \? UNION ALL/);
+  assert.match(sql, /FROM reserva_familiar propia INNER JOIN reserva_familiar rf ON rf\.reserva_id = propia\.reserva_id WHERE propia\.usuario_id = \?/);
+  assert.match(sql, /COUNT\(DISTINCT grupo\.reserva_id\) AS viajes_compartidos/);
+  assert.match(sql, /MAX\(r\.fecha_inicio\) AS ultimo_viaje_fecha/);
+  assert.match(sql, /INNER JOIN usuario u ON u\.id = v\.persona_id/);
+  assert.match(sql, /WHERE u\.id <> \? AND COALESCE\(u\.habilitado, 'Y'\) = 'Y'/);
+  assert.match(sql, /u\.password IS NULL AND \(u\.email IS NULL OR u\.email = ''\)/);
+  assert.match(sql, /\( \(u\.usuario_familiar_id IS NULL OR u\.usuario_familiar_id = \?\) AND v\.viajes_compartidos > 0 \)/);
+  assert.match(sql, /LEFT JOIN familiar_cambio_solicitud fcs ON fcs\.pendiente_persona = base\.id/);
+  assert.equal((sql.match(/\?/g) || []).length, params.length);
+  assert.deepEqual(params, [...Array(7).fill(2), 10, 0]);
+});
+
+test("POST /tabla/acompaniantes conserva las estadísticas completas en una página filtrada vacía", async () => {
+  const stats = { total: 8, familiares: 5, acompaniantes: 3, listos_coseguro: 4, pendientes: 2 };
+  preparar([[/^WITH viajes AS/, [[{ ...stats, id: null, total_filtrado: 3 }]]]]);
+  const tabla = await pedir("/api/tabla/acompaniantes?page=2&search=viaje&orderBy=viajes_compartidos", {
+    usuario: 2, method: "POST", body: { vinculo: "FAMILIAR", parentesco_id: 4, dni: "con" },
+  });
+  assert.equal(tabla.status, 200);
+  assert.deepEqual(tabla.body.stats, stats);
+  assert.equal(tabla.body.totalItems, 3);
+  assert.equal(tabla.body.numOfPages, 1);
+  assert.deepEqual(tabla.body.results, []);
+  const [{ sql, params }] = consultas(/^WITH viajes AS/);
+  assert.equal((sql.match(/\?/g) || []).length, params.length);
+  assert.deepEqual(params, [...Array(7).fill(2), ...Array(12).fill("%viaje%"), "FAMILIAR", 4, 10, 10]);
+  assert.match(sql, /SELECT COUNT\(\*\) FROM filtradas\) AS total_filtrado/);
+  assert.match(sql, /FROM resumen LEFT JOIN pagina base ON TRUE ORDER BY base\.viajes_compartidos desc/);
+});
+
+test("POST /tabla/acompaniantes mantiene el listado si falta la tabla de cambios", async () => {
+  preparar([
+    [/LEFT JOIN familiar_cambio_solicitud fcs/, () => { throw Object.assign(new Error(), { code: "ER_NO_SUCH_TABLE" }); }],
+    [/0 AS pendientes/, [[{ id: 8, total: 1, total_filtrado: 1, familiares: 1, pendientes: 0 }]]],
+  ]);
+  const tabla = await pedir("/api/tabla/acompaniantes", { usuario: 2, method: "POST", body: {} });
+  assert.equal(tabla.status, 200);
+  assert.deepEqual(tabla.body.results.map((fila) => [fila.id, fila.cambio_pendiente]), [[8, null]]);
+  assert.equal(tabla.body.stats.pendientes, 0);
+  assert.equal(consultas(/^WITH viajes AS/).length, 2);
 });
 
 test("GET /notificaciones no oculta los avisos de familiares aunque el afiliado no tenga módulos", async () => {
   preparar([
-    [/FROM notificacion n LEFT JOIN sorteo_adjudicacion_respuesta/, [[]]],
-    [/^SELECT COUNT\(\*\) AS total FROM notificacion n/, [[{ total: 0 }]]],
+    [/^SELECT n\.id, .*FROM notificacion n/, [[]]],
+    [/^SELECT COUNT\(\*\) AS total, .*AS no_leidas_filtradas/, [[{ total: 0, no_leidas_filtradas: 0, no_leidas: 0 }]]],
   ], { sesion: { 2: { modulo_turismo: 0, modulo_coseguro: 0, modulo_olimpiadas: 0 } } });
   const respuesta = await pedir("/api/notificaciones?modulo=familiares", { usuario: 2 });
   assert.equal(respuesta.status, 200);
-  const [listado] = consultas(/FROM notificacion n LEFT JOIN/);
+  const [listado] = consultas(/^SELECT n\.id, .*FROM notificacion n/);
   assert.ok(listado.params.includes("FAMILIAR%"));
   // Los módulos apagados se ocultan (NOT ...), pero FAMILIAR sólo aparece como filtro positivo.
   assert.doesNotMatch(listado.sql, /NOT \(n\.tipo LIKE \?\)[^)]*FAMILIAR/);

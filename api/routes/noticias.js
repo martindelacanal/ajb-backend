@@ -1,6 +1,7 @@
 const express = require("express");
 const router = express.Router();
 const mysqlConnection = require("../connection/connection");
+const { enviarJsonPublico } = require("../services/json-publico");
 const jwt = require("jsonwebtoken");
 const { verificarTokenConAutorizacionActual } = require("../security/autorizacion-sesion");
 const multer = require("../security/multipart");
@@ -920,11 +921,10 @@ async function firmarNoticiasDelPortal(db, filas, departamentalId, opciones = {}
 }
 
 async function firmarGaleria(filas) {
-  const resultado = [];
-  for (const fila of filas || []) {
+  return Promise.all((filas || []).map(async (fila) => {
     const descriptor = descriptorDesdeGaleria(fila);
     const mediaResuelta = await noticiaMedia.resolver(descriptor);
-    resultado.push({
+    return {
       id: Number(fila.id),
       archivo: fila.archivo,
       epigrafe: fila.epigrafe || null,
@@ -934,9 +934,8 @@ async function firmarGaleria(filas) {
       alto: descriptor.alto,
       mime: descriptor.mime,
       variantes: mediaResuelta.variantes,
-    });
-  }
-  return resultado;
+    };
+  }));
 }
 
 // Las departamentales (y el resumen departamental_nombre) salen de noticia_departamental.
@@ -949,6 +948,35 @@ const CAMPOS_NOTICIA = `
 // ─────────────────────────────────────────────────────────────────────────────
 // PÚBLICO · Portada institucional (sin token)
 // ─────────────────────────────────────────────────────────────────────────────
+
+// Las cinco destacadas como máximo van primero. El resto completa las ocho
+// posiciones de la portada sin contar el archivo ni firmar dos veces una foto.
+async function leerPortada() {
+  const db = mysqlConnection.promise();
+  const [filas] = await db.query(
+    `SELECT ${CAMPOS_NOTICIA}
+     FROM noticia n
+     WHERE ${CONDICION_PUBLICA}
+     ORDER BY n.destacada DESC, ${ORDEN_FEED}
+     LIMIT ${MAX_NOTICIAS_DESTACADAS + 3}`
+  );
+  return firmarNoticias(db, filas);
+}
+
+// Sólo se comparte trabajo en curso. La respuesta no depende de la sesión ni
+// de filtros y la próxima lectura debe poder reflejar una baja inmediatamente.
+let portadaEnCurso;
+router.get("/noticias/publicas/portada", async (_req, res) => {
+  try {
+    portadaEnCurso ??= leerPortada().finally(() => { portadaEnCurso = undefined; });
+    const notas = await portadaEnCurso;
+    habilitarCachePublica(res);
+    await enviarJsonPublico(res, notas);
+  } catch (error) {
+    console.error("Error al obtener la portada de noticias:", error?.code || error?.name);
+    res.status(500).json("Error al obtener las noticias");
+  }
+});
 
 router.get("/noticias/publicas", async (req, res) => {
   try {
@@ -1001,7 +1029,7 @@ router.get("/noticias/publicas", async (req, res) => {
 
     const results = await firmarNoticias(db, filas);
     habilitarCachePublica(res);
-    res.status(200).json({ results, totalItems, page, pageSize });
+    await enviarJsonPublico(res, { results, totalItems, page, pageSize });
   } catch (error) {
     console.error("Error al obtener las noticias públicas:", error);
     res.status(500).json("Error al obtener las noticias");
@@ -1020,7 +1048,7 @@ router.get("/noticias/publicas/destacadas", async (req, res) => {
     );
     const destacadas = await firmarNoticias(db, filas);
     habilitarCachePublica(res);
-    res.status(200).json(destacadas);
+    await enviarJsonPublico(res, destacadas);
   } catch (error) {
     console.error("Error al obtener las noticias destacadas:", error);
     res.status(500).json("Error al obtener las noticias destacadas");
@@ -1049,7 +1077,7 @@ router.get("/noticias/publicas/filtros", async (req, res) => {
        ORDER BY d.nombre ASC`
     );
     habilitarCachePublica(res);
-    res.status(200).json({
+    await enviarJsonPublico(res, {
       categorias: categorias.map((fila) => ({ categoria: fila.categoria, total: Number(fila.total) })),
       departamentales: departamentales.map((fila) => ({ id: Number(fila.id), nombre: fila.nombre, total: Number(fila.total) })),
     });
@@ -1074,16 +1102,19 @@ router.get("/noticias/publicas/:id(\\d+)", async (req, res) => {
     );
     if (filas.length === 0) return res.status(404).json("Noticia no encontrada");
 
-    const [galeria] = await db.query(SQL_GALERIA_NOTICIA, [noticiaId]);
-
-    const [relacionadasFilas] = await db.query(
-      `SELECT ${CAMPOS_NOTICIA}
-       FROM noticia n
-       WHERE ${CONDICION_PUBLICA} AND n.id <> ? AND n.categoria = ?
-       ORDER BY ${ORDEN_FEED}
-       LIMIT 3`,
-      [noticiaId, filas[0].categoria]
-    );
+    // El lector nuevo ya pide su propia lista paginada. Por defecto se
+    // conservan las tres relacionadas para clientes anteriores.
+    const [[galeria], [relacionadasFilas]] = await Promise.all([
+      db.query(SQL_GALERIA_NOTICIA, [noticiaId]),
+      req.query?.relacionadas === "0" ? [[]] : db.query(
+        `SELECT ${CAMPOS_NOTICIA}
+         FROM noticia n
+         WHERE ${CONDICION_PUBLICA} AND n.id <> ? AND n.categoria = ?
+         ORDER BY ${ORDEN_FEED}
+         LIMIT 3`,
+        [noticiaId, filas[0].categoria]
+      ),
+    ]);
 
     // Una sola consulta para las departamentales de la noticia y de sus relacionadas.
     const departamentalesPorNoticia = await cargarDepartamentalesDeNoticias(db, [filas[0], ...relacionadasFilas]);
@@ -1094,7 +1125,7 @@ router.get("/noticias/publicas/:id(\\d+)", async (req, res) => {
     );
 
     habilitarCachePublica(res);
-    res.status(200).json(noticia);
+    await enviarJsonPublico(res, noticia);
   } catch (error) {
     console.error("Error al obtener la noticia:", error);
     res.status(500).json("Error al obtener la noticia");

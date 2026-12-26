@@ -18,7 +18,7 @@ const { ErrorRestriccionCuenta, cuerpoRestriccion } = require("../security/restr
 const { tieneAreaTurismo, normalizarIdPositivo } = require("../services/turismo-catalogo");
 const { crearEventoInvalidacionHold } = require("../services/turismo-reserva-holds");
 const { registrarErrorRuta } = require("../services/errores");
-const { listarFirmasPendientes, responderFirma } = require("../services/reservas-firma");
+const { contarFirmasPendientes, listarFirmasPendientes, responderFirma } = require("../services/reservas-firma");
 
 const router = express.Router();
 
@@ -95,6 +95,10 @@ router.get("/reservas/firmas-pendientes", verifyToken, async (req, res) => {
     const actor = actorDe(req);
     if (actor.rol !== "afiliado" || !tieneAreaTurismo(actor)) {
       return res.status(403).json({ success: false, message: "No autorizado", codigo: "FIRMA_NO_AUTORIZADA" });
+    }
+    if (req.query.soloCantidad === "1") {
+      const cantidad = await contarFirmasPendientes(mysqlConnection.promise(), actor.id);
+      return res.json({ cantidad });
     }
     const reservas = await listarFirmasPendientes(mysqlConnection.promise(), actor.id);
     return res.json({ reservas });

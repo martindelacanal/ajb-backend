@@ -151,7 +151,7 @@ const {
   resumenResultado,
 } = require("../services/usuarios-datos");
 const {
-  contarPendientesEnSubconsulta: contarCambiosFamiliaresPendientes,
+  consultarConCambiosOpcionales,
   cuerpoErrorCambio,
   extraerDatosSolicitados,
   obtenerCambiosPendientesPorPersona,
@@ -3197,10 +3197,8 @@ router.get("/notificaciones", verifyToken, async (req, res) => {
     }
     const offset = (pagina - 1) * limite;
 
-    const condiciones = ["n.usuario_id = ?"];
-    const params = [usuarioId];
-    const condicionesVisibilidad = [];
-    const paramsVisibilidad = [];
+    const condicionesVisibilidad = ["n.usuario_id = ?"];
+    const paramsVisibilidad = [usuarioId];
 
     const modulosOcultos = cabecera.rol === "admin" ? [] : ["traslados"];
     if (cabecera.rol === "afiliado") {
@@ -3213,16 +3211,11 @@ router.get("/notificaciones", verifyToken, async (req, res) => {
       condicionesVisibilidad.push(`NOT ${condicionOculta.sql}`);
       paramsVisibilidad.push(...condicionOculta.params);
     }
-    if (condicionesVisibilidad.length > 0) {
-      condiciones.push(...condicionesVisibilidad);
-      params.push(...paramsVisibilidad);
-    }
+    const condiciones = [...condicionesVisibilidad];
+    const params = [...paramsVisibilidad];
 
     const leidaParam = primerValorQuery(req.query.leida);
-    if (leidaParam === "0" || leidaParam === "1") {
-      condiciones.push("n.leida = ?");
-      params.push(Number(leidaParam));
-    } else if (leidaParam !== undefined) {
+    if (leidaParam !== undefined && leidaParam !== "0" && leidaParam !== "1") {
       return res.status(400).json("El filtro de lectura es inválido");
     }
 
@@ -3265,7 +3258,10 @@ router.get("/notificaciones", verifyToken, async (req, res) => {
       params.push(`${hastaParam} 00:00:00`);
     }
 
-    const where = condiciones.join(" AND ");
+    const whereBusqueda = condiciones.join(" AND ");
+    const hayBusqueda = condiciones.length > condicionesVisibilidad.length;
+    const whereLista = leidaParam === undefined ? whereBusqueda : `${whereBusqueda} AND n.leida = ?`;
+    const paramsLista = leidaParam === undefined ? params : [...params, Number(leidaParam)];
     const db = mysqlConnection.promise();
 
     const [rows] = await db.query(
@@ -3279,14 +3275,15 @@ router.get("/notificaciones", verifyToken, async (req, res) => {
           n.fecha_creacion,
           n.fecha_lectura,
           CAST(n.payload AS CHAR) AS payload,
-          sar.estado AS adjudicacion_estado
+          (SELECT sar.estado FROM sorteo_adjudicacion_respuesta sar
+            WHERE sar.notificacion_id = n.id AND sar.usuario_id = n.usuario_id
+            ORDER BY sar.id DESC LIMIT 1) AS adjudicacion_estado
         FROM notificacion n
-        LEFT JOIN sorteo_adjudicacion_respuesta sar ON sar.notificacion_id = n.id
-        WHERE ${where}
+        WHERE ${whereLista}
         ORDER BY n.fecha_creacion DESC, n.id DESC
         LIMIT ? OFFSET ?
       `,
-      [...params, limite, offset]
+      [...paramsLista, limite, offset]
     );
 
     const notificaciones = rows.map(row => ({
@@ -3301,21 +3298,38 @@ router.get("/notificaciones", verifyToken, async (req, res) => {
       adjudicacion_estado: row.adjudicacion_estado || null
     }));
 
-    const [totalRows] = await db.query(
-      `SELECT COUNT(*) AS total FROM notificacion n WHERE ${where}`,
-      params
-    );
-    const total = Number(totalRows?.[0]?.total || 0);
-
-    const whereNoLeidas = ["n.usuario_id = ?", "n.leida = 0", ...condicionesVisibilidad].join(" AND ");
-    const [countRows] = await db.query(
-      `SELECT COUNT(*) AS total FROM notificacion n WHERE ${whereNoLeidas}`,
-      [usuarioId, ...paramsVisibilidad]
-    );
+    // La campana necesita las no leídas globales. La bandeja también necesita
+    // las de la búsqueda, independientemente de la pestaña de lectura activa.
+    let total, noLeidas, noLeidasFiltradas;
+    if (!hayBusqueda && leidaParam !== "1" && pagina === 1 && rows.length < limite) {
+      // La primera página ya contiene todas las no leídas visibles.
+      total = rows.length;
+      noLeidas = notificaciones.filter((n) => !n.leida).length;
+      noLeidasFiltradas = noLeidas;
+    } else {
+      // Sin búsqueda, ambos contadores coinciden. Con búsqueda, el global
+      // mantiene su filtro indexable por usuario y lectura, sin repetir los LIKE.
+      const globalSql = hayBusqueda
+        ? `, (SELECT COUNT(*) FROM notificacion n WHERE ${condicionesVisibilidad.join(" AND ")} AND n.leida = 0) AS no_leidas`
+        : "";
+      const totalSql = leidaParam === "1" ? "COUNT(CASE WHEN n.leida = 1 THEN 1 END)" : "COUNT(*)";
+      const [cuentas] = await db.query(
+        `SELECT ${totalSql} AS total,
+                COUNT(CASE WHEN n.leida = 0 THEN 1 END) AS no_leidas_filtradas
+                ${globalSql}
+           FROM notificacion n
+          WHERE ${whereBusqueda}${leidaParam === "0" ? " AND n.leida = 0" : ""}`,
+        hayBusqueda ? [...paramsVisibilidad, ...params] : params
+      );
+      total = Number(cuentas[0].total);
+      noLeidasFiltradas = Number(cuentas[0].no_leidas_filtradas);
+      noLeidas = hayBusqueda ? Number(cuentas[0].no_leidas) : noLeidasFiltradas;
+    }
 
     res.status(200).json({
       notificaciones,
-      no_leidas: Number(countRows?.[0]?.total || 0),
+      no_leidas: noLeidas,
+      no_leidas_filtradas: noLeidasFiltradas,
       total,
       pagina,
       paginas: Math.max(1, Math.ceil(total / limite)),
@@ -3324,7 +3338,7 @@ router.get("/notificaciones", verifyToken, async (req, res) => {
   } catch (error) {
     registrarErrorRuta(error);
     if (esErrorTemporadaAltaNoMigrada(error)) {
-      return res.status(200).json({ notificaciones: [], no_leidas: 0, total: 0, pagina: 1, paginas: 1, hay_mas: false });
+      return res.status(200).json({ notificaciones: [], no_leidas: 0, no_leidas_filtradas: 0, total: 0, pagina: 1, paginas: 1, hay_mas: false });
     }
     res.status(500).json("Error al obtener notificaciones");
   }
@@ -14509,17 +14523,15 @@ router.get("/mis-gestiones/catalogos", verifyToken, async (req, res) => {
   if (cabecera.rol !== "afiliado") return res.status(401).json("No autorizado");
   try {
     const db = mysqlConnection.promise();
-    const [estadosTurismo] = tieneModuloTurismo(cabecera)
-      ? await db.query(
+    const [[estadosTurismo], [estadosCoseguro], [estadosBeneficios]] = await Promise.all([
+      tieneModuloTurismo(cabecera) ? db.query(
         `SELECT er.id, er.nombre FROM estado_reserva er
          WHERE EXISTS (SELECT 1 FROM reserva r
            WHERE r.usuario_id = ? AND r.estado_reserva_id = er.id)
          ORDER BY er.id`,
         [cabecera.id]
-      )
-      : [[]];
-    const [estadosCoseguro] = tieneModuloCoseguro(cabecera)
-      ? await db.query(
+      ) : [[]],
+      tieneModuloCoseguro(cabecera) ? db.query(
         `SELECT e.id, COALESCE(e.nombre_afiliado, e.nombre) AS nombre, e.color, e.color_texto
          FROM coseguro_estado e
          WHERE e.id <> ? AND EXISTS (SELECT 1 FROM coseguro_solicitud cs
@@ -14527,16 +14539,16 @@ router.get("/mis-gestiones/catalogos", verifyToken, async (req, res) => {
              AND CASE WHEN cs.estado_id = ? THEN ? ELSE cs.estado_id END = e.id)
          ORDER BY e.id`,
         [COSEGURO_ESTADO_EXPORTADO, cabecera.id, COSEGURO_ESTADO_EXPORTADO, COSEGURO_ESTADO_PENDIENTE_ACREDITACION]
-      )
-      : [[]];
-    const [estadosBeneficios] = await db.query(
-      `SELECT be.id, be.nombre, be.color, be.color_texto FROM beneficio_inscripcion_estado be
-       WHERE EXISTS (SELECT 1 FROM beneficio_inscripcion bi
-         INNER JOIN beneficio b ON b.id = bi.beneficio_id
-         WHERE bi.usuario_id = ? AND bi.eliminado = 0 AND bi.estado_id = be.id)
-       ORDER BY be.orden`,
-      [cabecera.id]
-    );
+      ) : [[]],
+      db.query(
+        `SELECT be.id, be.nombre, be.color, be.color_texto FROM beneficio_inscripcion_estado be
+         WHERE EXISTS (SELECT 1 FROM beneficio_inscripcion bi
+           INNER JOIN beneficio b ON b.id = bi.beneficio_id
+           WHERE bi.usuario_id = ? AND bi.eliminado = 0 AND bi.estado_id = be.id)
+         ORDER BY be.orden`,
+        [cabecera.id]
+      ),
+    ]);
     res.json({
       estados_turismo: estadosTurismo.map((estado) => ({
         ...estado,
@@ -14572,10 +14584,12 @@ router.get("/mis-gestiones", verifyToken, async (req, res) => {
     };
     // "codigo" ordena como se lee el ID en pantalla: primero el prefijo
     // (B-, C-, T-, TR-) y después el número, los dos en la dirección pedida.
+    const columna = Object.hasOwn(COLUMNAS_ORDEN_GESTIONES, req.query.orderBy)
+      ? COLUMNAS_ORDEN_GESTIONES[req.query.orderBy] : "g.fecha_creacion";
     const ordenGestionesSql =
       req.query.orderBy === "codigo"
         ? `SUBSTRING_INDEX(g.codigo, '-', 1) ${orderType}, g.id ${orderType}`
-        : `${COLUMNAS_ORDEN_GESTIONES[req.query.orderBy] || "g.fecha_creacion"} ${orderType}`;
+        : `${columna} ${orderType}`;
 
     const puedeVerSalud = puedeVerDatosSaludReserva(cabecera);
     const esPorSaludTurismoSql = puedeVerSalud ? "r.es_por_salud" : "0";
@@ -14825,41 +14839,48 @@ router.get("/mis-gestiones", verifyToken, async (req, res) => {
       condiciones.push(`(${ramas.join(" OR ")})`);
     }
 
-    const esFechaValida = (valor) => /^\d{4}-\d{2}-\d{2}$/.test(String(valor || ""));
-    if (esFechaValida(req.query.fecha_desde)) {
-      condiciones.push("DATE(g.fecha_creacion) >= ?");
-      params.push(req.query.fecha_desde);
+    const desde = normalizarFechaCivil(req.query.fecha_desde);
+    const hasta = normalizarFechaCivil(req.query.fecha_hasta);
+    if ((req.query.fecha_desde && !desde) || (req.query.fecha_hasta && !hasta) || (desde && hasta && desde > hasta)) {
+      return res.status(400).json("El rango de fechas es inválido");
     }
-    if (esFechaValida(req.query.fecha_hasta)) {
-      condiciones.push("DATE(g.fecha_creacion) <= ?");
-      params.push(req.query.fecha_hasta);
+    if (desde) {
+      condiciones.push("g.fecha_creacion >= ?");
+      params.push(desde);
+    }
+    if (hasta) {
+      condiciones.push("g.fecha_creacion < DATE_ADD(?, INTERVAL 1 DAY)");
+      params.push(hasta);
     }
 
     const whereComun = condiciones.length > 0 ? `WHERE ${condiciones.join(" AND ")}` : "";
+    const tipos = ["turismo", "coseguro", "traslado", "beneficio", "kit"];
+    const tipo = tipos.includes(req.query.tipo) ? req.query.tipo : null;
+    const orden = `${ordenGestionesSql}, g.fecha_creacion DESC, g.tipo ASC, g.id DESC`;
+    const totalesSql = tipos.map((modulo) =>
+      `COUNT(CASE WHEN g.tipo = '${modulo}' THEN 1 END) AS total_${modulo}`).join(", ");
 
-    // Contadores por módulo (para los chips "Turismo" / "Coseguro médico")
-    const [conteoRows] = await db.query(
-      `SELECT g.tipo, COUNT(*) AS total FROM (${unionSql}) g ${whereComun} GROUP BY g.tipo`,
-      [...unionParams, ...params]
-    );
-    const conteos = { turismo: 0, coseguro: 0, traslado: 0, beneficio: 0, kit: 0 };
-    conteoRows.forEach((row) => (conteos[row.tipo] = Number(row.total)));
-
-    const tipo = ["turismo", "coseguro", "traslado", "beneficio", "kit"].includes(req.query.tipo) ? req.query.tipo : null;
-    const totalItems = tipo ? conteos[tipo] : conteos.turismo + conteos.coseguro + conteos.traslado + conteos.beneficio + conteos.kit;
-
-    const condicionesFinal = tipo ? [...condiciones, "g.tipo = ?"] : condiciones;
-    const paramsFinal = tipo ? [...params, tipo] : params;
-    const where = condicionesFinal.length > 0 ? `WHERE ${condicionesFinal.join(" AND ")}` : "";
-
+    // MySQL materializa el UNION ALL una sola vez. Los contadores usan los
+    // filtros comunes y sólo la página lleva el filtro de la pestaña. El LEFT
+    // JOIN conserva los totales aunque la página pedida no tenga filas.
     const [rows] = await db.query(
-      `SELECT g.* FROM (${unionSql}) g ${where}
-       ORDER BY ${ordenGestionesSql}, g.fecha_creacion DESC, g.tipo ASC, g.id DESC
-       LIMIT ? OFFSET ?`,
-      [...unionParams, ...paramsFinal, pageSize, (page - 1) * pageSize]
+      `WITH gestiones AS (${unionSql}),
+       filtradas AS (SELECT g.* FROM gestiones g ${whereComun}),
+       conteos AS (SELECT ${totalesSql} FROM filtradas g),
+       pagina AS (
+         SELECT g.* FROM filtradas g ${tipo ? "WHERE g.tipo = ?" : ""}
+         ORDER BY ${orden}
+         LIMIT ? OFFSET ?
+       )
+       SELECT g.*, c.* FROM conteos c LEFT JOIN pagina g ON TRUE
+       ORDER BY ${orden}`,
+      [...unionParams, ...params, ...(tipo ? [tipo] : []), pageSize, (page - 1) * pageSize]
     );
 
-    const results = rows.map((row) => {
+    const conteos = Object.fromEntries(tipos.map((modulo) => [modulo, Number(rows[0]?.[`total_${modulo}`] || 0)]));
+    const totalItems = tipo ? conteos[tipo] : Object.values(conteos).reduce((suma, n) => suma + n, 0);
+    const results = rows.filter((fila) => fila.id != null).map((fila) => {
+      const { total_turismo, total_coseguro, total_traslado, total_beneficio, total_kit, ...row } = fila;
       if (row.tipo === "turismo") {
         const colores = COLORES_ESTADO_RESERVA[row.estado] || COLOR_ESTADO_GESTION_DEFECTO;
         return { ...row, estado_color: colores.color, estado_color_texto: colores.color_texto };
@@ -14902,7 +14923,7 @@ router.post("/tabla/acompaniantes", verifyToken, async (req, res) => {
     viajes_compartidos: "base.viajes_compartidos",
     fecha_creacion: "base.fecha_creacion_orden",
   };
-  const orderBy = ordenColumnas[req.query.orderBy] ? req.query.orderBy : "fecha_creacion";
+  const orderBy = Object.hasOwn(ordenColumnas, req.query.orderBy) ? req.query.orderBy : "fecha_creacion";
   const orderType = ["asc", "desc"].includes(req.query.orderType) ? req.query.orderType : "desc";
 
   const filtros = req.body || {};
@@ -14928,6 +14949,23 @@ router.post("/tabla/acompaniantes", verifyToken, async (req, res) => {
   // por reservas compartidas sólo entra quien no integra el grupo de OTRO
   // afiliado (usuario_familiar_id NULL o el propio). Si no coincidieran, la
   // tabla listaría personas que después dan 403 PERSONA_FUERA_DEL_GRUPO.
+  // Partir de los dos índices de vínculo (usuario_familiar_id, rf.usuario_id),
+  // sin recorrer el padrón por cada página ni buscar viajes por cada fila.
+  // El grupo directo también incluye personas que nunca viajaron.
+  const viajesSql = `
+    SELECT grupo.persona_id, COUNT(DISTINCT grupo.reserva_id) AS viajes_compartidos,
+           MAX(r.fecha_inicio) AS ultimo_viaje_fecha
+      FROM (
+        SELECT familiar.id AS persona_id, NULL AS reserva_id
+          FROM usuario familiar WHERE familiar.usuario_familiar_id = ?
+        UNION ALL
+        SELECT rf.usuario_id, rf.reserva_id
+          FROM reserva_familiar propia
+          INNER JOIN reserva_familiar rf ON rf.reserva_id = propia.reserva_id
+         WHERE propia.usuario_id = ?
+      ) grupo
+      LEFT JOIN reserva r ON r.id = grupo.reserva_id
+     GROUP BY grupo.persona_id`;
   const baseQuery = `
     SELECT
       u.id,
@@ -14943,18 +14981,12 @@ router.post("/tabla/acompaniantes", verifyToken, async (req, res) => {
       tp.nombre AS tipo_persona,
       CASE WHEN u.usuario_familiar_id = ? AND u.es_familiar = 'S' THEN 'FAMILIAR' ELSE 'ACOMPANIANTE' END AS vinculo,
       (u.password IS NOT NULL OR (u.email IS NOT NULL AND u.email <> '')) AS tiene_usuario,
-      (SELECT COUNT(DISTINCT rf.reserva_id)
-         FROM reserva_familiar rf
-        WHERE rf.usuario_id = u.id
-          AND rf.reserva_id IN (SELECT rf2.reserva_id FROM reserva_familiar rf2 WHERE rf2.usuario_id = ?)) AS viajes_compartidos,
-      (SELECT MAX(r.fecha_inicio)
-         FROM reserva r
-        INNER JOIN reserva_familiar rf3 ON rf3.reserva_id = r.id
-        WHERE rf3.usuario_id = u.id
-          AND r.id IN (SELECT rf4.reserva_id FROM reserva_familiar rf4 WHERE rf4.usuario_id = ?)) AS ultimo_viaje_fecha,
+      v.viajes_compartidos,
+      v.ultimo_viaje_fecha,
       DATE_FORMAT(u.fecha_creacion, '%d/%m/%Y') AS fecha_creacion,
       u.fecha_creacion AS fecha_creacion_orden
-    FROM usuario u
+    FROM viajes v
+    INNER JOIN usuario u ON u.id = v.persona_id
     LEFT JOIN parentesco p ON u.parentesco_id = p.id
     LEFT JOIN tipo_persona tp ON u.tipo_persona_id = tp.id
     WHERE u.id <> ?
@@ -14967,17 +14999,13 @@ router.post("/tabla/acompaniantes", verifyToken, async (req, res) => {
             (u.usuario_familiar_id = ? AND (u.es_familiar IS NULL OR u.es_familiar = 'N'))
             OR (
               (u.usuario_familiar_id IS NULL OR u.usuario_familiar_id = ?)
-              AND u.id IN (
-                SELECT rf5.usuario_id
-                FROM reserva_familiar rf5
-                WHERE rf5.reserva_id IN (SELECT rf6.reserva_id FROM reserva_familiar rf6 WHERE rf6.usuario_id = ?)
-              )
+              AND v.viajes_compartidos > 0
             )
           )
         )
       )
   `;
-  const baseParams = Array(8).fill(usuarioId);
+  const baseParams = Array(7).fill(usuarioId);
 
   const condiciones = [];
   const paramsFiltro = [];
@@ -15019,32 +15047,38 @@ router.post("/tabla/acompaniantes", verifyToken, async (req, res) => {
   try {
     const db = mysqlConnection.promise();
 
-    const [rows] = await db.query(
-      `SELECT base.* FROM (${baseQuery}) base
-       ${whereFiltros}
-       ORDER BY ${ordenColumnas[orderBy]} ${orderType}, base.apellido ASC, base.nombre ASC, base.id DESC
-       LIMIT ${start}, ${resultsPerPage}`,
-      [...baseParams, ...paramsFiltro]
-    );
-
-    const [countRows] = await db.query(
-      `SELECT COUNT(*) AS count FROM (${baseQuery}) base ${whereFiltros}`,
-      [...baseParams, ...paramsFiltro]
-    );
-
-    // Stats del universo completo (sin filtros): alimentan chips y tarjetas.
-    const [statsRows] = await db.query(
-      `SELECT
-         COUNT(*) AS total,
-         COALESCE(SUM(base.vinculo = 'FAMILIAR'), 0) AS familiares,
-         COALESCE(SUM(base.vinculo = 'ACOMPANIANTE'), 0) AS acompaniantes,
-         COALESCE(SUM(base.vinculo = 'FAMILIAR' AND base.documento IS NOT NULL AND base.documento > 0), 0) AS listos_coseguro
-       FROM (${baseQuery}) base`,
-      baseParams
-    );
-    // Pedidos de cambio de datos en revisión (services/familiares-cambios.js).
-    const cambiosPendientes = await obtenerCambiosPendientesPorPersona(db, rows.map((row) => row.id));
-    const pendientesUniverso = await contarCambiosFamiliaresPendientes(db, baseQuery, baseParams);
+    const orden = `${ordenColumnas[orderBy]} ${orderType}, base.apellido ASC, base.nombre ASC, base.id DESC`;
+    // viajes se agrupa una sola vez. El resumen abarca al grupo completo,
+    // aunque no haya filas en la página o ninguna supere los filtros.
+    // uq_fcs_pendiente_persona garantiza una sola solicitud por persona.
+    const [filas] = await consultarConCambiosOpcionales((conCambios) => db.query(
+      `WITH viajes AS (${viajesSql}),
+       personas AS (${baseQuery}),
+       filtradas AS (SELECT base.* FROM personas base ${whereFiltros}),
+       resumen AS (
+         SELECT COUNT(*) AS total,
+                ${whereFiltros ? "(SELECT COUNT(*) FROM filtradas)" : "COUNT(*)"} AS total_filtrado,
+                COALESCE(SUM(base.vinculo = 'FAMILIAR'), 0) AS familiares,
+                COALESCE(SUM(base.vinculo = 'ACOMPANIANTE'), 0) AS acompaniantes,
+                COALESCE(SUM(base.vinculo = 'FAMILIAR' AND base.documento IS NOT NULL AND base.documento > 0), 0) AS listos_coseguro,
+                ${conCambios ? "COUNT(fcs.pendiente_persona)" : "0"} AS pendientes
+           FROM personas base
+           ${conCambios ? "LEFT JOIN familiar_cambio_solicitud fcs ON fcs.pendiente_persona = base.id" : ""}
+       ),
+       pagina AS (
+         SELECT base.* FROM filtradas base
+         ORDER BY ${orden}
+         LIMIT ? OFFSET ?
+       )
+       SELECT base.*, resumen.* FROM resumen LEFT JOIN pagina base ON TRUE
+       ORDER BY ${orden}`,
+      [...baseParams, ...paramsFiltro, resultsPerPage, start]
+    ));
+    const stats = filas[0];
+    const rows = filas.filter((fila) => fila.id != null);
+    const cambiosPendientes = Number(stats.pendientes) > 0
+      ? await obtenerCambiosPendientesPorPersona(db, rows.map((row) => row.id))
+      : new Map();
 
     const formatearFecha = (fecha) => {
       if (!fecha) return null;
@@ -15054,7 +15088,7 @@ router.post("/tabla/acompaniantes", verifyToken, async (req, res) => {
       return `${dia}/${mes}/${anio}`;
     };
 
-    const numOfResults = countRows[0].count;
+    const numOfResults = Number(stats.total_filtrado);
 
     res.json({
       results: rows.map((row) => ({
@@ -15082,11 +15116,11 @@ router.post("/tabla/acompaniantes", verifyToken, async (req, res) => {
       orderBy,
       orderType,
       stats: {
-        total: Number(statsRows[0].total) || 0,
-        familiares: Number(statsRows[0].familiares) || 0,
-        acompaniantes: Number(statsRows[0].acompaniantes) || 0,
-        listos_coseguro: Number(statsRows[0].listos_coseguro) || 0,
-        pendientes: pendientesUniverso,
+        total: Number(stats.total) || 0,
+        familiares: Number(stats.familiares) || 0,
+        acompaniantes: Number(stats.acompaniantes) || 0,
+        listos_coseguro: Number(stats.listos_coseguro) || 0,
+        pendientes: Number(stats.pendientes) || 0,
       },
     });
   } catch (error) {
@@ -19268,6 +19302,21 @@ router.get("/configuracion/usuario/:id?", verifyToken, async (req, res) => {
     }
 
     const db = mysqlConnection.promise();
+    // La cabecera de Mi AJB sólo necesita la foto de la cuenta autenticada.
+    // Esta variante nunca acepta un id en la ruta, tampoco para el staff.
+    if (req.query.soloFoto === "1") {
+      if (req.params.id || !esPropio) {
+        return res.status(403).json({ success: false, message: "Sólo se permite consultar la foto propia" });
+      }
+      const [[perfil]] = await db.query("SELECT foto_archivo FROM usuario WHERE id = ?", [userId]);
+      if (!perfil) return res.status(404).json({ success: false, message: "Usuario no encontrado" });
+      res.set("Cache-Control", "no-store");
+      return res.status(200).json({
+        success: true,
+        data: { foto_data: await fotoCredencialDataUri(perfil.foto_archivo) }
+      });
+    }
+
     let objetivo;
     try {
       objetivo = await cargarUsuarioObjetivo(db, userId, { actor: cabecera });
@@ -19351,18 +19400,7 @@ router.get("/configuracion/usuario/:id?", verifyToken, async (req, res) => {
 
     // Si tiene foto, prepararla para envío (como base64 o URL)
     if (usuarioData.foto_archivo) {
-      try {
-        const fotoObject = await getObjectBufferFromS3(usuarioData.foto_archivo);
-        if (fotoObject?.buffer) {
-          const fotoBase64 = fotoObject.buffer.toString("base64");
-          usuarioData.foto_data = `data:${fotoObject.contentType};base64,${fotoBase64}`;
-        } else {
-          usuarioData.foto_data = null;
-        }
-      } catch (readError) {
-        console.error("Error leyendo foto desde S3:", readError);
-        usuarioData.foto_data = null;
-      }
+      usuarioData.foto_data = await fotoCredencialDataUri(usuarioData.foto_archivo);
     }
 
     res.status(200).json({

@@ -14,6 +14,7 @@ const { getSignedUrl } = require("@aws-sdk/s3-request-presigner");
 
 const mysqlConnection = require("../connection/connection");
 const { registrarErrorRuta } = require("../services/errores");
+const { enviarJsonPublico } = require("../services/json-publico");
 const { CONDICION_BENEFICIO_EDUCATIVO } = require("../services/beneficios-educacion");
 const { construirCatalogoServicioSql, normalizarIdPositivo } = require("../services/turismo-catalogo");
 const {
@@ -188,7 +189,7 @@ router.get("/publico/turismo", async (_req, res) => {
     )));
 
     habilitarCachePublica(res);
-    res.status(200).json({
+    await enviarJsonPublico(res, {
       servicios: serviciosSalida,
       convenios: conveniosSalida,
       lugares: lugares.map((fila) => fila.lugar),
@@ -218,7 +219,7 @@ router.get("/publico/turismo/placas", async (_req, res) => {
       mapearPlacaPublica(fila, await firmarSeguro(fila.imagen_archivo))
     )));
     habilitarCachePublica(res);
-    res.status(200).json(placas);
+    await enviarJsonPublico(res, placas);
   } catch (error) {
     registrarErrorRuta(error, "publico:turismo-placas");
     res.status(500).json("Error al obtener las ofertas de turismo");
@@ -231,10 +232,11 @@ router.get("/publico/turismo/placas", async (_req, res) => {
 router.get("/publico/salud", async (_req, res) => {
   try {
     const db = mysqlConnection.promise();
-    const tipos = await obtenerTiposReintegro(db);
-    const alojamientoSalud = await obtenerAlojamientoSalud(db);
+    const [tipos, alojamientoSalud] = await Promise.all([
+      obtenerTiposReintegro(db), obtenerAlojamientoSalud(db),
+    ]);
     habilitarCachePublica(res);
-    res.status(200).json({ tipos, alojamiento_salud: alojamientoSalud });
+    await enviarJsonPublico(res, { tipos, alojamiento_salud: alojamientoSalud });
   } catch (error) {
     registrarErrorRuta(error, "publico:salud");
     res.status(500).json("Error al obtener la información de salud");
@@ -253,10 +255,11 @@ router.get("/publico/subsidios", async (_req, res) => {
         WHERE ${CONDICION_VIAJE_PUBLICO}
         ORDER BY dr.orden ASC, dr.nombre ASC`
     );
-    const obsequios = await obtenerTiposReintegro(db, { soloSubsidios: true });
-    const alojamientoSalud = await obtenerAlojamientoSalud(db);
+    const [obsequios, alojamientoSalud] = await Promise.all([
+      obtenerTiposReintegro(db, { soloSubsidios: true }), obtenerAlojamientoSalud(db),
+    ]);
     habilitarCachePublica(res);
-    res.status(200).json({
+    await enviarJsonPublico(res, {
       viajes: viajes.map(mapearViajePublico),
       obsequios,
       alojamiento_salud: alojamientoSalud,
@@ -297,7 +300,9 @@ router.get("/publico/beneficios", async (req, res) => {
     const [filas] = await db.query(
       `SELECT b.id, b.nombre, b.rubro_id, r.nombre AS rubro_nombre, b.descripcion_corta, b.promocion_html,
               b.logo_archivo, b.sitio_web, b.sitio_web_visible, b.fecha_vigencia_hasta, b.cupo_maximo,
-              b.alcance_todas, b.mostrar_mapa
+              b.alcance_todas, b.mostrar_mapa,
+              (SELECT bi.archivo FROM beneficio_imagen bi
+                WHERE bi.beneficio_id = b.id ORDER BY bi.orden, bi.id LIMIT 1) AS primera_imagen
          FROM beneficio b
          INNER JOIN beneficio_rubro r ON r.id = b.rubro_id
         WHERE ${condiciones.join(" AND ")}
@@ -307,18 +312,9 @@ router.get("/publico/beneficios", async (req, res) => {
     );
 
     const ids = filas.map((fila) => Number(fila.id));
-    let imagenesPorBeneficio = new Map();
     let departamentalesPorBeneficio = new Map();
     let sucursalesPorBeneficio = new Map();
     if (ids.length > 0) {
-      const [imagenes] = await db.query(
-        `SELECT beneficio_id, archivo FROM beneficio_imagen
-          WHERE beneficio_id IN (${marcadores(ids)})
-          ORDER BY beneficio_id, orden, id`,
-        ids
-      );
-      imagenesPorBeneficio = agruparPor(imagenes, "beneficio_id");
-
       const idsSegmentados = filas.filter((fila) => Number(fila.alcance_todas) !== 1).map((fila) => Number(fila.id));
       if (idsSegmentados.length > 0) {
         const [departamentales] = await db.query(
@@ -347,13 +343,12 @@ router.get("/publico/beneficios", async (req, res) => {
 
     const results = await Promise.all(filas.map(async (fila) => {
       const id = Number(fila.id);
-      const primeraImagen = (imagenesPorBeneficio.get(id) || [])[0];
       const sucursales = await Promise.all((sucursalesPorBeneficio.get(id) || []).map(async (sucursal) => ({
         ...sucursal,
         imagen_url: await firmarSeguro(sucursal.imagen_archivo),
       })));
       return mapearBeneficioPublico(fila, {
-        imagenUrl: await firmarSeguro(primeraImagen?.archivo),
+        imagenUrl: await firmarSeguro(fila.primera_imagen),
         logoUrl: await firmarSeguro(fila.logo_archivo),
         departamentales: (departamentalesPorBeneficio.get(id) || []).map((dep) => dep.nombre),
         sucursales,
@@ -370,7 +365,7 @@ router.get("/publico/beneficios", async (req, res) => {
     );
 
     habilitarCachePublica(res);
-    res.status(200).json({ results, rubros: rubros.map(mapearRubroPublico) });
+    await enviarJsonPublico(res, { results, rubros: rubros.map(mapearRubroPublico) });
   } catch (error) {
     registrarErrorRuta(error, "publico:beneficios");
     res.status(500).json("Error al obtener los beneficios");
@@ -389,7 +384,7 @@ router.get("/publico/departamentales", async (_req, res) => {
         ORDER BY nombre COLLATE utf8mb4_es_0900_ai_ci ASC`
     );
     habilitarCachePublica(res);
-    res.status(200).json(filas.map(mapearDepartamentalPublica));
+    await enviarJsonPublico(res, filas.map(mapearDepartamentalPublica));
   } catch (error) {
     registrarErrorRuta(error, "publico:departamentales");
     res.status(500).json("Error al obtener las departamentales");

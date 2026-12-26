@@ -1216,15 +1216,12 @@ test("el resumen oculta salud a afiliado sin Coseguro y departamental solo Turis
 
 test("Mis gestiones no proyecta ni une datos de salud con Coseguro apagado", async () => {
   setDatabaseHandler(async (sql) => {
-    if (/SELECT g\.tipo, COUNT\(\*\) AS total FROM \(/i.test(sql)) {
+    if (/WITH gestiones AS \(/i.test(sql)) {
       assert.doesNotMatch(sql, /r\.es_por_salud|rs\.estado|JOIN reserva_salud/i);
       assert.match(sql, /0 AS es_por_salud/);
       assert.match(sql, /NULL AS salud_estado/);
-      return [[{ tipo: "turismo", total: 1 }]];
-    }
-    if (/SELECT g\.\* FROM \(/i.test(sql)) {
-      assert.doesNotMatch(sql, /r\.es_por_salud|rs\.estado|JOIN reserva_salud/i);
       return [[{
+        total_turismo: 1,
         id: 77,
         tipo: "turismo",
         codigo: "T-77",
@@ -1252,13 +1249,49 @@ test("Mis gestiones no proyecta ni une datos de salud con Coseguro apagado", asy
   assert.equal(response.body.results[0].salud_estado, null);
 });
 
+test("Mis gestiones obtiene página y contadores en una sola consulta, incluso fuera de rango", async () => {
+  const totales = { total_turismo: "5", total_coseguro: "3", total_traslado: "0", total_beneficio: "4", total_kit: "2" };
+  const fila = { id: 8, tipo: "coseguro", codigo: "C-8", importe: "1200.00" };
+  const token = tokenFor({ id: 100, rol: "afiliado" });
+  for (const conFiltro of [true, false]) {
+    setDatabaseHandler(async (sql, params) => {
+      assert.equal((sql.match(/\?/g) || []).length, params.length);
+      assert.equal((sql.match(/FROM coseguro_solicitud cs/g) || []).length, 1);
+      assert.equal((sql.match(/FROM filtradas g/g) || []).length, 2);
+      assert.match(sql, /FROM conteos c LEFT JOIN pagina g ON TRUE/);
+      assert.match(sql, /g\.fecha_creacion >= \? AND g\.fecha_creacion < DATE_ADD\(\?, INTERVAL 1 DAY\)/);
+      assert.doesNotMatch(sql, /DATE\(g\.fecha_creacion\)/);
+      for (const columna of Object.keys(totales)) assert.ok(sql.includes("AS " + columna));
+      if (conFiltro) {
+        assert.match(sql, /pagina AS \(\s*SELECT g\.\* FROM filtradas g WHERE g\.tipo = \?/);
+        assert.deepEqual(params.slice(-5), ["2026-11-14", "2026-11-30", "kit", 10, 40]);
+        return [[{ ...totales, id: null, tipo: null }]];
+      }
+      assert.doesNotMatch(sql, /WHERE g\.tipo = \?/);
+      return [[{ ...totales, ...fila }]];
+    });
+    const url = "/api/mis-gestiones?fecha_desde=2026-11-14&fecha_hasta=2026-11-30" + (conFiltro ? "&tipo=kit&page=5" : "");
+    const { status, body } = await request(url, { token });
+    assert.equal(status, 200);
+    assert.equal(databaseCalls.filter(({ sql }) => !esConsultaAutorizacion(sql)).length, 1);
+    assert.deepEqual(body.conteos, { turismo: 5, coseguro: 3, traslado: 0, beneficio: 4, kit: 2 });
+    assert.equal(body.totalItems, conFiltro ? 2 : 14);
+    assert.deepEqual(body.results, conFiltro ? [] : [fila]);
+  }
+});
+
+test("Mis gestiones descarta rangos civiles inválidos antes de consultar", async () => {
+  const token = tokenFor({ id: 100, rol: "afiliado" });
+  setDatabaseHandler(async () => assert.fail("no debe consultar gestiones"));
+  for (const filtro of ["fecha_desde=2026-02-29", "fecha_desde=2026-11-30&fecha_hasta=2026-11-14"]) {
+    assert.equal((await request("/api/mis-gestiones?" + filtro, { token })).status, 400);
+  }
+});
+
 test("Mis gestiones ordena la columna ID por prefijo y número del código", async () => {
   const ordenes = [];
   setDatabaseHandler(async (sql) => {
-    if (/SELECT g\.tipo, COUNT\(\*\) AS total FROM \(/i.test(sql)) {
-      return [[{ tipo: "turismo", total: 0 }]];
-    }
-    if (/SELECT g\.\* FROM \(/i.test(sql)) {
+    if (/WITH gestiones AS \(/i.test(sql)) {
       ordenes.push([...sql.matchAll(/ORDER BY [^\n]+/g)].at(-1)[0].trim());
       return [[]];
     }
@@ -1330,9 +1363,8 @@ test("Mis gestiones devuelve icono y proveedor de Coseguro y permite buscarlo", 
     assert.match(sql, /t.icono AS tipo_icono/);
     assert.match(sql, /g.proveedor LIKE \?/);
     assert.equal(params.filter(p => p === "%Farmacia de prueba%").length, 14);
-    if (/SELECT g.tipo, COUNT\(\*\)/i.test(sql)) return [[{ tipo: "coseguro", total: 1 }]];
-    if (/SELECT g.\* FROM/i.test(sql)) {
-      return [[{ id: 5, tipo: "coseguro", codigo: "C-5", proveedor: "Farmacia de prueba", tipo_icono: "medication" }]];
+    if (/WITH gestiones AS \(/i.test(sql)) {
+      return [[{ id: 5, tipo: "coseguro", codigo: "C-5", proveedor: "Farmacia de prueba", tipo_icono: "medication", total_coseguro: 1 }]];
     }
     throw new Error(`Consulta inesperada: ${sql}`);
   });
@@ -1358,8 +1390,7 @@ test("Mis gestiones informa el precio neto guardado de Turismo, incluido sorteo 
     // recalcula el precio con tarifas actuales ni lo confunde con un saldo.
     assert.doesNotMatch(turismoSql, /monto_adicionales|monto_descuentos|recibo/);
     assert.deepEqual(params.slice(0, 2), [100, 1]);
-    if (/SELECT g.tipo, COUNT\(\*\)/i.test(sql)) return [[{ tipo: "turismo", total: gestiones.length }]];
-    if (/SELECT g.\* FROM/i.test(sql)) return [[...gestiones]];
+    if (/WITH gestiones AS \(/i.test(sql)) return [gestiones.map((fila) => ({ ...fila, total_turismo: gestiones.length }))];
     throw new Error(`Consulta inesperada: ${sql}`);
   });
 
@@ -1384,8 +1415,7 @@ test("Mis gestiones conserva el cero bonificado por salud y NULL cuando Turismo 
     // El precio bonificado persiste en reserva. No exige leer datos de
     // salud ni tener Coseguro habilitado para mostrar el importe propio.
     assert.doesNotMatch(sql, /LEFT JOIN reserva_salud/);
-    if (/SELECT g.tipo, COUNT\(\*\)/i.test(sql)) return [[{ tipo: "turismo", total: gestiones.length }]];
-    if (/SELECT g.\* FROM/i.test(sql)) return [[...gestiones]];
+    if (/WITH gestiones AS \(/i.test(sql)) return [gestiones.map((fila) => ({ ...fila, total_turismo: gestiones.length }))];
     throw new Error(`Consulta inesperada: ${sql}`);
   });
 
@@ -1470,14 +1500,15 @@ test("notificaciones excluye Traslados para departamental pero no para admin", a
           payload: "{}",
         }]];
       }
-      if (/SELECT COUNT\(\*\) AS total FROM notificacion n/i.test(sql)) {
-        return [[{ total: 1 }]];
-      }
       throw new Error(`Consulta inesperada: ${sql}`);
     });
 
     const response = await request("/api/notificaciones", { token: tokenFor(claims) });
     assert.equal(response.status, 200);
+    assert.equal(response.body.total, 1);
+    assert.equal(response.body.no_leidas, 1);
+    assert.equal(response.body.no_leidas_filtradas, 1);
+    assert.equal(response.body.hay_mas, false);
     return databaseCalls.filter(({ sql }) => /FROM notificacion n/i.test(sql));
   }
 
@@ -1486,17 +1517,73 @@ test("notificaciones excluye Traslados para departamental pero no para admin", a
     departamental_id: 7,
     area_turismo: 1,
   });
-  assert.equal(consultasDepartamental.length, 3);
+  assert.equal(consultasDepartamental.length, 1);
   for (const consulta of consultasDepartamental) {
     assert.match(consulta.sql, /NOT \(n\.tipo LIKE \?\)/i);
     assert.ok(consulta.params.includes("TRASLADO%"));
   }
 
   const consultasAdmin = await consultarComo({ rol: "admin" });
-  assert.equal(consultasAdmin.length, 3);
+  assert.equal(consultasAdmin.length, 1);
   for (const consulta of consultasAdmin) {
     assert.doesNotMatch(consulta.sql, /NOT \(n\.tipo LIKE \?\)/i);
     assert.equal(consulta.params.includes("TRASLADO%"), false);
+  }
+});
+
+test("notificaciones cuenta una sola vez cuando la primera página está llena y sin filtros", async () => {
+  setDatabaseHandler(async (sql, params) => {
+    if (/SELECT\s+n\.id,/.test(sql)) {
+      assert.match(sql, /sar\.notificacion_id = n\.id AND sar\.usuario_id = n\.usuario_id\s+ORDER BY sar\.id DESC LIMIT 1/);
+      assert.deepEqual(params, [100, "TRASLADO%", 1, 0]);
+      return [[{ id: 123, leida: 1, payload: "{}" }]];
+    }
+    assert.equal((sql.match(/FROM notificacion n/g) || []).length, 1);
+    assert.match(sql, /COUNT\(\*\) AS total,\s+COUNT\(CASE WHEN n\.leida = 0 THEN 1 END\) AS no_leidas_filtradas/);
+    assert.deepEqual(params, [100, "TRASLADO%"]);
+    return [[{ total: "11", no_leidas_filtradas: "4" }]];
+  });
+  const { status, body } = await request("/api/notificaciones?limit=1", { token: tokenFor({ rol: "afiliado" }) });
+  assert.equal(status, 200);
+  assert.equal(databaseCalls.filter(({ sql }) => /FROM notificacion n/.test(sql)).length, 2);
+  assert.equal(body.total, 11);
+  assert.equal(body.paginas, 11);
+  assert.equal(body.hay_mas, true);
+  assert.equal(body.no_leidas, 4);
+  assert.equal(body.no_leidas_filtradas, 4);
+});
+
+test("el contador de búsqueda de notificaciones ignora la pestaña de lectura y mantiene la visibilidad", async () => {
+  for (const leida of [0, 1]) {
+    setDatabaseHandler(async (sql, params) => {
+      assert.equal((sql.match(/\?/g) || []).length, params.length);
+      const visibles = [100, "TRASLADO%", "OLIMPIADA%"];
+      const filtros = ["FAMILIAR%", "%prueba%", "%prueba%", "2026-11-02 00:00:00"];
+      if (/SELECT\s+n\.id,/.test(sql)) {
+        assert.deepEqual(params, [...visibles, ...filtros, leida, 10, 10]);
+        return [[]];
+      }
+      assert.equal((sql.match(/FROM notificacion n/g) || []).length, 2);
+      assert.equal((sql.match(/n\.usuario_id = \?/g) || []).length, 2);
+      assert.deepEqual(params, [...visibles, ...visibles, ...filtros]);
+      assert.match(sql, /AND n\.leida = 0\) AS no_leidas/);
+      if (leida) {
+        assert.match(sql, /COUNT\(CASE WHEN n\.leida = 1 THEN 1 END\) AS total/);
+        assert.doesNotMatch(sql, /AND n\.leida = 0\s*$/);
+      } else {
+        assert.match(sql, /AND n\.leida = 0\s*$/);
+      }
+      return [[{ total: leida ? 6 : 2, no_leidas: 7, no_leidas_filtradas: 2 }]];
+    });
+    const { status, body } = await request("/api/notificaciones?modulo=familiares&buscar=prueba&desde=2026-11-02&page=2&limit=10&leida=" + leida, {
+      token: tokenFor({ rol: "afiliado", modulo_olimpiadas: 0 }),
+    });
+    assert.equal(status, 200);
+    assert.equal(body.total, leida ? 6 : 2);
+    assert.equal(body.no_leidas, 7);
+    assert.equal(body.no_leidas_filtradas, 2);
+    assert.equal(body.hay_mas, false);
+    assert.equal(databaseCalls.filter(({ sql }) => /FROM notificacion n/.test(sql)).length, 2);
   }
 });
 

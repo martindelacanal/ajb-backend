@@ -213,12 +213,16 @@ function crearConexion(estado) {
           .filter((firma) => firma.decision === "PENDIENTE" && firma.vencida && estado.reservas[firma.reserva_id]?.estado_reserva_id === params[0])
           .map((firma) => ({ reserva_id: firma.reserva_id }))];
       }
-      // Lista de la persona
-      if (/^SELECT r\.id, COALESCE\(r\.modalidad, 'FECHA_LIBRE'\) AS modalidad, r\.precio_total/.test(sql)) {
-        return [Object.values(estado.firmas)
+      // Lista y contador de la persona
+      if (/FROM reserva_firma_afiliado f INNER JOIN reserva r .*WHERE f\.afiliado_usuario_id = \? AND r\.usuario_id = \?/.test(sql)) {
+        assert.match(sql, /f\.decision = 'PENDIENTE' AND f\.vence_en > NOW\(\)/);
+        assert.match(sql, /r\.estado_reserva_id = \(SELECT id FROM estado_reserva WHERE nombre = \? LIMIT 1\)/);
+        const pendientes = Object.values(estado.firmas)
           .filter((firma) => firma.afiliado_usuario_id === params[0] && firma.decision === "PENDIENTE" && !firma.vencida
-            && estado.reservas[firma.reserva_id]?.estado_reserva_id === params[2])
-          .map((firma) => ({ ...estado.reservas[firma.reserva_id], ...firma, id: firma.reserva_id, servicio: "Hotel Solís",
+            && estado.reservas[firma.reserva_id]?.usuario_id === params[1]
+            && estado.reservas[firma.reserva_id]?.estado_reserva_id === estado.estados[params[2]]);
+        if (/^SELECT COUNT\(\*\) AS cantidad/.test(sql)) return [[{ cantidad: String(pendientes.length) }]];
+        return [pendientes.map((firma) => ({ ...estado.reservas[firma.reserva_id], ...firma, id: firma.reserva_id, servicio: "Hotel Solís",
             recurso: "Habitación 4", solicitada_por_rol: estado.usuarios[firma.solicitada_por_usuario_id]?.rol, departamental: "Azul" }))];
       }
       if (/^SELECT rf\.reserva_id, u\.nombre, u\.apellido, rf\.edad FROM reserva_familiar rf/.test(sql)) {
@@ -705,6 +709,16 @@ test("la lista de la persona trae personas, plazo y condiciones, sin nombres del
   assert.deepEqual(await firmaService.listarFirmasPendientes(crearConexion(crearEstado()), 300), []);
 });
 
+test("la lista y la cantidad de firmas toleran una base aún sin migrar y propagan errores reales", async () => {
+  const estado = crearEstado();
+  estado.fallas["FROM reserva_firma_afiliado f"] = Object.assign(new Error("Falta la tabla"), { code: "ER_NO_SUCH_TABLE" });
+  const db = crearConexion(estado);
+  await assert.rejects(firmaService.listarFirmasPendientes(db, 200), { code: "ER_NO_SUCH_TABLE" });
+  delete estado.estados["Pendiente de firma"];
+  assert.deepEqual(await firmaService.listarFirmasPendientes(db, 200), []);
+  assert.equal(await firmaService.contarFirmasPendientes(db, 200), 0);
+});
+
 test("la cuenta de un familiar invitado puede ver y firmar sus reservas enviadas", () => {
   assert.equal(rutaPermitidaFamiliar({ method: "GET", path: "/reservas/firmas-pendientes" }), true);
   assert.equal(rutaPermitidaFamiliar({ method: "PUT", path: "/reserva/41/firma-afiliado" }), true);
@@ -784,6 +798,24 @@ test("GET /reservas/firmas-pendientes: sólo la persona afiliada", async () => {
     assert.equal((await pedir("/reservas/firmas-pendientes", { claims })).status, 403, claims.rol);
   }
   assert.equal((await pedir("/reservas/firmas-pendientes")).status, 401);
+});
+
+test("la pastilla de firmas sólo consulta la cantidad propia vigente y respeta los permisos", async () => {
+  const ruta = "/reservas/firmas-pendientes?soloCantidad=1";
+  for (const [datos, id, cantidad] of [[{}, 200, 1], [{ vencida: true }, 200, 0], [{}, 300, 0], [{ estadoReserva: 1 }, 200, 0]]) {
+    estadoRuta = crearEstado(datos);
+    const respuesta = await pedir(ruta, { claims: { id, rol: "afiliado" } });
+    assert.equal(respuesta.status, 200);
+    assert.deepEqual(respuesta.body, { cantidad });
+    assert.equal(estadoRuta.consultas.length, 1);
+    assert.deepEqual(estadoRuta.consultas[0].params, [id, id, "Pendiente de firma"]);
+    assert.doesNotMatch(estadoRuta.consultas[0].sql, /politica_snapshot_json|reserva_familiar|precio_total|LEFT JOIN/);
+  }
+  estadoRuta = crearEstado();
+  for (const claims of [{ id: 1, rol: "admin" }, { id: 200, rol: "afiliado", modulo_turismo: 0 }]) {
+    assert.equal((await pedir(ruta, { claims })).status, 403);
+  }
+  assert.equal(estadoRuta.consultas.length, 0);
 });
 
 test("PUT /reserva/:id/firma-afiliado: firma, confirma la transacción y responde el estado nuevo", async () => {

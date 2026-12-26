@@ -734,11 +734,38 @@ async function expirarFirmasVencidas(db, { limite = 100 } = {}) {
 }
 
 // --- Lista de la persona afiliada --------------------------------------------------
+// El contador de /inicio y la lista de Mis gestiones deben ver las mismas firmas.
+// La subconsulta no depende de la reserva y evita un viaje previo por el id del estado.
+const SQL_FIRMAS_PENDIENTES = `
+      WHERE f.afiliado_usuario_id = ? AND r.usuario_id = ?
+        AND f.decision = 'PENDIENTE' AND f.vence_en > NOW()
+        AND r.estado_reserva_id = (SELECT id FROM estado_reserva WHERE nombre = ? LIMIT 1)`;
+
+async function consultarFirmasPendientes(connection, usuarioId, sql) {
+  try {
+    const [filas] = await connection.query(sql, [usuarioId, usuarioId, ESTADO_PENDIENTE_FIRMA]);
+    return filas;
+  } catch (error) {
+    // Antes de migrar faltan tanto la tabla como el estado. Si el estado
+    // ya existe, la tabla ausente es un error y no debe ocultar pendientes.
+    if (faltaMigracionFirma(error) && !await obtenerEstadoReservaIdPorNombre(connection, ESTADO_PENDIENTE_FIRMA)) return [];
+    throw error;
+  }
+}
+
+async function contarFirmasPendientes(connection, usuarioId) {
+  const filas = await consultarFirmasPendientes(connection, usuarioId,
+    `SELECT COUNT(*) AS cantidad
+       FROM reserva_firma_afiliado f
+       INNER JOIN reserva r ON r.id = f.reserva_id
+       ${SQL_FIRMAS_PENDIENTES}`
+  );
+  return Number(filas[0]?.cantidad ?? 0);
+}
+
 /** GET /reservas/firmas-pendientes: lo que la persona tiene para firmar (sin nombres del staff). */
 async function listarFirmasPendientes(connection, usuarioId) {
-  const estadoId = await obtenerEstadoReservaIdPorNombre(connection, ESTADO_PENDIENTE_FIRMA);
-  if (!estadoId) return [];
-  const [filas] = await connection.query(
+  const filas = await consultarFirmasPendientes(connection, usuarioId,
     `SELECT r.id, COALESCE(r.modalidad, 'FECHA_LIBRE') AS modalidad, r.precio_total,
             DATE_FORMAT(r.fecha_inicio, '%Y-%m-%d') AS fecha_inicio,
             DATE_FORMAT(r.fecha_fin, '%Y-%m-%d') AS fecha_fin,
@@ -754,11 +781,9 @@ async function listarFirmasPendientes(connection, usuarioId) {
        LEFT JOIN recurso rec ON rec.id = r.recurso_id
        LEFT JOIN servicio s ON s.id = COALESCE(r.servicio_id, rec.servicio_id)
        LEFT JOIN convenio_hotel ch ON ch.id = r.convenio_hotel_id
-      WHERE f.afiliado_usuario_id = ? AND r.usuario_id = ?
-        AND f.decision = 'PENDIENTE' AND r.estado_reserva_id = ? AND f.vence_en > NOW()
+       ${SQL_FIRMAS_PENDIENTES}
       ORDER BY f.vence_en ASC, r.id ASC
-      LIMIT ${LIMITE_FIRMAS_PENDIENTES}`,
-    [usuarioId, usuarioId, estadoId]
+      LIMIT ${LIMITE_FIRMAS_PENDIENTES}`
   );
   if (filas.length === 0) return [];
   const [personas] = await connection.query(
@@ -768,6 +793,16 @@ async function listarFirmasPendientes(connection, usuarioId) {
       ORDER BY rf.reserva_id, rf.id`,
     [filas.map((fila) => fila.id)]
   );
+  const personasPorReserva = new Map();
+  for (const persona of personas) {
+    const id = Number(persona.reserva_id);
+    if (!personasPorReserva.has(id)) personasPorReserva.set(id, []);
+    personasPorReserva.get(id).push({
+      nombre: persona.nombre,
+      apellido: persona.apellido,
+      edad: persona.edad == null ? null : Number(persona.edad),
+    });
+  }
   return filas.map((fila) => {
     const snapshot = parsearJson(fila.politica_snapshot_json) || {};
     const politica = {
@@ -786,9 +821,7 @@ async function listarFirmasPendientes(connection, usuarioId) {
       fecha_inicio: fila.fecha_inicio,
       fecha_fin: fila.fecha_fin,
       precio_total: fila.precio_total == null ? null : Number(fila.precio_total),
-      personas: personas
-        .filter((persona) => Number(persona.reserva_id) === Number(fila.id))
-        .map((persona) => ({ nombre: persona.nombre, apellido: persona.apellido, edad: persona.edad == null ? null : Number(persona.edad) })),
+      personas: personasPorReserva.get(Number(fila.id)) || [],
       origen: fila.solicitada_por_rol === "departamental" ? "DEPARTAMENTAL" : "TURISMO",
       departamental: fila.departamental || null,
       estado_destino: fila.estado_destino,
@@ -1273,6 +1306,7 @@ module.exports = {
   buscarFirmaPendienteIniciada,
   calcularVencimientoFirma,
   consultarIngresoMiAjb,
+  contarFirmasPendientes,
   datosAvisoReserva,
   decodificarFirmaPng,
   errorFirma,

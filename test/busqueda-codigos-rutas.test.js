@@ -238,26 +238,25 @@ test("Mis gestiones encuentra la gestión por su código con o sin guion", async
   const casos = [["T-120", "T-120"], ["t120", "T-120"], ["C 22", "C-22"], ["tr12", "TR-12"], ["B-5", "B-5"], ["k7", "K-7"]];
   for (const [texto, codigo] of casos) {
     const consultas = await buscar("/mis-gestiones", texto, AFILIADO);
-    const { sql, params } = consulta(consultas, /SELECT g\.tipo, COUNT\(\*\) AS total FROM \(/);
-    assert.match(sql, /WHERE g\.codigo = \? GROUP BY/, texto);
+    const { sql, params } = consulta(consultas, /WITH gestiones AS \(/);
+    assert.match(sql, /filtradas AS \(SELECT g\.\* FROM gestiones g WHERE g\.codigo = \?\)/, texto);
     assert.doesNotMatch(sql, /LIKE/, texto);
-    assert.equal(params.at(-1), codigo, texto);
+    assert.equal(params.at(-3), codigo, texto); // antes de LIMIT y OFFSET
   }
 });
 
 test("Mis gestiones entiende «#n» como el número en cualquier módulo", async () => {
   const consultas = await buscar("/mis-gestiones", "#7", AFILIADO);
-  const { sql, params } = consulta(consultas, /SELECT g\.tipo, COUNT\(\*\) AS total FROM \(/);
-  assert.match(sql, /WHERE g\.id = \? GROUP BY/);
-  assert.equal(params.at(-1), 7);
+  const { sql, params } = consulta(consultas, /WITH gestiones AS \(/);
+  assert.match(sql, /filtradas AS \(SELECT g\.\* FROM gestiones g WHERE g\.id = \?\)/);
+  assert.equal(params.at(-3), 7);
 });
 
 test("Mis gestiones ya no busca por el código interno del estado del subsidio", async () => {
   const consultas = await buscar("/mis-gestiones", "Pendiente", AFILIADO);
-  for (const patron of [/SELECT g\.tipo, COUNT\(\*\) AS total FROM \(/, /SELECT g\.\* FROM \(/]) {
-    const { sql, params } = consulta(consultas, patron);
-    assert.doesNotMatch(sql, /g\.salud_estado LIKE/);
-    assert.match(sql, /g\.codigo LIKE \?/);
-    assert.equal(params.filter((p) => p === "%Pendiente%").length, 14);
-  }
+  const { sql, params } = consulta(consultas, /WITH gestiones AS \(/);
+  assert.doesNotMatch(sql, /g\.salud_estado LIKE/);
+  assert.match(sql, /g\.codigo LIKE \?/);
+  assert.equal((sql.match(/FROM filtradas g/g) || []).length, 2);
+  assert.equal(params.filter((p) => p === "%Pendiente%").length, 14);
 });

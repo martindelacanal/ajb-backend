@@ -49,6 +49,8 @@ function obtenerHandlerFinal(metodo, ruta) {
 }
 
 const getPublicas = obtenerHandlerFinal("get", "/noticias/publicas");
+const getPortada = obtenerHandlerFinal("get", "/noticias/publicas/portada");
+const getDetalle = obtenerHandlerFinal("get", "/noticias/publicas/:id(\\d+)");
 const getPortal = obtenerHandlerFinal("get", "/noticias/departamental");
 const postNoticia = obtenerHandlerFinal("post", "/admin/noticias");
 const putNoticia = obtenerHandlerFinal("put", "/admin/noticias/:id(\\d+)");
@@ -143,6 +145,62 @@ const validarDepartamentales = (validas) => poolCon([{
 
 const insertNoticia = (conexion) => conexion.consultas.find((c) => /^INSERT INTO noticia \(/.test(c.sql));
 const updateNoticia = (conexion) => conexion.consultas.find((c) => /^UPDATE noticia SET/.test(c.sql));
+
+test("portada: una lectura acotada, con el orden editorial y sin contar el archivo", async () => {
+  const consultas = poolCon([
+    { si: /^SELECT n\.id, n\.titulo/, da: () => [[
+      { id: 2, destacada: 1, alcance_todas: 1 },
+      { id: 3, destacada: 0, alcance_todas: 0, en_portada_publica: 1 },
+    ]] },
+    { si: /^SELECT nd\.noticia_id/, da: () => [[{ noticia_id: 3, id: 7, nombre: "Sede" }]] },
+  ]);
+  const { statusCode, respuesta } = await ejecutar(getPortada);
+  assert.equal(statusCode, 200);
+  assert.deepEqual(respuesta.map(n => n.id), [2, 3]);
+  assert.equal(respuesta[1].departamental_id, 7);
+  assert.equal(consultas.length, 2);
+  assert.ok(consultas[0].sql.includes(CONDICION_PUBLICA));
+  assert.match(consultas[0].sql, /ORDER BY n\.destacada DESC, n\.orden DESC, COALESCE\(n\.fecha_publicacion, n\.fecha_creacion\) DESC, n\.id DESC LIMIT 8$/);
+  assert.deepEqual(consultas[1].params, [3]);
+});
+
+test("portada: comparte peticiones simultáneas y vuelve a consultar tras un error o una baja", async () => {
+  let llamadas = 0;
+  consultarPool = async () => {
+    llamadas += 1;
+    if (llamadas === 1) throw new Error("sin conexión");
+    return llamadas === 2 ? [[{ id: 7, alcance_todas: 1 }]] : [[]];
+  };
+  assert.equal((await ejecutar(getPortada)).statusCode, 500);
+  const resultados = [];
+  const res = {
+    removeHeader() {}, set() {},
+    status(codigo) { assert.equal(codigo, 200); return this; },
+    json(datos) { resultados.push(datos.map(n => n.id)); },
+  };
+  await Promise.all([getPortada({}, res), getPortada({}, res)]);
+  assert.equal(llamadas, 2);
+  assert.deepEqual(resultados, [[7], [7]]);
+  assert.deepEqual((await ejecutar(getPortada)).respuesta, []);
+  assert.equal(llamadas, 3);
+});
+
+test("detalle público: relacionadas=0 evita leer y firmar notas que el lector no muestra", async () => {
+  const consultas = poolCon([
+    { si: /n\.id <> \?/, da: () => [[{ id: 9, alcance_todas: 1 }]] },
+    { si: /^SELECT n\.id, n\.titulo/, da: () => [[{ id: 2, alcance_todas: 1, cuerpo: "Texto" }]] },
+    { si: /FROM noticia_imagen/, da: () => [[{ id: 4 }, { id: 6 }]] },
+  ]);
+  const params = { id: "2" };
+  const { respuesta } = await ejecutar(getDetalle, { params, query: { relacionadas: "0" } });
+  assert.equal(respuesta.cuerpo, "Texto");
+  assert.deepEqual(respuesta.galeria.map(i => i.id), [4, 6]);
+  assert.deepEqual(respuesta.relacionadas, []);
+  assert.equal(consultas.length, 2);
+  const anterior = await ejecutar(getDetalle, { params });
+  assert.deepEqual(anterior.respuesta.relacionadas.map(n => n.id), [9]);
+  assert.equal(consultas.length, 5);
+});
 
 // ── Normalización y resolución ──────────────────────────────────────────────
 

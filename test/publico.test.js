@@ -296,6 +296,8 @@ test("GET /publico/beneficios no filtra por departamental y no filtra campos int
   }
   // Ninguna consulta del listado recibe una departamental como parámetro
   const listado = consultas.find((consulta) => /LIMIT 200/.test(consulta.sql));
+  assert.match(listado.sql, /WHERE bi.beneficio_id = b.id ORDER BY bi.orden, bi.id LIMIT 1/);
+  assert.equal(consultas.filter(c => /FROM beneficio_imagen/.test(c.sql)).length, 1);
   assert.deepEqual(listado.params, ["%óptica%", "%óptica%", "%óptica%", 8]);
 });
 

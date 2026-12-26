@@ -4,6 +4,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 const express = require("express");
 const jwt = require("jsonwebtoken");
+const { S3Client } = require("@aws-sdk/client-s3");
 
 process.env.JWT_SECRET = "perfil-departamental-test-secret";
 
@@ -178,6 +179,37 @@ function responderPerfil({ departamentalObjetivo = 7 } = {}) {
     throw new Error(`Consulta inesperada: ${sql}`);
   };
 }
+
+test("GET foto propia usa la cuenta autenticada y evita cargar datos del perfil", async (t) => {
+  const foto = Buffer.from([0xff, 0xd8, 0xff, 0xe0]);
+  const leerFoto = t.mock.method(S3Client.prototype, "send", async () => ({ Body: foto, ContentType: "image/jpeg" }));
+  setDatabaseHandler(async (sql, params) => {
+    assert.equal(sql, "SELECT foto_archivo FROM usuario WHERE id = ?");
+    assert.deepEqual(params, [100]);
+    return [[{ foto_archivo: "usuarios/100/perfil.jpg" }]];
+  });
+  const response = await request("/api/configuracion/usuario?soloFoto=1&id=200");
+  assert.equal(response.status, 200);
+  assert.deepEqual(response.body, { success: true, data: { foto_data: `data:image/jpeg;base64,${foto.toString("base64")}` } });
+  assert.equal(databaseCalls.length, 2); // autorización y foto
+  assert.equal(leerFoto.mock.callCount(), 1);
+});
+
+test("GET foto propia sin imagen no necesita leer S3", async (t) => {
+  const leerFoto = t.mock.method(S3Client.prototype, "send", async () => ({}));
+  setDatabaseHandler(async () => [[{ foto_archivo: null }]]);
+  const response = await request("/api/configuracion/usuario?soloFoto=1");
+  assert.equal(response.status, 200);
+  assert.deepEqual(response.body, { success: true, data: { foto_data: null } });
+  assert.equal(leerFoto.mock.callCount(), 0);
+});
+
+test("GET foto propia rechaza seleccionar otro perfil aun siendo staff", async () => {
+  setDatabaseHandler(responderPerfil());
+  const response = await request("/api/configuracion/usuario/200?soloFoto=1");
+  assert.equal(response.status, 403);
+  assert.equal(databaseCalls.length, 1);
+});
 
 test("GET perfil permite a la departamental sin area Turismo consultar un afiliado propio", async () => {
   setDatabaseHandler(responderPerfil());
