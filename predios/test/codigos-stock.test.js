@@ -266,6 +266,48 @@ test("la búsqueda de ventas respeta boca, stock y coincidencias aproximadas sin
   await assert.rejects(llamar({ ...cajero, sesion: {} }, "GET", "/productos/buscar", {}, { venta: "1" }), { status: 409, codigo: "SIN_PUESTO" });
 });
 
+test("Supervisión corrige desde Compras sin elegir caja y deja constancia del cotejo", async (t) => {
+  const { db, ctx, cajero, llamar, crear } = await escenario(t);
+  const almacen = await N.bocaAlmacen(db, ctx);
+  const supervisor = { ...ctx, usuario: { id: 3, nombre: "Supervisión", rol: "SUPERVISOR", bocas: [almacen.id] } };
+  const codigo = "779031098583", q = "7790310985830";
+  await importarCatalogo(ctx, { productos: [{ nombre: "Envase 85 g", codigo, precio_venta: 500 }] });
+  const buscar = () => llamar(supervisor, "GET", "/productos/buscar", {}, { q });
+  const [p] = await buscar();
+  assert.equal(p.coincidencia, "GTIN_POR_CONFIRMAR");
+  const corregir = (actor, cambios = {}) => llamar(actor, "POST", `/productos/${p.id}/codigo-barras`, {
+    codigo_anterior: codigo, codigo_nuevo: q, confirmar: true, ...cambios,
+  });
+  await assert.rejects(corregir({ ...cajero, sesion: {} }), { status: 409, codigo: "SIN_PUESTO" });
+  await assert.rejects(llamar(supervisor, "GET", "/productos/buscar", {}, { q, venta: "1" }), { status: 409, codigo: "SIN_PUESTO" });
+  await assert.rejects(corregir(supervisor, { confirmar: false }), { status: 400 });
+  await assert.rejects(corregir(supervisor, { codigo_nuevo: "7790310985831" }), { status: 400, codigo: "CODIGO_BARRAS_INVALIDO" });
+  const repetido = await crear("Otra presentación", q);
+  await assert.rejects(corregir(supervisor), { status: 409, codigo: "CODIGO_DUPLICADO" });
+  await llamar(ctx, "PUT", `/productos/${repetido.id}`, { activo: 0 });
+  assert.equal((await corregir(supervisor)).codigo, q);
+  const [exacto] = await buscar();
+  assert.equal(exacto.id, p.id);
+  assert.equal(exacto.coincidencia, "EXACTA");
+  const auditorias = await db.all("SELECT usuario_id, detalle FROM predio_auditoria WHERE entidad = 'producto' AND entidad_id = ? AND accion LIKE 'Corrección%'", [p.id]);
+  assert.equal(auditorias.length, 1);
+  assert.equal(auditorias[0].usuario_id, supervisor.usuario.id);
+  const detalle = JSON.parse(auditorias[0].detalle);
+  assert.deepEqual(detalle.codigo, { antes: codigo, despues: q });
+  assert.equal(detalle.boca_id, null);
+  assert.equal(detalle.caja_id, null);
+});
+
+test("sólo quien gestiona el catálogo corrige códigos de uso interno, aun si el cajero tiene puesto", async (t) => {
+  const { ctx, cajero, llamar, crear } = await escenario(t);
+  const supervisor = { ...ctx, usuario: { ...cajero.usuario, rol: "SUPERVISOR" } };
+  const p = await crear("Insumo interno", "779089500043", "USO_INTERNO");
+  const cuerpo = { codigo_anterior: "779089500043", codigo_nuevo: "7790895000430", confirmar: true };
+  const corregir = actor => llamar(actor, "POST", `/productos/${p.id}/codigo-barras`, cuerpo);
+  await assert.rejects(corregir(cajero), { status: 403 });
+  assert.equal((await corregir(supervisor)).codigo, cuerpo.codigo_nuevo);
+});
+
 test("la corrección exige cotejo, GTIN válido, código anterior vigente y unicidad", async (t) => {
   const { db, ctx, cajero, llamar, crear, mover } = await escenario(t);
   const p = await crear("Coca cotejada", "779089500043");

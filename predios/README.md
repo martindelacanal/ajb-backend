@@ -276,7 +276,10 @@ Comprobar el acuse de la orden y comparar cantidades y huellas con la réplica.
   productos» y en Compras, leer el siguiente agrega el anterior con la cantidad que tenía escrita.
 - La corrección valida el dígito de control de los GTIN, impide duplicados y rechaza
   códigos que hayan cambiado mientras se revisaban. Queda auditada y se sincroniza.
-  El mismo selector se usa en compras y movimientos de stock.
+  El mismo selector se usa en compras y movimientos de stock. Administración y
+  Supervisión pueden corregir el código sin elegir boca ni caja, igual que al editar
+  la ficha en Gestión. Para un cajero se exige un puesto activo y asignado y se
+  excluyen los productos de uso interno.
 - No se completan códigos sólo por longitud: un código de 12 dígitos puede ser un UPC
   válido o un EAN truncado, y un código corto puede ser interno. Para reparaciones ya
   verificadas, la orden de sistema `CORREGIR_CODIGOS_VERIFICADOS` recibe `productos`

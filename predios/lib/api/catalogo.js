@@ -259,7 +259,9 @@ async function corregirCodigoBarras(ctx) {
   const id = U.id(ctx.params.id);
   const anterior = U.texto(ctx.body.codigo_anterior, { max: 60, requerido: true, campo: "El código anterior" });
   const nuevo = U.texto(ctx.body.codigo_nuevo, { max: 60, requerido: true, campo: "El código escaneado" });
-  if (!esAdmin(ctx)) {
+  // Quien puede editar la ficha también puede cotejar el código desde Compras sin abrir caja.
+  const requierePuesto = !ROLES_GESTION_CAJA.includes(ctx.usuario?.rol);
+  if (requierePuesto) {
     const puesto = exigirPuesto(ctx);
     exigirBoca(ctx, puesto.boca_id);
   }
@@ -269,7 +271,7 @@ async function corregirCodigoBarras(ctx) {
   }
   return ctx.db.tx(async (t) => {
     await bloquearCodigos(t, ctx);
-    if (!esAdmin(ctx)) {
+    if (requierePuesto) {
       const caja = await N.exigir(t, ctx, "predio_caja", ctx.sesion.caja_id, "La caja ya no existe");
       const boca = await N.exigir(t, ctx, "predio_boca", ctx.sesion.boca_id, "La boca ya no existe");
       if (!Number(caja.activo) || !Number(boca.activo) || Number(caja.boca_id) !== Number(boca.id)) {
@@ -279,7 +281,7 @@ async function corregirCodigoBarras(ctx) {
     const p = await N.exigir(t, ctx, "predio_producto", id, "No encontramos el producto", { bloquear: true });
     if (!Number(p.activo)) throw U.error("El producto está dado de baja", 409);
     if (String(p.codigo || "") !== anterior) throw U.error("El código del producto cambió mientras lo revisabas. Volvé a buscarlo.", 409, { codigo: "CODIGO_MODIFICADO", codigo_actual: p.codigo });
-    if (!esAdmin(ctx) && p.destino === "USO_INTERNO") throw U.error("Este producto se corrige desde Gestión", 403);
+    if (requierePuesto && p.destino === "USO_INTERNO") throw U.error("Este producto se corrige desde Gestión", 403);
     if (proximidadCodigo(anterior, nuevo) === null) throw U.error("El código no es próximo al guardado. Pedile al administrador que revise la ficha del producto.", 409);
     const dup = await codigoDuplicado(t, ctx, nuevo, id);
     if (dup) throw U.error(`Ese código ya pertenece a «${dup.nombre}». No se modificó el producto.`, 409, { codigo: "CODIGO_DUPLICADO" });
