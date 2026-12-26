@@ -197,7 +197,7 @@
     var progreso = h("div.hoja.hoja-cuerpo.columna", P.cargando());
     c.appendChild(progreso);
     var tabla = P.tabla({
-      listado: "conteos",
+      listado: "conteos", filtroEnRuta: "estado",
       filtrosIniciales: q.estado ? { estado: q.estado } : {},
       alClickFila: function (f) { P.verConteo(f.id, function () { tabla.recargar(); panelProgreso(progreso); }); },
     });

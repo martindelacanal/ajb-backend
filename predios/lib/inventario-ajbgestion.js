@@ -451,6 +451,10 @@ async function ejecutarOrden(t, cuerpo, { config, equipoId, instancia, consultar
     "El inventario requiere la notebook como único servidor con escritura");
   const ctx = { db: t, pid: 1, codigoPredio: config.predio_codigo, modo: "local", origen: "SISTEMA",
     usuario: { id: null, rol: "ADMIN", nombre: "Migración de AJBGestion" } };
+  if (orden.compras !== undefined) {
+    exigir(orden.compras === true && orden.despachar === undefined, "La orden de compras debe viajar sola");
+    return require("./compras-ajbgestion").importarCompras(ctx, orden.datos, orden.revision);
+  }
   if (orden.despachar !== undefined) return despacharPendientes(ctx, orden.datos, orden.despachar, orden.revision);
   return importarInventario(ctx, orden.datos, orden.revision);
 }

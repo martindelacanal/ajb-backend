@@ -344,7 +344,9 @@
       };
       var t = P.tabla({
         claveEstado: claveTabla,
-        filtrosIniciales: soloVencidas ? { ocupacion: "VENCIDA" } : { desde: P.hoy() },
+        filtrosIniciales: soloVencidas ? {} : { desde: P.hoy() },
+        filtrosFijos: soloVencidas ? { f_ocupacion: "VENCIDA" } : {},
+        filtrosOcultos: soloVencidas ? ["ocupacion", "desde", "hasta"] : [],
         placeholderBuscar: "Buscar por titular, DNI o reserva…",
         tituloVacio: "No hay reservas con esos filtros",
         textoVacio: "Podés cambiar las fechas o crear una reserva.",

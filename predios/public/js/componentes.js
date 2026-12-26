@@ -613,6 +613,10 @@
   };
 
   // ------------------------------------------------------------------ tabla de listados
+  P.botonLimpiarFiltros = function (limpiar) {
+    return P.btn("Limpiar filtros", { tipo: "texto", chico: true, onclick: limpiar });
+  };
+
   var metas = {};
   P.metaListado = function (nombre) {
     // Una misma PC puede pasar de Administración a un cajero sin recargar.
@@ -757,6 +761,8 @@
     // Selección de filas (opciones.seleccion = { singular, plural, acciones: [{ texto, icono, tipo, accion(eleccion, despues) }] }).
     // Se mantiene al cambiar de página u orden; se limpia al cambiar la búsqueda o los filtros.
     var sel = opciones.seleccion ? { ids: {}, cantidad: 0, todos: false } : null;
+    // En operaciones de stock sólo se confirman filas visibles de un mismo destino.
+    var grupoVisible = opciones.seleccion && opciones.seleccion.grupoVisible;
     var barraSel = h("div.tabla-seleccion", { "aria-live": "polite" });
     barraSel.hidden = true;
     if (sel) raiz.insertBefore(barraSel, cuerpo);
@@ -776,16 +782,24 @@
       if (si && !sel.ids[id]) { sel.ids[id] = true; sel.cantidad++; }
       else if (!si && sel.ids[id]) { delete sel.ids[id]; sel.cantidad--; }
     }
+    function filasElegibles(filas) {
+      if (!grupoVisible || !filas.length) return filas;
+      var elegida = filas.find(function (f) { return sel.ids[f.id]; });
+      if (!elegida) return filas;
+      return filas.filter(function (f) { return f[grupoVisible] === elegida[grupoVisible]; });
+    }
     function marcarFilas() {
       if (!sel) return;
-      var filas = ultimos ? ultimos.filas : [];
+      var filas = filasElegibles(ultimos ? ultimos.filas : []);
+      var elegibles = grupoVisible && new Set(filas.map(function (f) { return String(f.id); }));
       Array.prototype.forEach.call(cuerpo.querySelectorAll("input[data-sel]"), function (i) {
         i.checked = sel.todos || !!sel.ids[i.getAttribute("data-sel")];
-        i.disabled = sel.todos;
+        i.disabled = sel.todos || !!elegibles && !elegibles.has(i.getAttribute("data-sel"));
       });
       var cabecera = cuerpo.querySelector("input[data-sel-todos]");
       if (cabecera) {
         var marcadas = filas.filter(function (f) { return sel.ids[f.id]; }).length;
+        cabecera.disabled = !!grupoVisible && filas.some(function (f) { return f[grupoVisible] !== filas[0][grupoVisible]; });
         cabecera.checked = sel.todos || (filas.length > 0 && marcadas === filas.length);
         cabecera.indeterminate = !sel.todos && marcadas > 0 && marcadas < filas.length;
       }
@@ -795,16 +809,19 @@
       P.vaciar(barraSel);
       var total = ultimos ? ultimos.total : 0;
       var n = sel.todos ? total : sel.cantidad;
-      barraSel.hidden = !n;
-      if (!n) return;
       var cfg = opciones.seleccion;
+      barraSel.hidden = !n && !(cfg.ayuda && ultimos && ultimos.filas.length);
+      if (!n) {
+        if (!barraSel.hidden) barraSel.appendChild(h("span", cfg.ayuda));
+        return;
+      }
       var singular = cfg.singular || "registro", plural = cfg.plural || "registros";
       barraSel.appendChild(h("span.tabla-seleccion-texto", sel.todos
         ? "Elegiste los " + P.f.entero(total) + " " + plural + " que coinciden con la búsqueda y los filtros"
         : P.f.entero(n) + " " + (n === 1 ? singular + " elegido" : plural + " elegidos")));
       var filas = ultimos ? ultimos.filas : [];
       var paginaEntera = filas.length > 0 && filas.every(function (f) { return sel.ids[f.id]; });
-      if (!sel.todos && paginaEntera && total > filas.length) {
+      if (!grupoVisible && !sel.todos && paginaEntera && total > filas.length) {
         barraSel.appendChild(P.btn("Elegir los " + P.f.entero(total) + " que coinciden", { tipo: "texto", chico: true, onclick: function () {
           sel.todos = true; pintarSeleccion(); marcarFilas();
         } }));
@@ -815,22 +832,23 @@
           var eleccion = sel.todos
             ? { consulta: parametros(), cantidad: total }
             : { ids: Object.keys(sel.ids).map(Number), cantidad: sel.cantidad };
+          if (grupoVisible) eleccion.filas = filasElegibles(filas).filter(function (f) { return sel.ids[f.id]; });
           a.accion(eleccion, function () { limpiarSeleccion(); return recargar(); });
         } }));
       });
       barraSel.appendChild(P.btn("Quitar la selección", { tipo: "texto", chico: true, onclick: limpiarSeleccion }));
     }
     function celdaSeleccion(f) {
-      var nombre = f.nombre || f.razon_social || f.descripcion || ("ID " + f.id);
+      var nombre = f.nombre || f.razon_social || f.descripcion || f.producto || ("ID " + f.id);
       var input = h("input", { type: "checkbox", "data-sel": String(f.id), "aria-label": "Elegir " + nombre, onchange: function () {
         alternar(String(f.id), input.checked); pintarSeleccion(); marcarFilas();
       } });
       return h("td.col-sel", h("label.sel-celda", input));
     }
     function cabeceraSeleccion(filas) {
-      var input = h("input", { type: "checkbox", "data-sel-todos": "", "aria-label": "Elegir todos los de esta página", onchange: function () {
+      var input = h("input", { type: "checkbox", "data-sel-todos": "", "aria-label": opciones.seleccion.etiquetaTodos || "Elegir todos los de esta página", onchange: function () {
         if (sel.todos) { limpiarSeleccion(); return; }
-        filas.forEach(function (f) { alternar(String(f.id), input.checked); });
+        filasElegibles(filas).forEach(function (f) { alternar(String(f.id), input.checked); });
         pintarSeleccion(); marcarFilas();
       } });
       return h("th.col-sel", { scope: "col" }, h("label.sel-celda", input));
@@ -852,12 +870,17 @@
       return Object.assign(p, extra || {}, opciones.filtrosFijos || {});
     }
 
+    var limpiarControles = [];
     function armarBarra() {
+      // Descartar también los temporizadores de los campos que se reemplazan.
+      limpiarControles.forEach(function (limpiar) { limpiar(); });
+      limpiarControles = [];
       P.vaciar(barra);
       P.vaciar(panelFiltros);
       if (meta.buscador && opciones.buscador !== false) {
         var buscar = P.input({ tipo: "search", valor: estado.q, placeholder: opciones.placeholderBuscar || "Buscar…" });
         var t = null;
+        limpiarControles.push(function () { clearTimeout(t); buscar.value = ""; });
         buscar.addEventListener("input", function () {
           clearTimeout(t);
           estado.q = buscar.value.trim(); estado.pagina = 1;
@@ -878,7 +901,7 @@
         } else if (f.tipo === "id") {
           control = P.select([], valor, { vacio: "Todos", alCambiar: function (v) { estado.filtros[f.clave] = v; estado.pagina = 1; cargar(); } });
           P.opciones(f.fuente).then(function (ops) {
-            ops.forEach(function (o) { var op = h("option", { value: o.valor }, o.texto); if (String(o.valor) === String(valor)) op.selected = true; control.appendChild(op); });
+            ops.forEach(function (o) { var op = h("option", { value: o.valor }, o.texto); if (String(o.valor) === String(estado.filtros[f.clave])) op.selected = true; control.appendChild(op); });
           }).catch(function () {});
         } else if (f.tipo === "desde" || f.tipo === "hasta" || f.tipo === "personalizado") {
           control = P.input({ tipo: "date", valor: valor });
@@ -896,9 +919,11 @@
           op.addEventListener("change", aplicar);
           var tm = null;
           monto.addEventListener("input", function () { clearTimeout(tm); tm = setTimeout(aplicar, 400); });
+          limpiarControles.push(function () { clearTimeout(tm); op.value = "gte"; monto.value = ""; });
           control = h("div.fila", { style: { gap: "6px", flexWrap: "nowrap" } }, op, monto);
         }
         if (control) {
+          if (f.tipo !== "monto") limpiarControles.push(function () { control.value = ""; });
           var destino = panelFiltros;
           // El rango completo ocupa una sola posición al reordenarse los filtros.
           var extremo = /(desde|hasta)$/.exec(f.clave);
@@ -930,6 +955,22 @@
         botonFiltros.appendChild(cantidadFiltros);
         barra.appendChild(botonFiltros);
       } else { botonFiltros = null; cantidadFiltros = null; filtrosAbiertos = false; }
+      if (limpiarControles.length) barra.appendChild(P.botonLimpiarFiltros(function () {
+        // Los filtros fijos identifican la vista (caja, afiliado, tarea) y
+        // se agregan aparte en parametros(). El orden y tamaño se conservan.
+        limpiarControles.forEach(function (limpiar) { limpiar(); });
+        estado.q = "";
+        estado.filtros = {};
+        estado.pagina = 1;
+        if (opciones.filtroEnRuta) {
+          var consulta = P.ruta.query();
+          if (consulta[opciones.filtroEnRuta] !== undefined) {
+            delete consulta[opciones.filtroEnRuta];
+            history.replaceState(history.state, "", "#" + P.ruta.actual() + P.qs(consulta));
+          }
+        }
+        cargar();
+      }));
       if (opciones.exportar !== false && !fuente) {
         var boton = P.btn("Exportar", { tipo: "secundario", icono: "planilla" });
         boton.classList.add("tabla-exportar");
@@ -982,6 +1023,10 @@
     function pintar(datos) {
       var cols = columnasVisibles();
       ultimos = datos;
+      if (grupoVisible) {
+        var visibles = new Set(filasElegibles(datos.filas).map(function (f) { return String(f.id); }));
+        Object.keys(sel.ids).forEach(function (id) { if (!visibles.has(id)) alternar(id, false); });
+      }
       observarTabla(null);
       P.vaciar(cuerpo);
       if (!datos.filas.length) {
@@ -1067,6 +1112,7 @@
         cuerpo.style.opacity = "";
         if (n !== pedido) return;
         observarTabla(null);
+        if (grupoVisible) { ultimos = null; limpiarSeleccion(); }
         P.reemplazar(cuerpo, h("div", { style: { padding: "16px" } }, P.mensaje(e.message, "error")));
         if (opciones.alError) opciones.alError(e);
       });

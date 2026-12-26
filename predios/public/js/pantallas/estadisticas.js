@@ -36,7 +36,8 @@
     var periodo = h("p.texto-2");
     var raiz = h("section", { style: { marginTop: "24px" } },
       h("h2.seccion-titulo", "Reservas y estadías"), periodo,
-      h("div.tabla-filtros.tabla-periodo-controles", P.campo("Servicio", servicio), P.campo("Recurso", recurso), P.campo("Adicional", adicional)),
+      h("div.tabla-filtros.tabla-periodo-controles", P.campo("Servicio", servicio), P.campo("Recurso", recurso), P.campo("Adicional", adicional),
+        P.botonLimpiarFiltros(function () { limpiar(); cargar(); })),
       resumen, resultados);
     controles.forEach(function (el) { el.disabled = true; });
 
@@ -50,6 +51,11 @@
       completar(recurso, opciones.recursos.filter(function (fila) {
         return !servicio.value || String(fila.servicio_id) === servicio.value;
       }), seleccion.recurso_id);
+    }
+    function limpiar() {
+      seleccion = estado.filtrosEstadias = {};
+      controles.forEach(function (el) { el.value = ""; });
+      if (opciones) recursos();
     }
     function tabla(titulo, nota, columnas, filas, vacio) {
       return h("div.hoja.hoja-cuerpo", { style: { minWidth: 0 } }, h("h3.seccion-titulo", titulo), h("p.texto-2", nota),
@@ -123,7 +129,7 @@
         cargar();
       });
     });
-    return { el: raiz, cargar: cargar };
+    return { el: raiz, cargar: cargar, limpiar: limpiar };
   }
 
   function pantalla(c, params, q, vistaInicial) {
@@ -150,7 +156,12 @@
     botonPeriodo.setAttribute("aria-expanded", "false");
     filtrosPeriodo.setAttribute("role", "region");
     filtrosPeriodo.setAttribute("aria-labelledby", botonPeriodo.id);
-    c.appendChild(P.cabeceraConAcciones("Estadísticas", null, botonPeriodo));
+    c.appendChild(P.cabeceraConAcciones("Estadísticas", null, h("div.fila", botonPeriodo,
+      P.botonLimpiarFiltros(function () {
+        boca.value = "";
+        estadias.limpiar();
+        rango(P.sumarDias(P.hoy(), -29), P.hoy());
+      }))));
     c.appendChild(filtrosPeriodo);
     [desde, hasta, boca].forEach(function (el) { el.addEventListener("change", cargar); });
     var cifras = h("div.grilla.grilla-4", P.cargando());
@@ -166,14 +177,18 @@
       P.segmentado(LISTADOS, vista, function (v) { vista = v; P.cache["estadisticas:vista"] = v; pintarListado(); })));
     c.appendChild(zonaListado);
 
+    var pedidoListado = 0, pedidoInforme = 0;
     function pintarListado() {
+      var pedido = ++pedidoListado;
       var filtros = { desde: desde.value, hasta: hasta.value };
       if (boca.value && (vista === "ventas" || vista === "ventas_productos")) filtros.boca = boca.value;
       var t;
       if (vista === "almacen") {
         P.opciones("bocas").then(function (ops) {
+          if (pedido !== pedidoListado) return;
           var a = ops.filter(function (o) { return o.es_almacen; })[0];
-          t = P.tabla({ listado: "movimientos", claveEstado: "est-almacen", filtrosIniciales: Object.assign({}, filtros, a ? { boca: String(a.valor) } : {}) });
+          t = P.tabla({ listado: "movimientos", claveEstado: "est-almacen", filtrosIniciales: filtros,
+            filtrosFijos: a ? { f_boca: String(a.valor) } : {}, filtrosOcultos: a ? ["boca"] : [] });
           P.reemplazar(zonaListado, t.el);
         });
         return;
@@ -189,6 +204,7 @@
     }
 
     function cargar() {
+      var pedido = ++pedidoInforme;
       botonPeriodo.title = "Del " + P.f.fecha(desde.value) + " al " + P.f.fecha(hasta.value);
       Object.assign(estado, { desde: desde.value, hasta: hasta.value, boca: boca.value });
       P.cache["estadisticas"] = estado;
@@ -196,6 +212,7 @@
       pintarListado();
       estadias.cargar();
       return P.get("/estadisticas" + P.qs({ desde: estado.desde, hasta: estado.hasta, boca_id: estado.boca })).then(function (d) {
+        if (pedido !== pedidoInforme) return;
         var k = d.kpi;
         P.reemplazar(cifras,
           P.cifra("Vendido", P.f.pesos(k.total), P.f.cuantos(k.ventas, "venta", "ventas") + " · ticket promedio " + P.f.pesos(k.promedio)),
@@ -223,7 +240,7 @@
             tarjeta("Horarios de venta", P.graficoBarras(porHora, { formato: P.f.pesos, formatoEje: function (v) { return "$" + P.f.entero(v); } })),
             tarjeta("Compras por proveedor", P.barrasH(d.compras_proveedor.map(function (x) { return { etiqueta: x.clave + " (" + x.compras + ")", valor: x.total }; }), { formato: P.f.pesos })),
             tarjeta("Bajas por motivo (a costo)", P.barrasH(d.bajas.map(function (x) { return { etiqueta: ({ ROTURA: "Rotura", VENCIMIENTO: "Vencimiento", MATERIA_PRIMA: "Materia prima", INSUMO: "Insumo", CONSUMO_DESTINO: "Consumo en destino", OTROS: "Otros" })[x.clave] + " (" + x.cantidad + ")", valor: x.total }; }), { formato: P.f.pesos }))));
-      }).catch(function (e) { P.reemplazar(cifras, P.mensaje(e.message, "error")); });
+      }).catch(function (e) { if (pedido === pedidoInforme) P.reemplazar(cifras, P.mensaje(e.message, "error")); });
     }
     return cargar();
   }

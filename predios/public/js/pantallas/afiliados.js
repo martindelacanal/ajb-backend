@@ -89,6 +89,12 @@
     var origen = P.select([{ valor: "", texto: "Todos" }, { valor: "SISTEMA", texto: "Del sistema general" }, { valor: "MANUAL", texto: "Cargados a mano" }], "");
     var nuevo = P.dinero({ placeholder: "Nuevo límite" });
     var vista = h("div");
+    var consulta = 0;
+    function limpiarFiltros() {
+      consulta++;
+      [op, monto, desde, hasta, ubicacion, departamental, origen].forEach(function (campo) { campo.value = ""; });
+      P.vaciar(vista);
+    }
     function filtros() {
       var f = {};
       if (op.value) f.limite = op.value + ":" + leerCupo(monto, "el límite actual");
@@ -107,7 +113,9 @@
       return P.ejecutar(boton, function () {
         var seleccion = filtros();
         var importe = aplicar ? leerCupo(nuevo, "el nuevo límite") : null;
+        var actual = ++consulta;
         return P.post("/afiliados/limites/previa", { filtros: seleccion }).then(function (r) {
+          if (actual !== consulta) return;
           P.reemplazar(vista, h("div.columna",
             P.mensaje(r.cantidad ? P.f.cuantos(r.cantidad, "afiliado coincide", "afiliados coinciden") + (r.cantidad === 1 ? " (tiene " : " (suman ") + P.f.pesos(r.suma_limites) + " de límite hoy)." : "Ningún afiliado coincide con esos filtros.", r.cantidad ? null : "aviso"),
             r.muestra.length ? h("ul.lista-simple", r.muestra.map(function (a) {
@@ -116,7 +124,7 @@
             r.cantidad > r.muestra.length ? h("p.texto-3.chico", "…y " + (r.cantidad - r.muestra.length) + " más.") : null));
           if (!aplicar || !r.cantidad) return;
           return P.confirmar("Se va a cambiar el límite de " + P.f.cuantos(r.cantidad, "afiliado", "afiliados") + " a " + P.f.pesos(importe) + ". Queda registrado en el historial.", { aceptar: "Aplicar a " + r.cantidad }).then(function (ok) {
-            if (!ok) return;
+            if (!ok || actual !== consulta) return;
             return P.post("/afiliados/limites/masivo", { filtros: seleccion, nuevo_limite: importe }).then(function (x) {
               if (!x.encolado) P.aviso(x.mensaje, "ok");
               m.cerrar();
@@ -134,6 +142,7 @@
         h("div.grilla.grilla-2", P.campo("Límite actual", h("div.fila", { style: { flexWrap: "nowrap", gap: "6px" } }, op, monto)), P.campo("Ubicación", ubicacion)),
         h("div.filtro-rango-fechas", { role: "group", "aria-label": "Fechas de estadía" }, P.campo("Con estadía desde", desde), P.campo("Hasta", hasta)),
         h("div.grilla.grilla-2", P.campo("Departamental", departamental), P.campo("Origen", origen)),
+        h("div.fila", P.botonLimpiarFiltros(limpiarFiltros)),
         P.campo("Nuevo límite", h("div.campo-con-prefijo.campo-grande", h("span", "$"), nuevo), { requerido: true }),
         vista),
       acciones: [
@@ -151,7 +160,7 @@
     if (q.en_predio) P.cache["tabla:afiliados"] = { filtros: { en_predio: q.en_predio } };
     function abrirAfiliado() { return formAfiliado({}, function () { t.recargar(); }); }
     var t = P.tabla({
-      listado: "afiliados", placeholderBuscar: "Nombre, DNI, legajo o departamental",
+      listado: "afiliados", filtroEnRuta: "en_predio", placeholderBuscar: "Nombre, DNI, legajo o departamental",
       alClickFila: P.esAdmin() ? function (f) { P.ruta.ir("/afiliados/" + f.id); } : null,
       celdas: {
         en_predio: function (v) { return Number(v) ? P.chip("En el predio", "CONFIRMADA") : ""; },

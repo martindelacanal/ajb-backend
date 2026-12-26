@@ -98,6 +98,13 @@
         alCambiarTexto: function () { elegido = null; disponible.textContent = ""; prepararCantidad(); },
         alElegir: function (o) { elegido = o.dato; prepararCantidad(); mostrarDisponible(); cantidad.focus(); cantidad.select(); },
       });
+      function limpiarBusqueda() {
+        elegido = null;
+        disponible.textContent = "";
+        combo.limpiar();
+        prepararCantidad();
+        combo.foco();
+      }
       function mostrarDisponible() {
         if (!elegido) { disponible.textContent = ""; return; }
         var productoConsultado = elegido, origenConsultado = origen.value;
@@ -184,7 +191,8 @@
         alCerrar: function () { dejarDeLeer(); },
         contenido: h("div.columna",
           h("div.grilla.grilla-2", P.campo("Sale de (boca de origen)", origen), P.campo("Llega a (boca de destino)", destino)),
-          h("div.fila-campos", P.campo("Producto", h("div", combo.el, disponible), { clase: "crece" }), P.campo("Cantidad", h("div", h("div.fila.cantidad-con-unidad", cantidad, zonaUnidad), ayudaCantidad)),
+          h("div.fila-campos", P.campo("Producto", h("div", combo.el, disponible), { clase: "crece" }), P.botonLimpiarFiltros(limpiarBusqueda),
+            P.campo("Cantidad", h("div", h("div.fila.cantidad-con-unidad", cantidad, zonaUnidad), ayudaCantidad)),
             h("div.campo", h("span.campo-etiqueta", " "), P.btn("Agregar", { tipo: "celeste", icono: "mas", onclick: agregar }))),
           lista,
           P.esAdmin() && !esEnvio ? baja : null,
@@ -265,6 +273,39 @@
     P.ruta.ir(P.puedeGestionarCajas() ? "/gestion/solicitudes" : "/solicitudes");
   };
 
+  function recibirElegidos(eleccion, recargar) {
+    var filas = eleccion.filas;
+    var casillas = filas.map(function (f) {
+      return P.check(P.f.cantidad(f.cantidad, f.unidad) + " × " + f.producto, true,
+        "Solicitud N° " + f.id + " · Desde " + f.origen + (Number(f.baja_automatica) ? " · Baja automática al recibir" : ""), actualizar);
+    });
+    function marcadas() { return filas.filter(function (_f, i) { return casillas[i].input.checked; }); }
+    function actualizar() {
+      var n = marcadas().length;
+      confirmar.disabled = !n;
+      confirmar.textContent = "Confirmar recepción (" + n + ")";
+    }
+    var confirmar = P.btn("Confirmar recepción", { tipo: "primario", onclick: function () {
+      var lineas = marcadas().map(function (f) {
+        return { id: f.id, producto_id: f.producto_id, producto: f.producto, cantidad: f.cantidad, unidad: f.unidad,
+          boca_origen_id: f.boca_origen_id, baja_automatica: Number(f.baja_automatica) };
+      });
+      if (!lineas.length) return;
+      casillas.forEach(function (c) { c.input.disabled = true; });
+      P.ejecutar(confirmar, function () {
+        return P.post("/solicitudes/recibir", { confirmar: true, boca_destino_id: filas[0].boca_destino_id, lineas: lineas })
+          .then(function (r) { if (!r.encolado) P.aviso(r.mensaje, "ok"); });
+      }).catch(function () {}).finally(function () { m.cerrar(); recargar(); });
+    } });
+    actualizar();
+    var m = P.modal({
+      titulo: "Recibir en " + filas[0].destino,
+      subtitulo: "Revisá las cantidades. Desmarcá lo que falta o llegó con diferencias para dejarlo pendiente.",
+      contenido: h("ul.lista-simple", casillas.map(function (c) { return h("li", c); })),
+      acciones: [P.btn("Cancelar", { onclick: function () { m.cerrar(); } }), confirmar],
+    });
+  }
+
   P.vistaSolicitudes = function (c, opciones) {
     opciones = opciones || {};
     var vista = P.cache["solicitudes:vista"] || "todas";
@@ -310,11 +351,16 @@
       var tarea = vista === "despachar" || vista === "recibir";
       tabla = P.tabla({
         listado: "solicitudes", claveEstado: (tarea ? "solicitudes-tarea-" : "solicitudes-") + vista,
-        filtrosFijos: tarea ? { tarea: vista, f_estado: vista === "despachar" ? "PENDIENTE" : "DESPACHADA" } : {},
-        filtrosOcultos: tarea ? ["estado", "recibida"] : [],
-        filtrosIniciales: vista === "no_recibidas" ? { recibida: "0" } : {},
+        filtrosFijos: tarea ? { tarea: vista, f_estado: vista === "despachar" ? "PENDIENTE" : "DESPACHADA" } : vista === "no_recibidas" ? { f_recibida: "0" } : {},
+        filtrosOcultos: tarea ? ["estado", "recibida"] : vista === "no_recibidas" ? ["recibida"] : [],
         placeholderBuscar: "Producto, boca o pedido",
         acciones: acciones,
+        seleccion: vista === "recibir" ? {
+          singular: "renglón", plural: "renglones", grupoVisible: "boca_destino_id",
+          ayuda: "Marcá un producto y usá la casilla superior para elegir todos los de ese destino en esta página.",
+          etiquetaTodos: "Elegir todos los productos de este destino en la página",
+          acciones: [{ texto: "Recibir seleccionados", icono: "recibir", tipo: "ok", accion: recibirElegidos }],
+        } : null,
         celdas: { cantidad: function (v, f) { return P.f.cantidad(v, f.unidad); } },
         tituloVacio: vista === "despachar" ? "No hay nada para despachar" : vista === "recibir" ? "No hay nada en camino" : "No hay solicitudes",
       });

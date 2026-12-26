@@ -19,7 +19,12 @@
     ], estado, { alCambiar: function (valor) { estado = valor; pagina = 1; cargar().catch(P.error); } });
     c.appendChild(P.cabeceraConAcciones("Historial de notificaciones", "Tus notificaciones, incluidas las leídas y las resueltas. Los horarios corresponden a Argentina.",
       P.btn("Actualizar", { tipo: "secundario", icono: "refrescar", onclick: function (ev) { P.ejecutar(ev.currentTarget, cargar); } })));
-    c.appendChild(h("div.fila.notificaciones-filtros", P.campo("Estado", filtro)));
+    c.appendChild(h("div.fila.notificaciones-filtros", P.campo("Estado", filtro),
+      P.botonLimpiarFiltros(function () {
+        filtro.value = estado = "todos";
+        pagina = 1;
+        cargar().catch(P.error);
+      })));
     c.appendChild(listado);
 
     function cargar() {

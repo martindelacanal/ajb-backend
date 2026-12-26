@@ -411,6 +411,33 @@ L.compras = {
   },
 };
 
+L.compras_anteriores = {
+  titulo: "Compras del sistema anterior",
+  alcance: alcanceBocas("c.boca_id"),
+  from: require("./compras-ajbgestion").origenListado,
+  where: "c.predio_id = :pid",
+  columnas: [
+    { clave: "id", titulo: "ID", expr: "c.id", tipo: "int", oculta: true },
+    { clave: "codigo", titulo: "N° anterior", expr: "c.codigo", tipo: "int", buscar: true },
+    { clave: "fecha_carga", titulo: "Fecha de carga", expr: "c.fecha_carga", tipo: "date" },
+    { clave: "proveedor", titulo: "Proveedor", expr: "c.proveedor", buscar: true },
+    { clave: "factura", titulo: "Factura", expr: "c.factura", buscar: true },
+    { clave: "fecha_factura", titulo: "Fecha factura", expr: "c.fecha_factura", tipo: "date" },
+    { clave: "remito", titulo: "Remito", expr: "c.remito", buscar: true },
+    { clave: "fecha_remito", titulo: "Fecha remito", expr: "c.fecha_remito", tipo: "date" },
+    { clave: "items", titulo: "Renglones", expr: "c.items", tipo: "int" },
+    { clave: "total", titulo: "Total original", expr: "c.total", tipo: "money" },
+    { clave: "total_items", titulo: "Suma de artículos", expr: "c.total_items", tipo: "money" },
+    columnaEstadoCompra,
+  ],
+  filtros: [
+    { clave: "desde", titulo: "Carga desde", tipo: "desde", expr: "SUBSTR(c.fecha_carga, 1, 10)" },
+    { clave: "hasta", titulo: "Carga hasta", tipo: "hasta", expr: "SUBSTR(c.fecha_carga, 1, 10)" },
+    { ...filtroEstadoCompra, opciones: estadosCompra.filter(o => ["CARGADA", "ANULADA"].includes(o.valor)) },
+  ],
+  orden: { clave: "fecha_carga", dir: "desc" },
+};
+
 L.compras_productos = {
   roles: ["ADMIN"],
   titulo: "Compras por producto",
@@ -487,6 +514,7 @@ L.solicitudes = {
     { clave: "baja_automatica", titulo: "Baja automática", expr: "s.baja_automatica", tipo: "bool", oculta: true },
     { clave: "boca_origen_id", titulo: "Origen ID", expr: "s.boca_origen_id", tipo: "int", oculta: true, interna: true },
     { clave: "boca_destino_id", titulo: "Destino ID", expr: "s.boca_destino_id", tipo: "int", oculta: true, interna: true },
+    { clave: "producto_id", titulo: "Producto ID", expr: "s.producto_id", tipo: "int", oculta: true, interna: true },
     { clave: "unidad", titulo: "Unidad", expr: "p.unidad", oculta: true, interna: true },
     { clave: "fecha_recepcion", titulo: "Fecha de recepción", expr: "s.fecha_recepcion", tipo: "dt", oculta: true },
   ],

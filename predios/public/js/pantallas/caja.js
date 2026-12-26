@@ -259,7 +259,8 @@
           P.btn("Mes anterior", { tipo: "suave", chico: true, onclick: function () {
             var ultimo = P.sumarDias(primero, -1);
             periodo(ultimo.slice(0, 8) + "01", ultimo);
-          } })),
+          } }),
+          P.botonLimpiarFiltros(function () { periodo(hoy, hoy); })),
         h("div.grilla.grilla-2", P.campo("Desde", desde), P.campo("Hasta", hasta)),
         resultado),
       acciones: [

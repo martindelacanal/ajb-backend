@@ -97,4 +97,29 @@ test("la revisión calculada por Mi AJB coincide con la notebook y la orden no c
     assert.equal((await local.get("SELECT estado FROM predio_solicitud")).estado, "DESPACHADA");
     assert.equal((await db.get("SELECT cantidad FROM predio_stock WHERE boca_id=1")).cantidad, 12);
     assert.equal((await db.get("SELECT COUNT(*) n FROM predio_solicitud")).n, 0);
+
+    // El archivo de compras comparte el canal firmado, sin volver a ingresar mercadería.
+    await db.run("UPDATE predio_comando SET estado='OK'");
+    const archivo = {
+      cabeceras: [{ ID_EMPRESA: 1, CODIGO: 89, FECHA_CARGA: "2026-12-01", PROVEEDOR: "Café", FACTURA: "0001-004", IMPORTE_TOTAL: 1600 }],
+      renglones: [{ ID_EMPRESA: 1, CODIGO: 89, PRODUCTO: "Aceite", CANTIDAD: 8, PRECIO_UNITARIO: 200 }],
+    };
+    const archivar = rev => preparar(db, archivo, rev, central, undefined, true);
+    const prueba = await archivar(null);
+    const ordenArchivo = await archivar(prueba.revision);
+    const firmada = await db.get("SELECT cuerpo FROM predio_comando WHERE id = ?", [ordenArchivo.orden]);
+    assert.deepEqual((await aplicar(firmada.cuerpo)).resumen, prueba.resumen);
+    const doc = await local.get("SELECT * FROM predio_config WHERE clave LIKE 'ajbgestion.compra.%'");
+    assert.equal((await db.get("SELECT COUNT(*) n FROM predio_config WHERE clave LIKE 'ajbgestion.compra.%'")).n, 0);
+    await db.run("INSERT INTO predio_config (predio_id,id,clave,valor) VALUES (?,?,?,?)", [1, doc.id, doc.clave, doc.valor]);
+    assert.equal((await archivar(null)).aplicado, true);
+    const ctx = { db, pid: 1, codigoPredio: "MIRAMAR", modo: "central", usuario: { rol: "SUPERVISOR", bocas: [1] },
+      query: { q: "0001-004", f_desde: "2026-12-01" } };
+    const api = require("../predios/lib/api");
+    const listado = await api.ejecutar(ctx, "GET", "/listados/compras_anteriores");
+    assert.equal(listado.total, 1);
+    assert.equal(listado.filas[0].proveedor, "Café");
+    assert.equal(listado.filas[0].total_items, 1600);
+    assert.equal(listado.filas[0].remito, null);
+    assert.equal((await api.ejecutar(ctx, "GET", "/compras-anteriores/" + doc.id)).items.length, 1);
   });

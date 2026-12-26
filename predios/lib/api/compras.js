@@ -204,6 +204,18 @@ async function detalleCompra(ctx) {
   return { compra: c, items, revision: Number(c.revision) };
 }
 
+async function detalleAnterior(ctx) {
+  const { PREFIJO } = require("../compras-ajbgestion");
+  const id = U.id(ctx.params.id);
+  const fila = await ctx.db.get("SELECT valor FROM predio_config WHERE predio_id = ? AND id = ? AND clave LIKE ?",
+    [ctx.pid, id, PREFIJO + "%"]);
+  if (!fila) throw U.error("No encontramos la compra anterior", 404);
+  const { detalle, huella, ...compra } = JSON.parse(fila.valor);
+  await puedeComprar(ctx.db, ctx, compra.boca_id);
+  const boca = await N.obtener(ctx.db, ctx, "predio_boca", compra.boca_id);
+  return { compra: { ...compra, id, boca: boca?.nombre, observaciones: detalle.observaciones }, items: detalle.items };
+}
+
 async function anularCompra(ctx) {
   if (!esAdmin(ctx)) throw U.error("Sólo un administrador puede anular una compra", 403);
   const id = U.id(ctx.params.id);
@@ -267,6 +279,7 @@ module.exports = {
     { m: "POST", p: "/compras/temporal", h: ctx => crearCompra(ctx, true), escritura: true },
     { m: "POST", p: "/compras/:id/revisar", h: ctx => crearCompra(ctx, ctx.body.temporal === true), escritura: true },
     { m: "GET", p: "/compras/:id", h: detalleCompra },
+    { m: "GET", p: "/compras-anteriores/:id", h: detalleAnterior },
     { m: "POST", p: "/compras/:id/anular", h: anularCompra, escritura: true, roles: ["ADMIN"] },
   ],
 };

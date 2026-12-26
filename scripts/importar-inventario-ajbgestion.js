@@ -6,17 +6,20 @@ const fs = require("node:fs");
 const { parseArgs } = require("node:util");
 const { crearMysql } = require("../predios/lib/db-mysql");
 const { simularInventario, simularDespachos } = require("../predios/lib/inventario-ajbgestion");
+const { simularCompras } = require("../predios/lib/compras-ajbgestion");
 const { firmar } = require("../predios/lib/firma");
 const U = require("../predios/lib/util");
 
 const ACCION = "INVENTARIO_AJBGESTION_MIRAMAR";
 
-async function preparar(t, datos, revision, central, despachar) {
+async function preparar(t, datos, revision, central, despachar, compras = false) {
+  if (compras && despachar !== undefined) throw U.error("Las compras históricas se importan por separado");
   const p = await t.get(`SELECT codigo, activo, escritor, equipo, equipo_id, instancia_id, version_local,
     ultima_conexion, pendientes_local FROM predio WHERE id = 1${revision ? t.forUpdate : ""}`);
   if (p?.codigo !== "MIRAMAR" || !p.activo || p.escritor !== "LOCAL" || p.equipo?.toLowerCase() !== "ajbmiramar" ||
       !p.equipo_id || !p.instancia_id) throw U.error("Revisá la instalación titular de Miramar");
-  const plan = despachar === undefined ? await simularInventario(t, datos) : await simularDespachos(t, datos, despachar);
+  const plan = compras ? await simularCompras(t, datos)
+    : despachar === undefined ? await simularInventario(t, datos) : await simularDespachos(t, datos, despachar);
   const resultado = { aplicado: plan.aplicado, revision: plan.revision, resumen: plan.resumen };
   if (plan.aplicado || !revision) return resultado;
   if (revision !== plan.revision) throw U.error("Cambió el inventario desde la simulación");
@@ -29,11 +32,11 @@ async function preparar(t, datos, revision, central, despachar) {
   }
   const contenido = JSON.stringify({
     accion: ACCION, predio: p.codigo, equipo: p.equipo_id, instancia: p.instancia_id,
-    vence: Date.now() + 15 * 60000, revision, datos, despachar,
+    vence: Date.now() + 15 * 60000, revision, datos, despachar, compras: compras || undefined,
   });
   const cuerpo = JSON.stringify({ contenido, firma: firmar(contenido, central.claveFirma().privada) });
   const r = await t.run(`INSERT INTO predio_comando (predio_id, tipo, ruta, cuerpo, descripcion)
-    VALUES (1, 'SISTEMA', ?, ?, ?)`, [ACCION, cuerpo, despachar
+    VALUES (1, 'SISTEMA', ?, ?, ?)`, [ACCION, cuerpo, compras ? "Compras de AJBGestion desde el 01/12/2026" : despachar
       ? "Envíos pendientes de AJBGestion · " + despachar.join(", ")
       : "Inventario inicial de AJBGestion desde el 01/12/2026"]);
   return { ...resultado, orden: r.insertId };
@@ -43,11 +46,12 @@ async function main() {
   const { values } = parseArgs({ options: {
     archivo: { type: "string" }, aplicar: { type: "string" }, "allow-production": { type: "boolean" },
     "despachar-pendientes": { type: "string" },
+    compras: { type: "boolean" },
   } });
   const pedidos = values["despachar-pendientes"];
   if (!values.archivo || (values.aplicar !== undefined && !/^[a-f0-9]{64}$/.test(values.aplicar)) ||
       (pedidos !== undefined && !/^[1-9]\d*(,[1-9]\d*)*$/.test(pedidos))) {
-    throw U.error("Uso: --archivo inventario.json [--despachar-pendientes 123,456] [--aplicar REVISION] [--allow-production]");
+    throw U.error("Uso: --archivo datos.json [--despachar-pendientes 123,456 | --compras] [--aplicar REVISION] [--allow-production]");
   }
   require("dotenv").config({ quiet: true });
   if (!["localhost", "127.0.0.1", "::1"].includes(process.env.DB_HOST) &&
@@ -60,7 +64,7 @@ async function main() {
   const pool = require("../api/connection/connection").promise();
   try {
     const db = crearMysql(pool, { predioId: 1 });
-    const r = await db.tx(t => preparar(t, datos, values.aplicar, central, pedidos?.split(",").map(Number)));
+    const r = await db.tx(t => preparar(t, datos, values.aplicar, central, pedidos?.split(",").map(Number), values.compras));
     console.log(JSON.stringify(r));
   } finally {
     await pool.end();

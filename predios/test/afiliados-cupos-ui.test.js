@@ -18,6 +18,7 @@ function pantalla(t) {
   const entorno = { window: {}, document: { documentElement: { getAttribute: k => k === "data-predio" ? "MIRAMAR" : null }, addEventListener() {} } };
   const cargar = archivo => vm.runInNewContext(fs.readFileSync(path.join(__dirname, "../public/js", archivo), "utf8"), entorno);
   cargar("nucleo.js");
+  cargar("componentes.js");
   const P = entorno.window.P;
   async function llamar(metodo, ruta, body = {}) {
     try {
@@ -162,6 +163,19 @@ test("un importe inválido no da de alta ni reemplaza el cupo existente por cero
   s.campos.Cupo.value = "0";
   await s.pulsar("Guardar");
   assert.equal(await s.cupo("114"), 0);
+});
+
+test("limpiar la selección de límites no aplica cambios ni borra el nuevo importe", async t => {
+  const s = pantalla(t);
+  await s.abrir();
+  await s.pulsar("Modificar límites");
+  s.campos["Nuevo límite"].value = "3000";
+  const filtros = ["comparacion", "Monto actual", "Ubicación", "Con estadía desde", "Hasta", "Origen", "Departamental"];
+  filtros.forEach(k => { s.campos[k].value = "1"; });
+  await s.pulsar("Limpiar filtros");
+  assert.ok(filtros.every(k => s.campos[k].value === ""));
+  assert.equal(s.campos["Nuevo límite"].value, "3000");
+  assert.deepEqual(s.pedidos, []);
 });
 
 test("el cambio masivo exige filtros completos y confirma el importe que se guarda", async t => {

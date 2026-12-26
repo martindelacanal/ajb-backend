@@ -192,6 +192,32 @@ solicitudes por producto. Verificar en la notebook y la réplica que se descont�
 origen y que los renglones esperan la confirmación de la boca. Repetir la misma orden devuelve
 el comprobante guardado. Las facturas históricas se tratan por separado.
 
+### Comprobantes de compras de AJBGestion
+
+En Miramar, **Compras → Sistema anterior** permite a Administración y a quienes
+atienden Almacén buscar por número, proveedor, factura o remito, consultar e
+imprimir el comprobante original. El filtro de fechas usa la fecha de carga.
+Los renglones conservan las unidades del sistema anterior y las anulaciones.
+El detalle es de solo lectura y no modifica existencias, precios, caja ni estadísticas
+de compras nuevas.
+
+Para el corte del 1/12/2026, usar una copia de Access en modo de lectura. Preparar
+un JSON privado con `cabeceras` de COMPRAS_HEADER desde esa fecha por FECHA_CARGA
+y `renglones` de COMPRAS_DETALLE por ID_EMPRESA y CODIGO. Conservar números como
+texto y fechas ISO locales. El ejemplo está en `test/compras-ajbgestion.test.js`.
+Verificar cantidades, importes y correspondencia con la copia del inventario antes de aplicar.
+
+```sh
+node scripts/importar-inventario-ajbgestion.js --compras --archivo compras.json --allow-production
+node scripts/importar-inventario-ajbgestion.js --compras --archivo compras.json --allow-production --aplicar REVISION
+```
+
+Se utiliza la misma firma y la misma comprobación de servidor único que para el
+inventario. La notebook archiva cada documento en una clave interna replicada
+`ajbgestion.compra.EMPRESA/CODIGO` excluida de la configuración pública. Repetir
+la importación omite comprobantes idénticos y rechaza datos contradictorios.
+Comprobar el acuse de la orden y comparar cantidades y huellas con la réplica.
+
 ## Ingreso y red local
 
 - El ingreso es igual al de Mi AJB. Las fotos salen de la galería del login del sistema general
@@ -537,8 +563,13 @@ pendiente. El descuento de haberes siempre queda pendiente de la departamental.
   El menú local se actualiza al consultar avisos en Solicitudes o Compras una vez cerrados
   los formularios. Si la pestaña estaba abierta antes de la actualización, recargarla.
   Al despachar se descuenta de Almacén todo el envío, que debe tener stock suficiente.
-  Cada boca suma lo que confirma en **Solicitudes → Para recibir → Recibí**, producto por
-  producto. La vista abarca las bocas asignadas y permite buscar por las observaciones.
+  En **Solicitudes → Para recibir**, cada boca puede usar **Recibí** en una fila o
+  marcar varias y elegir **Recibir seleccionados**. La casilla del encabezado marca
+  los renglones de ese destino en la página visible. Si hay varios destinos, primero
+  marcá una fila. Revisá las cantidades y desmarcá los faltantes o diferencias antes
+  de **Confirmar recepción**. Lo desmarcado sigue pendiente. Si alguien ya recibió
+  una de las filas elegidas, se cancela la operación completa para que puedas revisarla.
+  La vista abarca las bocas asignadas y permite buscar por las observaciones.
   **Pedir productos** inicia una solicitud que aún necesita despacho. El **Traspaso directo**
   de Administración registra la salida y la recepción en el momento.
 - **Traspasos y pedidos entre bocas**: cualquier producto se puede partir (0,5 = la mitad) y

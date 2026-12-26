@@ -379,7 +379,7 @@ body:has(.velo) .avisos { top: 14px; bottom: auto; }
 
 /* ---------------------------------------------------------------- tablas */
 .tabla-caja { overflow: visible; }
-.tabla-barra { display: flex; gap: 10px; align-items: flex-end; padding: 16px 16px 12px; border-bottom: 1px solid var(--linea); }
+.tabla-barra { display: flex; flex-wrap: wrap; gap: 10px; align-items: flex-end; padding: 16px 16px 12px; border-bottom: 1px solid var(--linea); }
 .tabla-barra > .btn { min-height: 40px; flex: 0 0 auto; }
 .tabla-barra .campo-control { min-height: 40px; padding-top: 7px; padding-bottom: 7px; }
 .tabla-barra .tabla-buscar { flex: 1 1 180px; min-width: 0; max-width: none; }
@@ -736,7 +736,7 @@ table.tabla { width: 100%; border-collapse: separate; border-spacing: 0; font-si
   .tabla-barra { gap: 7px; padding: 12px; }
   .tabla-barra > .btn { padding: 8px 9px; font-size: 14px; }
   .tabla-barra > .btn > .icono { display: none; }
-  .tabla-barra .tabla-buscar { flex: 1 1 0; }
+  .tabla-barra .tabla-buscar { flex-basis: 100%; }
   .tabla-filtros { padding: 14px 12px; gap: 12px; }
   .tabla-filtros > .campo { flex-basis: calc(50% - 6px); }
   .tabla-pie { padding: 8px 12px; }

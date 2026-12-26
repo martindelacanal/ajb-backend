@@ -17,6 +17,7 @@ function pantalla({ gestor = true, respuestas = {}, confirmar = async () => true
   };
   const cargar = archivo => vm.runInNewContext(fs.readFileSync(path.join(__dirname, "../public/js", archivo), "utf8"), entorno);
   cargar("nucleo.js");
+  cargar("componentes.js");
   const P = entorno.window.P;
   const campos = {}, botones = {}, envios = [], avisos = [], filas = [];
   class Nodo {
@@ -356,6 +357,27 @@ test("en «Pedir productos», leer el siguiente suma el que estaba con la cantid
   assert.equal(lector.leer, null);
 });
 
+test("limpiar la búsqueda de un envío conserva los productos agregados, las bocas y la observación", async () => {
+  const s = pantalla();
+  const { lector } = conLector(s);
+  s.P.opciones = async () => [{ valor: 1, texto: "Almacén", es_almacen: true }, { valor: 2, texto: "Comedor" }];
+  s.cargar("pantallas/stock.js");
+  s.P.formSolicitud("envio");
+  await esperar();
+  s.campos["Llega a (boca de destino)"].value = "2";
+  s.campos.Observaciones.value = "Para el viernes";
+  lector.elegir({ id: 7, nombre: "Agua", unidad: null });
+  s.campos.Cantidad.value = "6";
+  s.botones.Agregar();
+  lector.elegir({ id: 9, nombre: "Yerba", unidad: null });
+  s.botones["Limpiar filtros"]();
+  assert.equal(s.envios.length, 0);
+  s.botones.Despachar();
+  await esperar();
+  assert.deepEqual(s.envios, [{ ruta: "/envios", datos: { boca_origen_id: 1, boca_destino_id: 2,
+    observaciones: "Para el viernes", baja_automatica: false, lineas: [{ producto_id: 7, cantidad: 6 }] } }]);
+});
+
 test("en Compras, Supervisión con Almacén puede crear el producto leído y seguir la compra, sin dar de alta proveedores", async () => {
   function abrir(rol, almacen) {
     const producto = { id: 19, nombre: "Agua", codigo: "7790001000029", precio_compra: 1100, precio_venta: 1700 };
@@ -429,6 +451,12 @@ test("al cargar una compra, leer el siguiente no cambia la cantidad ni el precio
   assert.match(s.avisos.at(-1).texto, /Cargá el precio unitario/);
   const lineas = JSON.parse(s.guardado["predio.compra-borrador"]).lineas.map(l => [l.producto.id, l.cantidad, l.precio_unitario]);
   assert.deepEqual(lineas, [[7, 24, 900], [8, 1, 4100]]);
+  const borrador = s.guardado["predio.compra-borrador"];
+  s.campos["Filtrar productos"].escribir("agua");
+  s.botones["Limpiar filtros"]();
+  assert.equal(s.campos["Filtrar productos"].value, "");
+  assert.equal(s.guardado["predio.compra-borrador"], borrador);
+  assert.equal(s.envios.length, 0);
 });
 
 test("al corregir la cantidad de una compra, el costo del mismo renglón conserva el cursor", async () => {

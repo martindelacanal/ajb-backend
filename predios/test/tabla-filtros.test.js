@@ -12,7 +12,7 @@ const { importarCatalogo } = require("../lib/importacion");
 const N = require("../lib/negocio");
 const api = require("../lib/api");
 
-function pantalla() {
+function pantalla(history) {
   const solicitudes = [], descargas = [], menus = [];
   class Nodo {
     constructor(tag, clases = []) {
@@ -33,7 +33,9 @@ function pantalla() {
     removeEventListener() {}
     contains(n) { return n === this || this.hijos.some(x => x instanceof Nodo && x.contains(n)); }
     querySelectorAll(selector) {
-      const coincide = n => selector[0] === "." ? n.clases.includes(selector.slice(1)) : n.tag === selector;
+      const casilla = /^input\[(data-sel(?:-todos)?)\]$/.exec(selector);
+      const coincide = n => casilla ? n.tag === "input" && n.getAttribute(casilla[1]) !== null
+        : selector[0] === "." ? n.clases.includes(selector.slice(1)) : n.tag === selector;
       return this.hijos.flatMap(n => n instanceof Nodo ? (coincide(n) ? [n] : []).concat(n.querySelectorAll(selector)) : []);
     }
     querySelector(s) { return this.querySelectorAll(s)[0] || null; }
@@ -48,7 +50,7 @@ function pantalla() {
       if (v === undefined || v === null) continue;
       if (k.startsWith("on")) n.addEventListener(k.slice(2), v);
       else if (k === "style") Object.assign(n.style, v);
-      else if (k === "value" || k === "hidden" || k === "id") n[k] = v;
+      else if (k === "value" || k === "hidden" || k === "id" || k === "checked") n[k] = v;
       else n.setAttribute(k, v);
     }
     for (const x of hijos.flat(Infinity)) if (x !== undefined && x !== null && x !== false) n.appendChild(x);
@@ -70,7 +72,7 @@ function pantalla() {
     menuFlotante: (_boton, items) => { menus.push(items); },
   };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, "../public/js/componentes.js"), "utf8"), {
-    window: { P, addEventListener() {}, removeEventListener() {} }, document: documento, setTimeout, clearTimeout,
+    window: { P, addEventListener() {}, removeEventListener() {} }, document: documento, history, setTimeout, clearTimeout,
   });
   P.menuFlotante = (_boton, items) => { menus.push(items); };
   return { P, solicitudes, descargas, menus };
@@ -291,6 +293,7 @@ test("todas las secciones comparten buscador y exportación fuera del panel cerr
   for (const listado of Object.keys(listados.LISTADOS)) {
     const t = s.P.tabla({ listado }); await resolver();
     const barra = t.el.querySelector(".tabla-barra"), panel = t.el.querySelector(".tabla-filtros"), boton = t.el.querySelector(".tabla-boton-filtros");
+    assert.equal(barra.querySelectorAll("button").filter(b => b.hijos.includes("Limpiar filtros")).length, 1, listado);
     assert.equal(panel.hidden, true, listado);
     assert.equal(boton.getAttribute("aria-expanded"), "false", listado);
     assert.equal(boton.getAttribute("aria-controls"), panel.id, listado);
@@ -308,6 +311,101 @@ test("todas las secciones comparten buscador y exportación fuera del panel cerr
     assert.equal(panel.contains(t.el.querySelector(".tabla-exportar")), false, listado);
     assert.equal(ids.has(panel.id), false); ids.add(panel.id);
   }
+});
+
+test("Limpiar filtros cancela búsquedas y montos pendientes, olvida los filtros y conserva el orden y tamaño", async () => {
+  const s = pantalla();
+  const clave = "tabla:afiliados";
+  s.P.cache[clave] = { q: "Ejemplo", tam: 25, pagina: 3, orden: "nombre", dir: "desc",
+    filtros: { limite: "lte:450", departamental: "7", estadia_desde: "2026-11-02", estadia_hasta: "2026-11-03", origen: "MANUAL" } };
+  let completar;
+  s.P.opciones = () => new Promise(resolve => { completar = resolve; });
+  const t = s.P.tabla({ listado: "afiliados" });
+  await resolver();
+  const panel = t.el.querySelector(".tabla-filtros"), barra = t.el.querySelector(".tabla-barra");
+  const buscar = barra.querySelector("input"), monto = panel.querySelectorAll("input").find(el => el.value === "450");
+  assert.equal(buscar.value, "Ejemplo");
+  assert.equal(panel.hidden, true);
+  assert.equal(t.parametros().f_departamental, "7");
+  buscar.value = "Otra"; buscar.disparar("input");
+  monto.value = "500"; monto.disparar("input");
+  barra.querySelectorAll("button").find(b => b.hijos.includes("Limpiar filtros")).disparar("click");
+  completar([{ valor: "7", texto: "Opción atrasada" }]);
+  await new Promise(resolve => setTimeout(resolve, 450));
+  assert.equal(s.solicitudes.length, 2);
+  assert.equal(buscar.value, "");
+  assert.ok(panel.querySelectorAll("input").every(i => i.value === ""));
+  assert.ok(panel.querySelectorAll("select").every(i => i.value === "" || i.value === "gte"));
+  assert.equal(t.el.querySelector(".tabla-filtros-numero").hidden, true);
+  assert.equal(panel.hidden, true);
+  assert.equal(s.P.cache[clave].q, "");
+  assert.deepEqual(Object.keys(s.P.cache[clave].filtros), []);
+  assert.deepEqual(Object.fromEntries(new URL(s.solicitudes.at(-1), "http://fixture").searchParams),
+    { pagina: "1", tam: "25", orden: "nombre", dir: "desc" });
+  t.el.querySelector(".tabla-exportar").disparar("click"); s.menus.at(-1)[0].accion(); await resolver();
+  assert.deepEqual(Object.fromEntries(new URL(s.descargas.at(-1), "http://fixture").searchParams),
+    { orden: "nombre", dir: "desc", formato: "csv", modo: "completo" });
+  const otra = s.P.tabla({ listado: "afiliados", filtrosIniciales: { origen: "MANUAL" } });
+  await resolver();
+  assert.deepEqual({ ...otra.parametros() }, { orden: "nombre", dir: "desc" });
+});
+
+test("Limpiar filtros en una tabla local elimina la búsqueda y conserva el contexto y el panel abierto", async () => {
+  const { P } = pantalla();
+  const tabla = P.tabla({ claveEstado: "dialogo-reservas", filtrosFijos: { f_ocupacion: "VENCIDA" },
+    filtrosIniciales: { servicio: "2" }, fuente: P.fuenteLocal({
+      meta: { titulo: "Estadías", buscador: true, columnas: [{ clave: "nombre", titulo: "Nombre" }],
+        filtros: [{ clave: "servicio", tipo: "opciones", titulo: "Servicio", opciones: [{ valor: "2", texto: "Cabaña" }] }] },
+      filas: [{ nombre: "Una", servicio: "1", ocupacion: "VENCIDA" }, { nombre: "Otra", servicio: "2", ocupacion: "VENCIDA" },
+        { nombre: "Actual", servicio: "2", ocupacion: "PRESENTE" }],
+    }) });
+  await resolver();
+  const barra = tabla.el.querySelector(".tabla-barra");
+  barra.querySelector(".tabla-boton-filtros").disparar("click");
+  const buscar = barra.querySelector("input");
+  buscar.value = "ausente"; buscar.disparar("input"); buscar.disparar("keydown"); await resolver();
+  assert.equal(tabla.el.querySelector("tbody"), null);
+  barra.querySelectorAll("button").find(b => b.hijos.includes("Limpiar filtros")).disparar("click");
+  await resolver();
+  assert.equal(tabla.el.querySelector(".tabla-filtros").hidden, false);
+  assert.equal(tabla.el.querySelector("tbody").querySelectorAll("tr").length, 2);
+  assert.deepEqual({ ...tabla.parametros() }, { f_ocupacion: "VENCIDA" });
+});
+
+test("limpiar un filtro de un enlace conserva el identificador del conteo sin volver a navegar", async () => {
+  const cambios = [];
+  const { P } = pantalla({ replaceState: (_estado, _titulo, url) => cambios.push(url) });
+  P.ruta = { actual: () => "/gestion/conteos", query: () => ({ estado: "CON_DIFERENCIAS", id: "7" }) };
+  const tabla = P.tabla({ listado: "conteos", filtroEnRuta: "estado", filtrosIniciales: { estado: "CON_DIFERENCIAS" } });
+  await resolver();
+  assert.equal(tabla.parametros().f_estado, "CON_DIFERENCIAS");
+  tabla.el.querySelectorAll("button").find(b => b.hijos.includes("Limpiar filtros")).disparar("click");
+  await resolver();
+  assert.deepEqual(cambios, ["#/gestion/conteos?id=7"]);
+  assert.deepEqual({ ...tabla.parametros() }, {});
+});
+
+test("limpiar en Notificaciones restaura Todas y la primera página", async () => {
+  const { P } = pantalla();
+  const pedidos = [];
+  let abrir;
+  P.alSalir = () => {};
+  P.ruta = { registrar: (_ruta, fn) => { abrir = fn; } };
+  P.f.cuantos = String;
+  P.get = async ruta => {
+    const p = new URL(ruta, "http://fixture").searchParams;
+    pedidos.push([p.get("estado"), p.get("pagina")]);
+    return { filas: [], pagina: Number(p.get("pagina")), total: 60, paginas: 3 };
+  };
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "../public/js/pantallas/notificaciones.js"), "utf8"), { window: { P } });
+  const c = P.h("div");
+  await abrir(c);
+  const filtro = c.querySelector("select");
+  filtro.value = "no_leidos"; filtro.disparar("change"); await resolver();
+  c.querySelectorAll("button").find(b => b.hijos.includes("Siguiente")).disparar("click"); await resolver();
+  c.querySelectorAll("button").find(b => b.hijos.includes("Limpiar filtros")).disparar("click"); await resolver();
+  assert.equal(filtro.value, "todos");
+  assert.deepEqual(pedidos, [["todos", "1"], ["no_leidos", "1"], ["no_leidos", "2"], ["todos", "1"]]);
 });
 
 test("cada rango de fechas es un grupo indivisible y conserva los dos extremos al consultar y exportar", async () => {
@@ -467,4 +565,67 @@ test("si la tabla no entra a lo ancho, los botones de cada renglón quedan fijos
   for (const parte of ["thead", "tbody", "tfoot"]) assert.equal(cuerpo.querySelector(parte).querySelectorAll(".acciones").length, 1, parte);
   cuerpo.scrollWidth = 800; t.recargar(); await resolver();
   assert.equal(cuerpo.clases.includes("se-desliza"), false);
+});
+
+test("Para recibir permite elegir los visibles de un destino y quitar diferencias antes de confirmar", async () => {
+  const { P } = pantalla();
+  const envios = [];
+  let modal;
+  const fila = { estado: "DESPACHADA", producto: "Agua", cantidad: 4, unidad: null, producto_id: 15,
+    origen: "Almacén", boca_origen_id: 1, destino: "Comedor", boca_destino_id: 2, baja_automatica: 0 };
+  let filas = [{ ...fila, id: 1 }, { ...fila, id: 2, destino: "Recepción", boca_destino_id: 3 },
+    { ...fila, id: 3, cantidad: 0.25, unidad: "KG", producto: "Queso", producto_id: 18 }];
+  P.cache["solicitudes:vista"] = "recibir";
+  P.f.cantidad = String;
+  Object.assign(P, {
+    ruta: { registrar() {} }, alSalir() {}, esAdmin: () => false,
+    estado: { sesion: { usuario: { rol: "CAJERO", bocas: [2, 3] } } },
+    formatoCelda: (_, v) => String(v ?? ""), textoTabla: v => v,
+    get: async ruta => ruta.endsWith("/meta") ? listados.meta({ usuario: { rol: "CAJERO" } }, "solicitudes")
+      : { filas, total: 21, pagina: 1, tam: 10, paginas: 3 },
+    modal: opciones => { modal = opciones; return { cerrar() { modal = null; } }; },
+    ejecutar: (_boton, trabajo) => trabajo(),
+    post: async (ruta, cuerpo) => { envios.push({ ruta, cuerpo }); return { mensaje: "Listo" }; },
+  });
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "../public/js/pantallas/stock.js"), "utf8"), { window: { P } });
+  const vista = P.h("div");
+  const tabla = P.vistaSolicitudes(vista);
+  await resolver();
+  const casillas = () => vista.querySelectorAll("input[data-sel]");
+  const todos = () => vista.querySelector("input[data-sel-todos]");
+  const cambiar = (c, si) => { assert.ok(!c.disabled); c.checked = si; c.disparar("change"); };
+  const boton = texto => vista.querySelectorAll("button").find(b => b.hijos.includes(texto));
+  assert.ok(boton("Recibí"), "la recepción individual sigue disponible");
+  assert.equal(todos().disabled, true, "primero debe indicar el destino");
+  cambiar(casillas()[0], true);
+  assert.equal(casillas()[1].disabled, true);
+  cambiar(todos(), true);
+  assert.deepEqual(casillas().map(c => c.checked), [true, false, true]);
+  boton("Recibir seleccionados").disparar("click");
+  assert.equal(modal.titulo, "Recibir en Comedor");
+  assert.equal(envios.length, 0);
+  modal.acciones[0].disparar("click");
+  assert.equal(envios.length, 0);
+  boton("Recibir seleccionados").disparar("click");
+  const revisar = modal.contenido.querySelectorAll("input");
+  assert.equal(revisar.length, 2);
+  cambiar(revisar[0], false);
+  cambiar(revisar[1], false);
+  assert.equal(modal.acciones[1].disabled, true);
+  cambiar(revisar[1], true);
+  modal.acciones[1].disparar("click");
+  await resolver();
+  assert.equal(envios.length, 1);
+  assert.equal(envios[0].ruta, "/solicitudes/recibir");
+  assert.equal(envios[0].cuerpo.confirmar, true);
+  assert.equal(envios[0].cuerpo.boca_destino_id, 2);
+  assert.deepEqual(Array.from(envios[0].cuerpo.lineas, f => [f.id, f.cantidad, f.unidad]), [[3, 0.25, "KG"]]);
+  assert.equal(boton("Recibir seleccionados"), undefined);
+  filas = [filas[0], filas[2]];
+  tabla.recargar(); await resolver();
+  cambiar(todos(), true);
+  assert.equal(boton("Elegir los 21 que coinciden"), undefined, "nunca se eligen páginas ocultas");
+  filas = [{ ...fila, id: 80 }];
+  tabla.recargar(); await resolver();
+  assert.equal(boton("Recibir seleccionados"), undefined, "los cambios de página no arrastran la selección");
 });

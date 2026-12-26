@@ -392,6 +392,47 @@
     return imprimirHtml(h("div", copia("ORIGINAL"), h("div.corte", h("span", "✂ CORTAR AQUÍ")), copia("DUPLICADO")), ESTILO_RECIBO, c.nombre + " " + c.codigo);
   };
 
+  // La pantalla y el impreso comparten los datos originales. Un faltante no equivale a cero.
+  P.presentarCompraAnterior = function (datos) {
+    var c = datos.compra;
+    var unitario = new Intl.NumberFormat("es-AR", { style: "currency", currency: "ARS", minimumFractionDigits: 2, maximumFractionDigits: 6 });
+    function dinero(v) { return v == null ? "Sin dato" : P.f.pesos(v); }
+    function fecha(v) { return v ? (P.f.hora(v) ? P.f.fechaHora(v) : P.f.fecha(v)) : "Sin dato"; }
+    return {
+      titulo: "Compra N° " + c.codigo + " · Sistema anterior",
+      proveedor: c.proveedor || "Proveedor sin registrar",
+      anulada: c.estado === "ANULADA" ? "Compra anulada" + (c.anulada_fecha ? " el " + fecha(c.anulada_fecha) : "") : null,
+      campos: [
+        ["Fecha de carga", fecha(c.fecha_carga)], ["Boca", c.boca || "Sin dato"], ["Empresa", c.empresa],
+        ["Factura", c.factura || "Sin dato"], ["Fecha de factura", fecha(c.fecha_factura)], ["Total original", dinero(c.total)],
+        ["Remito", c.remito || "Sin dato"], ["Fecha de remito", fecha(c.fecha_remito)],
+      ],
+      items: (datos.items || []).map(function (i) {
+        return { producto: i.producto || "Producto sin identificar", cantidad: i.cantidad == null ? "Sin dato" : P.f.numero(i.cantidad),
+          unitario: i.precio_unitario == null ? "Sin dato" : unitario.format(i.precio_unitario), subtotal: dinero(i.subtotal),
+          anulado: i.anulada_fecha ? "Anulado el " + fecha(i.anulada_fecha) : null };
+      }),
+      suma: dinero(c.total_items), observaciones: c.observaciones,
+    };
+  };
+
+  P.imprimirCompraAnterior = function (datos) {
+    var d = P.presentarCompraAnterior(datos);
+    var nodo = h("div",
+      h("div.cab", h("div", h("h1", d.titulo), h("strong", d.proveedor)), h("div.der", "Consulta histórica · Miramar")),
+      d.anulada ? h("p", h("strong", d.anulada)) : null,
+      h("div.datos", d.campos.map(function (campo) { return h("div", h("span", campo[0]), h("strong", campo[1])); })),
+      h("h2", "Productos en sus unidades originales"),
+      h("table", h("thead", h("tr", h("th", "Producto"), h("th.num", "Cantidad"), h("th.num", "Precio unitario"), h("th.num", "Subtotal"))),
+        h("tbody", d.items.map(function (i) {
+          return h("tr", h("td", i.producto, i.anulado ? h("div", h("strong", i.anulado)) : null),
+            h("td.num", i.cantidad), h("td.num", i.unitario), h("td.num", i.subtotal));
+        }))),
+      h("div.totales", h("div", h("span", "Suma de renglones sin anular"), h("strong", d.suma))),
+      d.observaciones ? h("p", d.observaciones) : null);
+    return P.imprimirHtml(nodo, ESTILO_A4 + ".datos,tr,.totales { break-inside: avoid; } body { overflow-wrap: anywhere; }", d.titulo);
+  };
+
   P.imprimirCompra = function (datos) {
     var c = datos.compra;
     var temporal = c.estado === "TEMPORAL" || c.estado === "DESCARTADA";

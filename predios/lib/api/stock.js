@@ -222,14 +222,53 @@ async function recibirInterno(t, ctx, s, { permitirCualquiera = false } = {}) {
   });
 }
 
+async function confirmarRecepcion(t, ctx, s, producto, seleccion) {
+  await recibirInterno(t, ctx, s);
+  await N.auditar(t, ctx, "Recepción de solicitud", "solicitud", s.id, {
+    producto, cantidad: Number(s.cantidad), baja_automatica: Number(s.baja_automatica), seleccion,
+  });
+}
+
 async function recibir(ctx) {
   const id = U.id(ctx.params.id);
   return ctx.db.tx(async (t) => {
     const s = await N.exigir(t, ctx, "predio_solicitud", id, "No encontramos la solicitud", { bloquear: true });
-    await recibirInterno(t, ctx, s);
     const p = await N.obtener(t, ctx, "predio_producto", s.producto_id);
-    await N.auditar(t, ctx, "Recepción de solicitud", "solicitud", id, { producto: p?.nombre, cantidad: Number(s.cantidad), baja_automatica: Number(s.baja_automatica) });
+    await confirmarRecepcion(t, ctx, s, p?.nombre);
     return { id, mensaje: `Recibiste ${Number(s.cantidad)} × ${p?.nombre || "producto"}` };
+  });
+}
+
+// Sólo se acreditan los renglones que el destino revisó. Una página puede reunir varios envíos.
+async function recibirSeleccion(ctx) {
+  const { confirmar, lineas } = ctx.body;
+  if (confirmar !== true || !Array.isArray(lineas) || !lineas.length || lineas.length > 200) {
+    throw U.error("Revisá y confirmá entre 1 y 200 renglones de una misma boca");
+  }
+  const destino = U.id(ctx.body.boca_destino_id, "La boca de destino");
+  exigirBoca(ctx, destino);
+  const elegidas = new Map(lineas.map(f => [U.id(f?.id, "La solicitud"), f]));
+  if (elegidas.size !== lineas.length) throw U.error("Hay solicitudes repetidas en la selección");
+  return ctx.db.tx(async t => {
+    const filas = await t.all(`SELECT s.*, p.nombre AS producto, p.unidad FROM predio_solicitud s
+      JOIN predio_producto p ON p.predio_id = s.predio_id AND p.id = s.producto_id
+      WHERE s.predio_id = ? AND s.id IN (${t.lista(elegidas.size)}) ORDER BY s.id${t.forUpdate}`,
+    [ctx.pid, ...elegidas.keys()]);
+    if (filas.length !== elegidas.size) throw U.error("Cambió la selección. Revisá los productos pendientes.", 409);
+    for (const s of filas) {
+      const f = elegidas.get(Number(s.id));
+      exigirBoca(ctx, s.boca_destino_id);
+      if (Number(s.boca_destino_id) !== destino) throw U.error("Elegí una sola boca de destino");
+      if (s.estado !== "DESPACHADA" || f.producto_id !== Number(s.producto_id) || f.producto !== s.producto ||
+          f.unidad !== s.unidad || f.cantidad !== Number(s.cantidad) || f.boca_origen_id !== Number(s.boca_origen_id) ||
+          f.baja_automatica !== Number(s.baja_automatica)) {
+        throw U.error(`La solicitud N° ${s.id} cambió o ya fue recibida. Revisá la selección. No se registró esta recepción.`, 409);
+      }
+    }
+    const ids = filas.map(s => Number(s.id));
+    const seleccion = { primera_solicitud: ids[0], renglones: ids.length };
+    for (const s of filas) await confirmarRecepcion(t, ctx, s, s.producto, seleccion);
+    return { ids, mensaje: ids.length === 1 ? "Recibiste un renglón" : `Recibiste ${ids.length} renglones` };
   });
 }
 
@@ -391,6 +430,7 @@ module.exports = {
     { m: "GET", p: "/solicitudes/:id", h: detalleSolicitud },
     { m: "POST", p: "/solicitudes/:id/despachar", h: despachar, escritura: true },
     { m: "POST", p: "/solicitudes/:id/recibir", h: recibir, escritura: true },
+    { m: "POST", p: "/solicitudes/recibir", h: recibirSeleccion, escritura: true },
     { m: "POST", p: "/solicitudes/:id/rechazar", h: (ctx) => rechazarOAnular(ctx, "RECHAZADA"), escritura: true },
     { m: "POST", p: "/solicitudes/:id/anular", h: (ctx) => rechazarOAnular(ctx, "ANULADA"), escritura: true },
     { m: "POST", p: "/envios", h: ctx => traspaso(ctx, false), escritura: true, roles: [...ROLES_GESTION_CAJA, "CAJERO"] },
