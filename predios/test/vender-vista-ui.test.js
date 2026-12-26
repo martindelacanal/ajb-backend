@@ -309,6 +309,63 @@ test("sin cajas para mirar, o sin permiso, la vista lo dice", async () => {
   assert.deepEqual(cajero.pedidos, []);
 });
 
+test("Recepción abre en el turno actual, separa los medios y descarta importes al cambiar de caja o pasar al historial", async () => {
+  const s = pantalla({ modo: "remoto", archivos: ["impresion.js", "pantallas/caja.js"] }), P = s.P;
+  const consultas = [], impresiones = [];
+  const cajas = [
+    { id: 6, nombre: "Otra", boca: "Confitería", turno: { usuario_nombre: "Luis" } },
+    { id: 7, nombre: "Caja 1", boca: "Recepción", recepcion: true },
+    { id: 8, nombre: "Caja 2", boca: "Recepción", recepcion: true, turno: { usuario_nombre: "Ana" } },
+  ];
+  const datos = { turno_actual: { caja: "Caja 2", caja_id: 8, ultimo_cierre_id: 22, turno_id: 42, usuario_nombre: "Ana" },
+    ventas: [{ id: 1 }, { id: 2 }], confirmadas: 2, total: 170,
+    por_forma: [{ forma: "QR", total: 100 }, { forma: "EFECTIVO", total: 20 }, { forma: "DESCUENTO_TURISMO", total: 50 }] };
+  let terminarTardia;
+  P.get = async url => {
+    if (url === "/caja/panel") return { listado_recepcion: true, cajas, temporales: [] };
+    consultas.push(url);
+    if (consultas.length === 2) return new Promise(resolver => { terminarTardia = resolver; });
+    if (url.endsWith("caja_id=7")) return { turno_actual: { caja_id: 7, caja: "Caja 1", turno_id: null, ultimo_cierre_id: 98 },
+      ventas: [], por_forma: [], total: 0, confirmadas: 0 };
+    return datos;
+  };
+  P.cache = {};
+  P.hoy = () => "2026-12-14";
+  P.f.fecha = P.f.entero = String;
+  P.intervalo = () => {};
+  P.opciones = async () => [];
+  P.tabla = () => ({ el: P.h("div") });
+  P.imprimirVentasRecepcion = async resumen => impresiones.push(resumen);
+  await s.abrir("/caja");
+  s.boton("Ventas de Recepción").click();
+  await resolver();
+  const { contenido, acciones } = s.ventanas[0];
+  assert.deepEqual(consultas, ["/caja/ventas-recepcion?caja_id=8"]);
+  assert.match(contenido.textContent, /Turno actual de Ana.*Desde el cierre N° 22.*QR\$ 100.*Efectivo\$ 20.*Descuento Turismo\$ 50.*Total de ventas\$ 170/);
+  assert.doesNotMatch(contenido.textContent, /Confitería/);
+  const select = contenido.querySelector("select");
+  select.value = "7";
+  select.disparar("change");
+  await resolver();
+  s.boton("Historial por fecha", contenido).click();
+  terminarTardia(datos);
+  await resolver();
+  assert.doesNotMatch(contenido.textContent, /\$ 170/);
+  assert.match(contenido.textContent, /Incluye todos los turnos/);
+  s.boton("Turno actual", contenido).click();
+  await resolver();
+  assert.match(contenido.textContent, /Sin turno abierto.*Total de ventas\$ 0/);
+  assert.doesNotMatch(contenido.textContent, /\$ 170/);
+  select.value = "8";
+  select.disparar("change");
+  await resolver();
+  acciones.find(a => a.texto === "Imprimir listado").click();
+  await resolver();
+  assert.deepEqual(consultas, [8, 7, 7, 8, 8].map(id => "/caja/ventas-recepcion?caja_id=" + id), "se vuelve a consultar antes de imprimir");
+  assert.deepEqual(impresiones, [datos]);
+  assert.equal(s.escrituras.length, 0);
+});
+
 test("Caja permite ver el mes completo sin imprimir, imprimir lo consultado y cambiar de período sin arrastrar totales", async () => {
   const s = pantalla({ modo: "remoto" }), P = s.P;
   for (const archivo of ["impresion.js", "pantallas/caja.js"]) {

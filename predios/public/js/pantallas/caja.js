@@ -106,11 +106,12 @@
         subtitulo: d.cierre.boca + " · " + d.cierre.caja,
         modalFijo: true,
         contenido: h("div.columna",
-          h("div.cierre-importes", importeGrande("Arrancás con", relevo.contado)),
-          P.mensaje("El turno de " + relevo.anterior + " quedó cerrado con lo que contaste (cierre N° " + relevo.cierre_id + "). Guardá el ticket para Administración o Supervisión. Ya podés vender.", "ok")),
+          h("div.cierre-importes", importeGrande(relevo.sin_arrastre ? "Se retira de la caja" : "Arrancás con", relevo.contado)),
+          P.mensaje("El turno de " + relevo.anterior + " quedó cerrado con lo que contaste (cierre N° " + relevo.cierre_id + "). "
+            + (relevo.sin_arrastre ? "Entregá el efectivo y el ticket a Administración o Supervisión. Tu turno empieza en cero." : "Guardá el ticket para Administración o Supervisión. Ya podés vender."), "ok")),
         acciones: [
           P.btn("Reimprimir ticket", { tipo: "suave", icono: "imprimir", onclick: imprimir }),
-          P.btn("Empezar", { tipo: "primario", icono: "check", onclick: function () { m.cerrar(); } }),
+          P.btn("Empezar", { tipo: "primario", icono: "check", onclick: function () { m.cerrar(); if (relevo.sin_arrastre) P.verificarApertura(false); } }),
         ],
       });
     }).catch(P.error);
@@ -195,10 +196,17 @@
     }).catch(P.error);
   }
 
-  function ventasRecepcionPorFecha() {
+  function ventasRecepcionPorFecha(cajas) {
     var hoy = P.hoy(), primero = hoy.slice(0, 8) + "01";
     var desde = P.input({ tipo: "date", valor: hoy, requerido: true, alCambiar: limpiar });
     var hasta = P.input({ tipo: "date", valor: hoy, requerido: true, alCambiar: limpiar });
+    var puesto = P.puesto();
+    var inicial = cajas.find(function (c) { return puesto && Number(c.id) === Number(puesto.caja_id); })
+      || cajas.find(function (c) { return c.turno; }) || cajas[0];
+    var caja = P.select(cajas.map(function (c) { return { valor: c.id, texto: c.boca + " · " + c.nombre }; }),
+      inicial && inicial.id, { alCambiar: function () { consultar(false); } });
+    var turno = !!inicial;
+    var filtros = h("div.columna");
     var resultado = h("div", { "aria-live": "polite", hidden: true });
     var resumen, consulta = 0;
     function limpiar() {
@@ -213,25 +221,30 @@
       limpiar();
     }
     function consultar(imprimir) {
-      if (imprimir && resumen) return P.imprimirVentasRecepcion(resumen);
+      // El turno puede haber cambiado mientras el informe estaba abierto.
+      if (imprimir && !turno && resumen) return P.imprimirVentasRecepcion(resumen);
       limpiar();
       var actual = consulta;
-      var filtros = { desde: desde.value, hasta: hasta.value };
+      var parametros = turno ? { caja_id: caja.value || inicial.id } : { desde: desde.value, hasta: hasta.value };
       resultado.hidden = false;
       P.reemplazar(resultado, P.cargando("Consultando ventas…"));
-      return P.get("/caja/ventas-recepcion" + P.qs(filtros)).then(function (datos) {
+      return P.get("/caja/ventas-recepcion" + P.qs(parametros)).then(function (datos) {
         if (actual !== consulta) return;
         if (!datos.ventas.length) {
-          P.reemplazar(resultado, P.mensaje("No hay ventas de Recepción en esas fechas.", "info"));
+          P.reemplazar(resultado, turno ? h("div.resumen-cuentas",
+            h("div.texto-3.chico", P.periodoVentasRecepcion(datos)),
+            filaImporte("Total de ventas", 0, "fuerte"),
+            P.mensaje("No hay ventas pendientes de cierre.", "info"))
+            : P.mensaje("No hay ventas de Recepción en esas fechas.", "info"));
           return;
         }
         resumen = datos;
-        var r = P.importesVentasRecepcion(datos.por_forma);
+        var r = turno ? null : P.importesVentasRecepcion(datos.por_forma);
         P.reemplazar(resultado, h("div.resumen-cuentas",
-          h("div.texto-3.chico", "Del " + P.f.fecha(datos.desde) + " al " + P.f.fecha(datos.hasta)),
-          filaImporte("Efectivo", r.efectivo),
-          filaImporte("Pago electrónico", r.electronico),
-          filaImporte("Otros", r.otros),
+          h("div.texto-3.chico", P.periodoVentasRecepcion(datos)),
+          datos.por_forma.map(function (p) { return filaImporte(P.FORMAS[p.forma] || p.forma, p.total); }),
+          r ? [h("strong", "Resumen por grupo"), filaImporte("Efectivo", r.efectivo),
+            filaImporte("Pago electrónico", r.electronico), filaImporte("Otros", r.otros)] : null,
           h("hr.cierre-separador"),
           filaImporte("Total de ventas", datos.total, "fuerte"),
           h("div.texto-3.chico", "Confirmadas: " + datos.confirmadas + " · Anuladas: " + (datos.ventas.length - datos.confirmadas))));
@@ -245,30 +258,39 @@
         P.ejecutar(ev.currentTarget, function () { return consultar(imprimir); }).catch(function () {});
       };
     }
+    var historial = h("div.columna",
+      h("div.texto-3.chico", "Incluye todos los turnos de las cajas de Recepción en las fechas elegidas."),
+      h("div.fila",
+        P.btn("Hoy", { tipo: "suave", chico: true, onclick: function () { periodo(hoy, hoy); } }),
+        P.btn("Este mes", { tipo: "suave", chico: true, onclick: function () {
+          var siguiente = P.sumarDias(primero, 31).slice(0, 8) + "01";
+          periodo(primero, P.sumarDias(siguiente, -1));
+        } }),
+        P.btn("Mes anterior", { tipo: "suave", chico: true, onclick: function () {
+          var ultimo = P.sumarDias(primero, -1);
+          periodo(ultimo.slice(0, 8) + "01", ultimo);
+        } }),
+        P.botonLimpiarFiltros(function () { periodo(hoy, hoy); })),
+      h("div.grilla.grilla-2", P.campo("Desde", desde), P.campo("Hasta", hasta)));
+    function mostrar(vista) {
+      turno = vista === "turno";
+      P.reemplazar(filtros, turno ? P.campo("Caja", caja, { ayuda: "Sólo las ventas pendientes de cierre. El cambio inicial se registra aparte." }) : historial);
+      if (turno) consultar(false);
+      else limpiar();
+    }
+    var vista = turno ? P.segmentado([{ valor: "turno", texto: "Turno actual" }, { valor: "historial", texto: "Historial por fecha" }], "turno", mostrar) : null;
     var m = P.modal({
       titulo: "Ventas de Recepción",
       subtitulo: "Consultá las ventas sin cerrar la caja ni modificar saldos. Las anuladas quedan fuera del total.",
       alCerrar: limpiar,
-      contenido: h("div.columna",
-        h("div.fila",
-          P.btn("Hoy", { tipo: "suave", chico: true, onclick: function () { periodo(hoy, hoy); } }),
-          P.btn("Este mes", { tipo: "suave", chico: true, onclick: function () {
-            var siguiente = P.sumarDias(primero, 31).slice(0, 8) + "01";
-            periodo(primero, P.sumarDias(siguiente, -1));
-          } }),
-          P.btn("Mes anterior", { tipo: "suave", chico: true, onclick: function () {
-            var ultimo = P.sumarDias(primero, -1);
-            periodo(ultimo.slice(0, 8) + "01", ultimo);
-          } }),
-          P.botonLimpiarFiltros(function () { periodo(hoy, hoy); })),
-        h("div.grilla.grilla-2", P.campo("Desde", desde), P.campo("Hasta", hasta)),
-        resultado),
+      contenido: h("div.columna", vista, filtros, resultado),
       acciones: [
         P.btn("Cerrar", { onclick: function () { m.cerrar(); } }),
         P.btn("Imprimir listado", { icono: "imprimir", onclick: accion(true) }),
         P.btn("Ver resumen", { tipo: "primario", onclick: accion(false) }),
       ],
     });
+    mostrar(turno ? "turno" : "historial");
   }
 
   // El efectivo esperado se separa en dos: el cambio (saldo inicial y lo que se agregó
@@ -440,7 +462,8 @@
         return;
       }
       var s = r.resumen;
-      var campos = camposCierre({ esperado: control ? s.saldo_esperado : null, cambio: r.cambio });
+      var campos = camposCierre({ esperado: control ? s.saldo_esperado : null, cambio: r.cambio,
+        fija: r.sin_arrastre ? "Cierre definitivo de Recepción. Retirá todo el efectivo, incluido el cambio. Todos los medios de pago quedan en cero. Quien abre el próximo turno carga su cambio inicial." : null });
       var obs = P.input({ max: 250, placeholder: "Opcional" });
       var corte = { caja_id: r.caja.id, revision: r.revision, turno_id: r.turno ? r.turno.id : null, ultimo_cierre_id: s.ultimo_cierre ? s.ultimo_cierre.id : null };
       if (r.por_rehacer) corte.por_rehacer_id = r.por_rehacer.id;
@@ -473,7 +496,7 @@
       // La caja había quedado abierta después de anular un cierre: este es el que lo reemplaza.
       var anulado = r.por_rehacer;
       var m = P.modal({
-        titulo: (anulado ? "Hacer de nuevo el cierre N° " + anulado.id : "Cerrar caja") + " · " + r.caja.nombre,
+        titulo: (anulado ? "Hacer de nuevo el cierre N° " + anulado.id : r.sin_arrastre ? "Cierre definitivo de Recepción" : "Cerrar caja") + " · " + r.caja.nombre,
         subtitulo: s.ultimo_cierre ? "Desde el cierre N° " + s.ultimo_cierre.id + " (" + P.f.fechaHora(s.ultimo_cierre.fecha) + ")" : "Primer cierre de esta caja",
         ancho: "ancha",
         contenido: h("div.columna",
@@ -523,7 +546,8 @@
     var campos = camposCierre({
       ayuda: (puede.sigue_todo ? "Todo lo que había al tomar la caja" : "Todo lo que había en la caja al cerrarla, con el cambio incluido") + ". " + anterior,
       esperado: Number(ci.saldo_esperado) || 0, queda: quedo, cambio: d.efectivo && !puede.queda_fija ? d.efectivo.cambio : 0, sigueTodo: puede.sigue_todo,
-      fija: puede.queda_fija ? "La caja siguió trabajando. Se mantienen los " + P.f.pesos(quedo) + " que quedaron al cerrar ese turno." : null,
+      fija: puede.sin_arrastre ? "En Recepción se retira todo. La diferencia queda en este cierre y el turno siguiente conserva su propio cambio inicial."
+        : puede.queda_fija ? "La caja siguió trabajando. Se mantienen los " + P.f.pesos(quedo) + " que quedaron al cerrar ese turno." : null,
     });
     var motivo = campoMotivo("Ej.: se contó mal el efectivo");
     function guardar(boton, x, porque) {
@@ -995,7 +1019,8 @@
 
   P.ruta.registrar(/^\/caja$/, function (c) {
     var cajasOp = [];
-    var ventasRecepcion = P.btn("Ventas de Recepción", { icono: "imprimir", onclick: ventasRecepcionPorFecha });
+    var cajasRecepcion = [];
+    var ventasRecepcion = P.btn("Ventas de Recepción", { icono: "imprimir", onclick: function () { ventasRecepcionPorFecha(cajasRecepcion); } });
     ventasRecepcion.hidden = true;
     var vista = P.cache["caja:vista"] || "movimientos";
     c.appendChild(P.cabeceraConAcciones("Caja", null, [
@@ -1029,6 +1054,7 @@
       return Promise.all([P.get("/caja/panel"), P.opciones("cajas", true)]).then(function (r) {
         if (!c.isConnected) return;
         cajasOp = r[1];
+        cajasRecepcion = r[0].cajas.filter(function (cj) { return cj.recepcion; });
         ventasRecepcion.hidden = !r[0].listado_recepcion;
         registrarFormulariosCaja(function () { return cajasOp; }, refrescar);
         P.reemplazar(zonaTemporales, seccionTemporales(r[0].temporales || [], refrescar));

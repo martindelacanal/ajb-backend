@@ -253,8 +253,9 @@
     var quien = datos.ocupante || "Otro usuario";
     var contado = datos.contar === false ? null : P.dinero({ placeholder: "Contá el efectivo", autofocus: true });
     return new Promise(function (resolver) {
-      var tomar = P.btn("Tomar la caja", { tipo: "primario", icono: "check", onclick: function () {
+      var tomar = P.btn(datos.sin_arrastre ? "Cerrar y empezar en cero" : "Tomar la caja", { tipo: "primario", icono: "check", onclick: function () {
         var extra = { relevo: true };
+        if (datos.sin_arrastre) extra.sin_arrastre = true;
         if (contado) {
           extra.efectivo_contado = P.leerImporte(contado);
           if (extra.efectivo_contado === null) return;
@@ -275,7 +276,8 @@
             + (datos.ultima_actividad ? " Su última venta o movimiento fue el " + P.f.fechaHora(datos.ultima_actividad) + "." : " No registró ventas ni movimientos.")),
           h("p", { style: { margin: 0 } }, h("strong", "Tomala sólo si " + quien + " ya no la está usando.")),
           contado ? P.campo("Efectivo que hay en la caja", h("div.campo-con-prefijo.campo-grande", h("span", "$"), contado), { requerido: true,
-            ayuda: "Contá todos los billetes y monedas. Con eso queda cerrado el turno de " + quien + " y arrancás el tuyo con ese dinero." }) : null),
+            ayuda: datos.sin_arrastre ? "Contá y retirá todo el efectivo del turno anterior, incluido el cambio. Entregalo junto con el ticket. Después vas a poder declarar tu cambio inicial."
+              : "Contá todos los billetes y monedas. Con eso queda cerrado el turno de " + quien + " y arrancás el tuyo con ese dinero." }) : null),
         acciones: [P.btn("Cancelar", { onclick: function () { m.cerrar(); } }), tomar],
       });
     });
@@ -355,7 +357,7 @@
   P.despuesDePuesto = function (relevo) {
     P.repintarMarco();
     P.ruta.ir("/vender");
-    // Quien tomó una caja ya contó el efectivo: no se le vuelve a preguntar con cuánto arranca.
+    // El relevo de Recepción permite declarar el propio cambio después del cierre.
     if (relevo && P.relevoHecho) { P.relevoHecho(relevo); return; }
     setTimeout(function () { if (P.verificarApertura) P.verificarApertura(false); }, 300);
   };

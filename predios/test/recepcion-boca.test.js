@@ -192,6 +192,88 @@ test("Descuento Turismo identifica lo pagado en otra departamental y sólo la di
   assert.match((await csv({ modo: "resumen", grupo: "forma_pago" })).csv, /TOTAL;.*;1600,00/);
 });
 
+test("al cerrar Recepción se retiran el efectivo y el cambio, y cada medio y la diferencia quedan en su cierre", async t => {
+  const e = await escenario(t);
+  const { admin, post, get, cajaRecepcion: caja } = e;
+  const caja_id = caja.id;
+  const p = await e.producto({ nombre: "Dormis", destino: "ALQUILER", precio_venta_manual: 1000 });
+  const ana = await e.turnoDe(caja, "Ana");
+  await post(ana, "/caja/apertura/declarar", { importe: 30000 });
+  const medios = ["EFECTIVO", "QR", "DESCUENTO", "DESCUENTO_TURISMO", "TRANSFERENCIA", "TARJETA_DEBITO", "TARJETA_CREDITO"];
+  for (const forma_pago of medios) {
+    await post(ana, "/ventas", { items: [{ producto_id: p.id, cantidad: 1 }], cliente, forma_pago });
+  }
+  const previa = () => get(admin, "/caja/cierre/previa", { caja_id });
+  const antes = await previa();
+  assert.equal(antes.sin_arrastre, true);
+  assert.equal(antes.resumen.saldo_esperado, 31000);
+  assert.equal(antes.resumen.ventas_total, medios.length * 1000);
+  const contado = { efectivo_contado: 32000, revision: antes.revision };
+  await assert.rejects(post(ana, "/caja/cierre", { ...contado, queda_en_caja: 30000 }), { codigo: "CIERRE_SIN_ARRASTRE" });
+  assert.equal((await previa()).revision, antes.revision);
+  const hecho = await post(ana, "/caja/cierre", contado);
+  assert.equal(hecho.diferencia, undefined);
+  const detalle = await get(admin, "/caja/cierres/" + hecho.id);
+  assert.deepEqual([detalle.cierre.tipo, detalle.cierre.diferencia, detalle.cierre.retiro, detalle.cierre.queda_en_caja],
+    ["DEFINITIVO", 1000, 32000, 0]);
+  assert.deepEqual(detalle.ventas_por_forma.map(p => p.forma_pago).sort(), medios.slice().sort());
+  const beto = await e.turnoDe(caja, "Beto");
+  const r = (await previa()).resumen;
+  assert.deepEqual([r.saldo_inicial, r.saldo_esperado, r.ventas_cantidad, r.ventas_total, r.ventas_por_forma], [0, 0, 0, 0, []]);
+  await post(beto, "/caja/apertura/declarar", { importe: 20000 });
+  const nuevo = (await previa()).resumen;
+  assert.deepEqual([nuevo.efectivo.cambio, nuevo.saldo_esperado, nuevo.ventas_total], [20000, 20000, 0]);
+});
+
+test("el control de Recepción muestra sólo el turno actual de esa caja y vuelve a cero al cerrar", async t => {
+  const e = await escenario(t);
+  const { db, admin, post, get, cajaRecepcion: caja } = e;
+  const ruta = "/caja/ventas-recepcion";
+  const caja_id = caja.id;
+  const actual = (actor = admin) => get(actor, ruta, { caja_id: String(caja_id) });
+  const producto = await e.producto({ nombre: "Dormi", destino: "ALQUILER", precio_venta_manual: 1000 });
+  const venta = { items: [{ producto_id: producto.id, cantidad: 1 }], cliente, forma_pago: "QR" };
+  const primero = await e.turnoDe(caja, "Ana");
+  const qr = await post(primero, "/ventas", venta);
+  assert.equal((await actual()).turno_actual.ultimo_cierre_id, null);
+  assert.deepEqual((await actual()).por_forma, [{ forma: "QR", total: 1000 }]);
+  const cierre = await post(admin, "/caja/cierre", { caja_id, efectivo_contado: 1000 });
+  assert.equal(cierre.diferencia, 1000);
+  const vacio = await actual();
+  assert.deepEqual(vacio.turno_actual, {
+    caja_id, caja: caja.nombre, ultimo_cierre_id: cierre.id, turno_id: null, inicio: null, usuario_nombre: null,
+  });
+  assert.deepEqual([vacio.ventas, vacio.por_forma, vacio.total, vacio.confirmadas], [[], [], 0, 0]);
+
+  // La segunda caja de la misma boca también tiene actividad, pero su QR no entra.
+  const otraId = await N.insertar(db, admin, "predio_caja", { boca_id: caja.boca_id, nombre: "Segunda", activo: 1 });
+  await post(await e.turnoDe({ ...caja, id: otraId }, "Luis"), "/ventas", venta);
+  const segundo = await e.turnoDe(caja, "Nora");
+  const mixta = await post(segundo, "/ventas", { ...venta, forma_pago: "MIXTO",
+    pagos: [{ forma: "EFECTIVO", importe: 125.25 }, { forma: "DESCUENTO_TURISMO", importe: 874.75 }] });
+  const anulada = await post(segundo, "/ventas", venta);
+  await post(admin, "/ventas/" + anulada.id + "/anular", { motivo: "Duplicado" });
+  const planilla = await post(segundo, "/ventas", { ...venta, forma_pago: "DESCUENTO" });
+  const { fecha } = await db.get("SELECT fecha FROM predio_cierre WHERE id=?", [cierre.id]);
+  await db.run("UPDATE predio_venta SET fecha=?", [fecha]);
+  const supervisor = { ...admin, usuario: { rol: "SUPERVISOR", bocas: [e.recepcion.id] } };
+  const lista = await actual(supervisor);
+  assert.equal(lista.turno_actual.turno_id, segundo.sesion.turno_id);
+  assert.equal(lista.turno_actual.usuario_nombre, "Nora");
+  assert.deepEqual(lista.ventas.map(v => v.id), [mixta.id, anulada.id, planilla.id]);
+  assert.equal(lista.ventas[1].anulada, true);
+  assert.deepEqual([lista.total, lista.confirmadas], [2000, 2]);
+  assert.deepEqual(lista.por_forma, [{ forma: "EFECTIVO", total: 125.25 }, { forma: "DESCUENTO_TURISMO", total: 874.75 }, { forma: "DESCUENTO", total: 1000 }]);
+  assert.equal((await get(admin, "/caja/cierre/previa", { caja_id })).resumen.ventas_total, lista.total);
+  assert.deepEqual((await get(admin, ruta, { cierre_id: cierre.id })).ventas.map(v => v.id), [qr.id]);
+  assert.equal((await get(admin, ruta, { desde: fecha.slice(0, 10), hasta: fecha.slice(0, 10) })).total, 4000);
+  await assert.rejects(actual(segundo), { status: 403 });
+  await assert.rejects(actual({ ...supervisor, usuario: { rol: "SUPERVISOR", bocas: [e.proveeduria.id] } }), { status: 403 });
+  await assert.rejects(get(admin, ruta, { caja_id: e.cajaProveeduria.id }), { status: 403 });
+  await assert.rejects(get(admin, ruta, { caja_id, cierre_id: cierre.id }), { status: 400 });
+  await assert.rejects(get(admin, ruta, { caja_id, desde: U.hoy() }), { status: 400 });
+});
+
 test("el listado de Recepción respeta el corte, los pagos divididos y el cierre definitivo", async t => {
   const e = await escenario(t);
   const { db, admin, post, get } = e;
@@ -716,13 +798,13 @@ test("al salir, un turno sin movimientos se libera salvo que otra sesión lo sig
   assert.equal((await e.ingresar("beto")).puesto, null, "no quedó atado a ninguna caja");
 });
 
-test("quien llega toma la caja que otro dejó abierta contando el efectivo, y el turno anterior queda cerrado", async (t) => {
+test("Proveeduría conserva el cambio: quien llega toma la caja que otro dejó abierta contando el efectivo, y el turno anterior queda cerrado", async (t) => {
   const e = await escenario(t);
   const { db, admin, post, get } = e;
-  await e.crearCajero("mica", [e.recepcion]);
-  const idBeto = await e.crearCajero("beto", [e.recepcion]);
-  const gaseosa = await e.producto({ nombre: "Gaseosa", destino: "VENTA_DIRECTA", precio_venta_manual: 1000, cantidad_almacen: 20, boca_stock_id: e.recepcion.id });
-  const puesto = { boca_id: e.recepcion.id, caja_id: e.cajaRecepcion.id };
+  await e.crearCajero("mica", [e.proveeduria]);
+  const idBeto = await e.crearCajero("beto", [e.proveeduria]);
+  const gaseosa = await e.producto({ nombre: "Gaseosa", destino: "VENTA_DIRECTA", precio_venta_manual: 1000, cantidad_almacen: 20, boca_stock_id: e.proveeduria.id });
+  const puesto = { boca_id: e.proveeduria.id, caja_id: e.cajaProveeduria.id };
   const vender = (quien, forma = "EFECTIVO") => post(quien, "/ventas", { cliente, items: [{ producto_id: gaseosa.id, cantidad: 1 }], forma_pago: forma });
 
   // Mica abre con $5.000 de cambio, vende, cierra sesión y se va sin cerrar la caja.
@@ -737,8 +819,8 @@ test("quien llega toma la caja que otro dejó abierta contando el efectivo, y el
   // Beto ve a nombre de quién está antes de entrar, y el sistema le pide contar el efectivo.
   const sesionBeto = await e.ingresar("beto");
   assert.equal(sesionBeto.puesto, null);
-  const cajaListada = sesionBeto.puestos.find((p) => p.boca_id === e.recepcion.id).cajas[0];
-  assert.deepEqual([cajaListada.caja_id, cajaListada.ocupante, cajaListada.ocupada_desde !== null], [e.cajaRecepcion.id, "mica", true]);
+  const cajaListada = sesionBeto.puestos.find((p) => p.boca_id === e.proveeduria.id).cajas[0];
+  assert.deepEqual([cajaListada.caja_id, cajaListada.ocupante, cajaListada.ocupada_desde !== null], [e.cajaProveeduria.id, "mica", true]);
   await assert.rejects(post(await e.actor(sesionBeto.token), "/sesion/puesto", puesto), (error) => {
     assert.equal(error.status, 409);
     assert.equal(error.codigo, "CAJA_OCUPADA");
@@ -783,7 +865,7 @@ test("quien llega toma la caja que otro dejó abierta contando el efectivo, y el
   assert.equal(vueltaMica.puesto, null, "al volver a ingresar ya no está en esa caja");
   await vender(beto);
   await assert.rejects(post(admin, `/ventas/${ventaMica.id}/anular`, { motivo: "Error" }), /caja se cerró/);
-  assert.equal((await get(admin, "/caja/estado", { caja_id: e.cajaRecepcion.id })).resumen.saldo_esperado, 7900);
+  assert.equal((await get(admin, "/caja/estado", { caja_id: e.cajaProveeduria.id })).resumen.saldo_esperado, 7900);
 
   // Administración se entera, con la diferencia. A Beto no se le dice.
   const avisos = await get(admin, "/avisos");
@@ -830,9 +912,26 @@ test("una caja en uso no se puede tomar: hay que esperar unos minutos o que su r
   // Pasan unos minutos sin ventas (se fue y dejó la pantalla abierta): ahora sí se puede.
   t.mock.timers.enable({ apis: ["Date"], now: Date.now() + 4 * 60000 });
   await assert.rejects(post(await e.actor(sesionBeto.token), "/sesion/puesto", puesto), { codigo: "CAJA_OCUPADA", puede_relevar: true });
-  const relevo = await post(await e.actor(sesionBeto.token), "/sesion/puesto", { ...puesto, relevo: true, efectivo_contado: 2000 });
+  const nuevo = await e.actor(sesionBeto.token);
+  await assert.rejects(post(nuevo, "/sesion/puesto", puesto), { codigo: "CAJA_OCUPADA", sin_arrastre: true });
+  await assert.rejects(post(nuevo, "/sesion/puesto", { ...puesto, relevo: true, efectivo_contado: 2000 }), { codigo: "PAGINA_ANTERIOR" });
+  const relevo = await post(nuevo, "/sesion/puesto", { ...puesto, relevo: true, sin_arrastre: true, efectivo_contado: 1900 });
   assert.equal(relevo.relevo.esperado, undefined);
-  assert.equal((await db.get("SELECT saldo_esperado FROM predio_cierre WHERE id=?", [relevo.relevo.cierre_id])).saldo_esperado, 2000);
+  assert.equal(relevo.relevo.sin_arrastre, true);
+  const cierreId = relevo.relevo.cierre_id;
+  const ruta = "/caja/cierres/" + cierreId;
+  const anterior = await e.get(e.admin, ruta);
+  assert.deepEqual([anterior.cierre.saldo_esperado, anterior.cierre.retiro, anterior.cierre.diferencia, anterior.cierre.queda_en_caja], [2000, 1900, -100, 0]);
+  assert.equal(anterior.anulacion.sin_arrastre, true);
+  const beto = await e.actor(sesionBeto.token);
+  const estado = await e.get(beto, "/caja/estado");
+  assert.deepEqual([estado.cambio_inicial, estado.apertura, estado.puede_declarar_apertura, estado.resumen.ventas_cantidad], [0, null, true, 0]);
+  await post(beto, "/caja/apertura/declarar", { importe: 30000 });
+  const recuento = { modo: "CONTAR", efectivo_contado: 2000, motivo: "Faltó contar un billete" };
+  await assert.rejects(post(e.admin, ruta + "/anular", { ...recuento, queda_en_caja: 100 }), { codigo: "CIERRE_SIN_ARRASTRE" });
+  const corregido = await post(e.admin, ruta + "/anular", recuento);
+  assert.deepEqual([corregido.queda, corregido.retiro, corregido.diferencia], [0, 2000, 0]);
+  assert.equal((await e.get(e.admin, "/caja/estado", { caja_id: puesto.caja_id })).resumen.saldo_esperado, 30000);
   // La sesión que Mica dejó abierta ya no opera esa caja.
   const mica = await e.actor(sesionMica.token);
   assert.equal(mica.sesion.turno_id, null);
@@ -865,7 +964,7 @@ test("Administración puede tomar una caja en uso: es quien puede cerrar cualqui
   await post(await e.actor(sesionMica.token), "/ventas", { cliente, items: [{ producto_id: gaseosa.id, cantidad: 1 }], forma_pago: "EFECTIVO" });
   const sesionAdmin = await e.ingresar("admin");
   await assert.rejects(post(await e.actor(sesionAdmin.token), "/sesion/puesto", puesto), { codigo: "CAJA_OCUPADA", puede_relevar: true });
-  const relevo = await post(await e.actor(sesionAdmin.token), "/sesion/puesto", { ...puesto, relevo: true, efectivo_contado: 1000 });
+  const relevo = await post(await e.actor(sesionAdmin.token), "/sesion/puesto", { ...puesto, relevo: true, sin_arrastre: true, efectivo_contado: 1000 });
   const corte = await db.get("SELECT autorizacion, saldo_esperado, diferencia FROM predio_cierre WHERE id = ?", [relevo.relevo.cierre_id]);
   assert.deepEqual({ ...corte }, { autorizacion: "RELEVO", saldo_esperado: 1000, diferencia: 0 });
 
@@ -945,13 +1044,13 @@ test("quien abre la caja declara su cambio y carga el dinero que recibe, pero no
   await assert.rejects(post(admin, "/caja/ingreso", { importe: 100, observaciones: "Prueba" }), { status: 400 });
 });
 
-test("declarar menos cambio del que la caja ya tenía no resta dinero: queda marcado para Administración", async (t) => {
+test("Proveeduría conserva el cambio: declarar menos cambio del que la caja ya tenía no resta dinero: queda marcado para Administración", async (t) => {
   const e = await escenario(t);
   const { db, admin, post, get } = e;
   // La caja quedó con $3.000 del cierre de ayer.
-  await post(admin, "/caja/apertura", { caja_id: e.cajaRecepcion.id, importe: 3000, fecha: U.sumarDias(U.hoy(), -1) });
-  await post(admin, "/caja/cierre", { caja_id: e.cajaRecepcion.id, efectivo_contado: 3000, queda_en_caja: 3000 });
-  const mica = await e.turnoDe(e.cajaRecepcion, "Mica");
+  await post(admin, "/caja/apertura", { caja_id: e.cajaProveeduria.id, importe: 3000, fecha: U.sumarDias(U.hoy(), -1) });
+  await post(admin, "/caja/cierre", { caja_id: e.cajaProveeduria.id, efectivo_contado: 3000, queda_en_caja: 3000 });
+  const mica = await e.turnoDe(e.cajaProveeduria, "Mica");
   assert.equal((await get(mica, "/caja/estado")).cambio_inicial, 3000);
   const declarada = await post(mica, "/caja/apertura/declarar", { importe: 1000 });
   assert.deepEqual([declarada.coincide, declarada.importe], [false, 3000]);
@@ -964,9 +1063,9 @@ test("declarar menos cambio del que la caja ya tenía no resta dinero: queda mar
   // Horas después Administración cierra la caja y entra Beto. Si declara más, sólo se agrega
   // la diferencia. (Las aperturas y los cierres se ordenan con precisión de segundos.)
   const temprano = U.fechaHora(new Date(Date.now() - 4 * 3600 * 1000));
-  await db.run("UPDATE predio_apertura SET fecha_creacion = ?, fecha_modificacion = ? WHERE caja_id = ? AND fecha = ?", [temprano, temprano, e.cajaRecepcion.id, U.hoy()]);
-  await post(admin, "/caja/cierre", { caja_id: e.cajaRecepcion.id, efectivo_contado: 3000, queda_en_caja: 3000 });
-  const beto = await e.turnoDe(e.cajaRecepcion, "Beto");
+  await db.run("UPDATE predio_apertura SET fecha_creacion = ?, fecha_modificacion = ? WHERE caja_id = ? AND fecha = ?", [temprano, temprano, e.cajaProveeduria.id, U.hoy()]);
+  await post(admin, "/caja/cierre", { caja_id: e.cajaProveeduria.id, efectivo_contado: 3000, queda_en_caja: 3000 });
+  const beto = await e.turnoDe(e.cajaProveeduria, "Beto");
   const mas = await post(beto, "/caja/apertura/declarar", { importe: 4500 });
   assert.deepEqual([mas.coincide, mas.importe], [true, 4500]);
   assert.equal((await get(beto, "/caja/estado")).cambio_inicial, 4500);

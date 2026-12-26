@@ -134,10 +134,18 @@
     return { efectivo: efectivo / 100, electronico: electronico / 100, otros: otros / 100 };
   };
 
+  P.periodoVentasRecepcion = function (datos) {
+    var c = datos.cierre, t = datos.turno_actual;
+    if (c) return c.caja + " · Cierre N° " + c.id + " · " + P.f.fechaHora(c.fecha);
+    if (t) return t.caja + " · " + (t.turno_id ? "Turno actual" + (t.usuario_nombre ? " de " + t.usuario_nombre : "")
+      : datos.ventas.length ? "Ventas sin cerrar" : "Sin turno abierto")
+      + (t.ultimo_cierre_id ? " · Desde el cierre N° " + t.ultimo_cierre_id : " · Desde la primera apertura");
+    return "Historial de todas las cajas y turnos · Del " + P.f.fecha(datos.desde) + " al " + P.f.fecha(datos.hasta);
+  };
+
   P.imprimirVentasRecepcion = function (datos) {
-    var c = datos.cierre, empresa = datos.empresa;
-    var periodo = c ? c.caja + " · Cierre N° " + c.id + " · " + P.f.fechaHora(c.fecha)
-      : "Del " + P.f.fecha(datos.desde) + " al " + P.f.fecha(datos.hasta);
+    var c = datos.cierre, t = datos.turno_actual, empresa = datos.empresa;
+    var periodo = P.periodoVentasRecepcion(datos);
     var formato = new Intl.NumberFormat("es-AR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
     function importe(n) { return h("td.num", formato.format(n)); }
     function medio(p) { return FORMAS[p.forma] || p.forma; }
@@ -179,7 +187,7 @@
       h("div.resumen", h("h2", "Totales por medio de pago"),
         h("div.medios", datos.por_forma.map(function (p) { return h("div", medio(p) + " ", h("strong", P.f.pesos(p.total))); })),
         anuladas ? h("p.gris", "Las ventas anuladas no suman en los totales.") : null));
-    return imprimirHtml(nodo, estilo, "Ventas de Recepción " + (c ? "cierre " + c.id : datos.desde + " al " + datos.hasta));
+    return imprimirHtml(nodo, estilo, "Ventas de Recepción " + (c ? "cierre " + c.id : t ? t.caja + " sin cerrar" : datos.desde + " al " + datos.hasta));
   };
 
   P.imprimirLiquidacion = function (datos) {
