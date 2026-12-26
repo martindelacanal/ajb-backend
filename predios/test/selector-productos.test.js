@@ -50,7 +50,7 @@ function pantalla() {
     return n;
   }
   const P = {
-    h, vaciar(n) { n.hijos = []; }, f: { pesos: String, numero: String, sinCorte: (t) => t },
+    h, vaciar(n) { n.hijos = []; }, f: { pesos: String, numero: String, cantidad: (v, u) => v + (u === "KG" ? " kg" : ""), sinCorte: (t) => t },
     qs: obj => "?" + new URLSearchParams(Object.entries(obj).filter(([, v]) => v != null)),
     get: async () => [], post: async (ruta, body) => { escritos.push({ ruta, body }); return { codigo: body.codigo_nuevo }; },
     error: e => errores.push(e), aviso() {}, icono: () => h("svg"),
@@ -225,15 +225,24 @@ test("ventas excluye los agotados sin excepción de la boca y todo producto sin 
   assert.equal(s.elegidos.length, 0);
 });
 
-test("el selector permite elegir por nombre el plato habilitado por la boca sin enviar mercadería", async () => {
+test("el selector permite elegir compuestos en cero, por kilo en negativo y con receta en conteo a ciegas", async () => {
   const s = pantalla();
   const plato = { id: 9, nombre: "Ravioles", precio_venta: 1500, destino: "VENTA_COMPUESTA", stock_boca: 0, sin_control_stock: true };
-  s.P.get = async () => [plato, { ...plato, id: 10, nombre: "Ravioles por kilo", unidad: "KG", sin_control_stock: undefined }];
+  s.P.get = async () => [
+    plato,
+    { ...plato, id: 10, nombre: "Ravioles por kilo", unidad: "KG", stock_boca: -1.5 },
+    { ...plato, id: 11, nombre: "Porción de ravioles", receta: { nombre: "Bandeja" }, stock_oculto: true, stock_boca: null },
+    { ...plato, id: 12, nombre: "Sin habilitación", sin_control_stock: undefined },
+  ];
   await enter(s.crear({ venta: true, mostrarStock: true, bocaId: () => 4 }), "ravioles");
-  assert.equal(s.documento.body.querySelectorAll(".combo-opcion").length, 1);
-  assert.equal(opcion(s).querySelectorAll(".combo-opcion-detalle")[0].hijos[0], "No requiere stock");
-  opcion(s).disparar("click");
+  const opciones = s.documento.body.querySelectorAll(".combo-opcion");
+  assert.deepEqual(opciones.map(o => o.querySelectorAll(".combo-opcion-detalle")[0].hijos[0]), [
+    "Stock en la boca: 0 · Admite stock negativo",
+    "Stock en la boca: -1.5 kg · Admite stock negativo",
+    "Sale de Bandeja · Admite stock negativo",
+  ]);
+  opciones[1].disparar("click");
   await resolver();
-  assert.equal(s.elegidos[0].dato.id, plato.id);
+  assert.equal(s.elegidos[0].dato.id, 10);
   assert.deepEqual(s.errores, []);
 });

@@ -571,6 +571,15 @@
     });
   };
 
+  // La caja puede vender un compuesto aunque su saldo pase a negativo.
+  // En un conteo a ciegas se informa la regla sin revelar la cantidad.
+  P.detalleStockProducto = function (p, mostrarSaldo) {
+    var saldo = mostrarSaldo && !p.stock_oculto && !p.por_dia && p.stock_boca != null
+      ? "Stock en la boca: " + P.f.cantidad(p.stock_boca, p.unidad) : null;
+    if (!p.sin_control_stock) return saldo;
+    return saldo ? saldo + " · Admite stock negativo" : "Admite stock negativo";
+  };
+
   // Desplegable de productos (busca en el servidor; acepta código de barras).
   P.comboProducto = function (opciones) {
     opciones = opciones || {};
@@ -583,7 +592,7 @@
           vista_caja: opciones.vistaCaja ? opciones.vistaCaja() : null })).then(function (r) {
           return r.filter(function (p) {
             // Con el stock oculto (conteo a ciegas en curso) el servidor ya filtró lo vendible.
-            // El servidor indica qué platos se venden sin stock en la boca de la caja.
+            // El servidor indica qué productos admiten stock negativo en esta boca.
             return !opciones.venta || (Number(p.precio_venta) > 0 && p.destino !== "USO_INTERNO" &&
               (p.stock_oculto || p.por_dia || p.sin_control_stock || Number(p.stock_boca) > 0));
           }).map(function (p) {
@@ -597,8 +606,7 @@
                 p.codigo ? "Código " + p.codigo : null,
                 p.receta ? "Sale de " + p.receta.nombre : null,
                 p.por_dia ? "Alquiler por día" : null,
-                p.sin_control_stock ? "No requiere stock" :
-                  opciones.mostrarStock && opciones.bocaId && opciones.bocaId() && !p.stock_oculto && !p.por_dia ? "Stock en la boca: " + P.f.cantidad(p.stock_boca, p.unidad) : null].filter(Boolean).join(" · "),
+                P.detalleStockProducto(p, opciones.mostrarStock && opciones.bocaId && opciones.bocaId())].filter(Boolean).join(" · "),
               lado: (opciones.ladoCompra ? P.f.costo(p.precio_compra) : P.f.pesos(p.precio_venta)) + porKilo,
             };
           });

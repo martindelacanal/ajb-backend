@@ -72,8 +72,8 @@ async function avisarSinStock(ctx) {
       const avisoInsumo = ctx.body.insumo === true && await Porciones.esInsumo(t, ctx, productoId);
       if ((!Number(producto.activo) || producto.destino === "USO_INTERNO") && !avisoInsumo) throw U.error("Este producto no se puede vender", 409, { codigo: "PRODUCTO_NO_VENDIBLE" });
       const receta = producto.destino === "VENTA_COMPUESTA" ? await Porciones.leer(t, ctx, productoId) : null;
-      if (!avisoInsumo && producto.destino === "VENTA_COMPUESTA" && OpcionesBoca.sinControlStock(await OpcionesBoca.leer(t, ctx, puesto.boca_id), producto, receta)) {
-        throw U.error("Este plato se vende sin stock. Buscalo en la lista de ventas.", 409, { codigo: "STOCK_DISPONIBLE" });
+      if (!avisoInsumo && OpcionesBoca.admiteStockNegativo(ctx, producto) && (!receta || Number(receta.activo))) {
+        throw U.error("Este producto admite stock negativo. Buscalo en la lista de ventas.", 409, { codigo: "STOCK_DISPONIBLE" });
       }
       stock = await N.stockActual(t, ctx, puesto.boca_id, receta?.insumo_id || productoId);
       if (receta) stock = Number(receta.activo) && stock > 0 ? Porciones.disponibles(stock, receta.rendimiento) : 0;
@@ -352,12 +352,12 @@ async function crearVenta(ctx) {
       if (precio <= 0) throw U.error(`«${p.nombre}» no tiene precio de venta: pedile al administrador que lo cargue`, 409, { codigo: "SIN_PRECIO" });
       const receta = p.destino === "VENTA_COMPUESTA" ? await Porciones.leer(t, ctx, productoId) : null;
       if (receta && !Number.isInteger(cantidad)) throw U.error(`Ingresá una cantidad entera de porciones para «${p.nombre}».`);
-      // Solo la boca de la caja y la ficha vigente determinan si se mueve stock.
-      const stockId = OpcionesBoca.sinControlStock(opcionesBoca, p, receta) ? null : Number(receta?.insumo_id || productoId);
-      const linea = { producto: p, cantidad, precio, stockId, rendimiento: receta?.rendimiento, subtotal: U.redondear(precio * cantidad, 2),
+      const stockId = Number(receta?.insumo_id || productoId);
+      const admiteNegativo = OpcionesBoca.admiteStockNegativo(ctx, p);
+      const linea = { producto: p, cantidad, precio, stockId, admiteNegativo, rendimiento: receta?.rendimiento, subtotal: U.redondear(precio * cantidad, 2),
         dias: diasLinea, unidades: porDia ? pedida : null, etiquetas };
       lineas.push(linea);
-      if (porDia || stockId === null) continue;
+      if (porDia) continue;
       const grupo = requeridos.get(stockId) || { producto: receta?.nombre || p.nombre, unidad: (receta || p).unidad || null, lineas: [] };
       grupo.lineas.push(linea);
       if (receta) {
@@ -368,16 +368,25 @@ async function crearVenta(ctx) {
     }
     if (preciosCambiaron.length) throw U.error("Cambiaron precios del carrito. Revisá el total antes de cobrar.", 409,
       { codigo: "PRECIOS_CAMBIARON", precios: preciosCambiaron });
+    const movimientos = [];
     for (const stockId of [...requeridos.keys()].sort((a, b) => a - b)) {
       const grupo = requeridos.get(stockId);
       const saldo = await N.bloquearSaldoStock(t, ctx, caja.boca_id, stockId);
       const disponible = grupo.inactivo ? 0 : saldo;
+      // El mismo paquete puede venderse directamente y usarse en una receta.
+      // Reservar primero la venta directa sin cambiar el orden del ticket.
+      grupo.lineas.sort((a, b) => Number(a.admiteNegativo) - Number(b.admiteNegativo));
+      let consumoTotal = 0;
       let pedido = 0;
       for (const linea of grupo.lineas) {
-        linea.consumo = linea.rendimiento ? Porciones.consumo(U.redondear(disponible - pedido, 3), linea.rendimiento, linea.cantidad) : linea.cantidad;
-        pedido = U.redondear(pedido + linea.consumo, 3);
+        linea.consumo = linea.rendimiento
+          ? Porciones.consumo(U.redondear(disponible - consumoTotal, 3), linea.rendimiento, linea.cantidad, linea.admiteNegativo)
+          : linea.cantidad;
+        consumoTotal = U.redondear(consumoTotal + linea.consumo, 3);
+        if (!linea.admiteNegativo || grupo.inactivo) pedido = U.redondear(pedido + linea.consumo, 3);
+        if (linea.producto.destino !== "ALQUILER") movimientos.push(linea);
       }
-      if (pedido > disponible) faltantes.push({ producto_id: stockId, producto: grupo.producto, unidad: grupo.unidad, insumo: grupo.insumo, pedido, disponible });
+      if (pedido > 0 && pedido > disponible) faltantes.push({ producto_id: stockId, producto: grupo.producto, unidad: grupo.unidad, insumo: grupo.insumo, pedido, disponible });
     }
     if (faltantes.length) throw U.error(`No hay stock suficiente de «${faltantes[0].producto}» en esta boca`, 409, { codigo: "SIN_STOCK", faltantes });
     const total = U.redondear(lineas.reduce((s, l) => s + l.subtotal, 0), 2);
@@ -422,13 +431,13 @@ async function crearVenta(ctx) {
         etiquetas: l.dias ? JSON.stringify({ dias: l.dias, unidades: l.unidades })
           : (l.etiquetas.length ? JSON.stringify(l.etiquetas) : null),
       });
-      if (l.stockId !== null && l.producto.destino !== "ALQUILER") {
-        await N.moverStock(t, ctx, {
-          bocaId: caja.boca_id, productoId: l.stockId, cantidad: -l.consumo, tipo: "VENTA",
-          referenciaTipo: "venta", referenciaId: ventaId, motivo: l.stockId !== l.producto.id ? "CONSUMO_ESTIMADO" : null,
-          detalle: l.stockId !== l.producto.id ? `Venta N° ${ventaId} · ${l.cantidad} × ${l.producto.nombre} (consumo estimado)` : `Venta N° ${ventaId}`,
-        });
-      }
+    }
+    for (const l of movimientos) {
+      await N.moverStock(t, ctx, {
+        bocaId: caja.boca_id, productoId: l.stockId, cantidad: -l.consumo, tipo: "VENTA",
+        referenciaTipo: "venta", referenciaId: ventaId, motivo: l.stockId !== l.producto.id ? "CONSUMO_ESTIMADO" : null,
+        detalle: l.stockId !== l.producto.id ? `Venta N° ${ventaId} · ${l.cantidad} × ${l.producto.nombre} (consumo estimado)` : `Venta N° ${ventaId}`,
+      });
     }
     if (efectivo > 0) {
       await N.insertar(t, ctx, "predio_caja_movimiento", {

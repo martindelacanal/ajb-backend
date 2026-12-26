@@ -44,17 +44,13 @@ function resolver(ctx, nombre, valor) {
   // Se conserva su función al renombrarla. No es una opción editable por la caja.
   if (ctx.codigoPredio === "MIRAMAR" && (guardadas?.recepcion == null
     ? /\brecepcion\b/.test(U.normalizarBusqueda(nombre)) : activo(guardadas.recepcion))) opciones.recepcion = true;
-  if (ctx.codigoPredio === "MIRAMAR" && !opciones.recepcion &&
-      ["comedor", "confiteria", "eventos"].includes(U.normalizarBusqueda(nombre).trim())) {
-    opciones.compuestos_sin_stock = true;
-  }
   return opciones;
 }
 
-// Los platos preparados no requieren un traspaso previo. Los pesables y las
-// porciones con receta siguen controlando el saldo del producto o su insumo.
-function sinControlStock(opciones, producto, receta = producto.receta || producto.insumo_id) {
-  return opciones?.compuestos_sin_stock === true && producto.destino === "VENTA_COMPUESTA" && producto.unidad !== "KG" && !receta;
+// Regla de venta de todas las cajas de Miramar, independiente del nombre de la boca.
+// Permite un saldo negativo, pero siempre se registra la salida en el kardex.
+function admiteStockNegativo(ctx, producto) {
+  return ctx.codigoPredio === "MIRAMAR" && producto.destino === "VENTA_COMPUESTA";
 }
 
 // Si la consulta ya trajo el nombre de la boca, evitamos volver a leerlo.
@@ -69,6 +65,7 @@ async function leer(db, ctx, bocaId, nombre) {
 
 async function paraVenta(db, ctx, bocaId, nombre) {
   const { personalizadas, ...opciones } = await leer(db, ctx, bocaId, nombre);
+  if (ctx.codigoPredio === "MIRAMAR") opciones.compuestos_sin_stock = true;
   // El cupo de Gestión es para las demás bocas de Miramar. La planilla
   // de Recepción se firma por separado y nunca consume ese cupo.
   if (ctx.codigoPredio === "MIRAMAR" && !opciones.recepcion) opciones.orden_compra = true;
@@ -112,4 +109,4 @@ function planillaRecepcionSql(ids, prefijo = "") {
     AND ${prefijo}liquidacion_id IS NULL`;
 }
 
-module.exports = { PREFIJO, CAMPOS, porDefecto, resolver, sinControlStock, leer, paraVenta, validar, guardar, bocasRecepcion, planillaRecepcionSql };
+module.exports = { PREFIJO, CAMPOS, porDefecto, resolver, admiteStockNegativo, leer, paraVenta, validar, guardar, bocasRecepcion, planillaRecepcionSql };

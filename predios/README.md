@@ -295,24 +295,25 @@ Comprobar el acuse de la orden y comparar cantidades y huellas con la réplica.
   guarda el identificador tal cual como código interno, sin calcular otro dígito.
 - Los campos numéricos bloquean las letras al escribir y rechazan el pegado de
   texto mezclado con cifras. Los códigos internos y los buscadores admiten letras.
-- La lista de ventas ofrece productos con precio de venta y stock positivo en la boca elegida,
-  incluso cuando se busca por nombre o código. Los agotados y los productos sin precio
-  no se agregan al desplegable; un escaneo exacto permite informar el motivo.
-  El aviso de falta de precio aparece al escanear ese producto.
+- La lista de ventas ofrece productos activos con precio de venta y stock positivo en la boca elegida,
+  salvo las excepciones de stock indicadas a continuación. Al escanear el código exacto
+  de un producto que quedó fuera del desplegable, la caja indica si le falta precio o stock.
   «¿No aparece el producto?» permite buscar en todo el catálogo, incluidos los agotados,
   elegir un producto y enviar el aviso en un solo diálogo. Se exceptúan del control de
-  stock los alquileres por día en bocas habilitadas y los platos indicados a continuación.
+  stock los alquileres por día en bocas habilitadas y la venta compuesta en Miramar.
   Si el stock disponible resulta insuficiente, la caja mantiene el carrito pendiente y
   permite avisar al administrador. El cobro se habilita al corregir cantidades o reponer stock.
   Para vender porciones, en la ficha de la venta compuesta se puede elegir un insumo
   base e indicar cuántas porciones rinde cada unidad. Distintos tamaños pueden compartir
   el mismo paquete. Caja registra las porciones vendidas y el consumo estimado del insumo
-  en los movimientos de la boca. Sin insumo configurado normalmente descuenta stock propio.
-- En **Comedor (Cocina), Confitería y Eventos de Miramar**, buscá el plato directamente en **Vender**. Los productos
-  activos de venta compuesta por unidad, con precio y sin insumo configurado, muestran
-  «No requiere stock». Cobrar o anular esos platos no modifica existencias. No hace falta
-  enviarlos desde Almacén. Los envíos físicos, los pesables y los insumos de las recetas
-  conservan su control de stock.
+  en los movimientos de la boca. Sin insumo configurado descuenta stock propio.
+- En **todas las bocas de Miramar**, cada producto de **Venta compuesta** con precio
+  muestra «Admite stock negativo» en **Vender**. Se puede cobrar por unidad, por kilo o por
+  porción aunque el saldo esté en cero o en negativo. Si la boca recibió una milanesa y
+  vende cinco, queda en −4. Si el café tiene receta, se descuenta el consumo estimado
+  del insumo activo aunque supere el rendimiento previsto. Al anular se devuelve
+  exactamente lo descontado. El cajero puede seguir vendiendo sin pedir nuevos envíos.
+  La venta directa y los envíos físicos desde Almacén siguen exigiendo existencias.
 - Cada caja conserva su opción «Imprimir comanda». El ticket del cliente y la copia
   completa marcada COMANDA se imprimen en un único trabajo. En los rollos de 32 y 40
   columnas, cada comprobante deja ocho renglones antes de la guía de corte. El talón y
@@ -812,8 +813,8 @@ disponible. Recuperar el archivo no instala servicios ni habilita otro escritor.
 - Los traspasos aceptan fracciones como 0,5. El despacho de un compuesto físico o de un insumo
   usado por una porción puede dejar stock negativo en el origen con confirmación explícita.
 - La caja comprueba todas las cantidades en la boca del puesto. La venta directa descuenta
-  unidades y la compuesta descuenta porciones o su insumo, salvo los platos identificados
-  como «No requiere stock» en Miramar. El alquiler comprueba disponibilidad
+  unidades y la compuesta descuenta stock propio o su insumo. En Miramar la venta compuesta
+  puede dejar ese saldo en negativo. El alquiler comprueba disponibilidad
   y conserva las unidades para el siguiente alquiler; en las bocas con «Alquileres por día»
   se cobra por cantidad y días sin comprobar stock.
 - Disponible de un afiliado = límite − consumos con descuento todavía sin liquidar.

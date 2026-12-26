@@ -752,7 +752,7 @@ test("un usuario trabaja desde varias sesiones a la vez y salir no cierra su caj
   const pc1 = await e.ingresar("mica");
   const eleccion = await post(await e.actor(pc1.token), "/sesion/puesto", puesto);
   const turno = eleccion.puesto.turno_id;
-  assert.deepEqual(eleccion.puesto.opciones, { transferencia: true, dividir: true, alquileres: true, recepcion: true });
+  assert.deepEqual(eleccion.puesto.opciones, { transferencia: true, dividir: true, alquileres: true, recepcion: true, compuestos_sin_stock: true });
   const pc2 = await e.ingresar("mica");
   assert.equal(pc2.puesto.turno_id, turno);
   assert.equal((await e.actor(pc1.token)).sesion.turno_id, turno, "la primera sesión sigue en su caja");

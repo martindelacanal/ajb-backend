@@ -91,7 +91,8 @@ test("el envío sin saldo orienta a vender el plato en Comedor sin inventar una 
   }));
   const pedido = { ...envio, lineas: [{ producto_id, cantidad: 1 }], confirmar_sin_stock: true };
   await assert.rejects(post(supervisor, "/envios", pedido), { codigo: "SIN_STOCK", message: /Ravioles.*Comedor.*Vender/ });
-  await assert.rejects(post(supervisor, "/envios", { ...pedido, boca_destino_id: 5 }), { codigo: "SIN_STOCK", message: /Stock insuficiente/ });
+  await assert.rejects(post(supervisor, "/envios", { ...pedido, boca_destino_id: 5 }), { codigo: "SIN_STOCK", message: /Ravioles.*Proveeduría.*Vender/ });
+  await assert.rejects(post(supervisor, "/envios", { ...pedido, boca_destino_id: 8 }), { codigo: "SIN_STOCK", message: /Stock insuficiente/ });
   assert.equal((await db.get("SELECT COUNT(*) n FROM predio_solicitud")).n, 0);
   assert.equal(await saldo(1, producto_id), 0);
   assert.equal(await saldo(2, producto_id), 0);

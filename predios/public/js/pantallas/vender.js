@@ -245,7 +245,7 @@
           return P.get("/productos/buscar" + P.qs({ q: busqueda, contexto: "aviso", boca_id: puesto.boca_id })).then(function (productos) {
             return productos.map(function (p) {
               return { valor: p.id, texto: p.nombre, codigo: p.codigo, exacto: p.exacto, requiereEleccion: !!p.sugerido, dato: p, busqueda: busqueda,
-                detalle: [p.codigo ? "Código " + p.codigo : null, p.sin_control_stock ? "No requiere stock" : p.stock_oculto ? null : "Stock: " + P.f.cantidad(p.stock_boca, p.unidad), Number(p.precio_venta) > 0 ? null : "Sin precio", p.destino === "USO_INTERNO" ? "Uso interno" : null].filter(Boolean).join(" · "),
+                detalle: [p.codigo ? "Código " + p.codigo : null, P.detalleStockProducto(p, true), Number(p.precio_venta) > 0 ? null : "Sin precio", p.destino === "USO_INTERNO" ? "Uso interno" : null].filter(Boolean).join(" · "),
                 lado: Number(p.precio_venta) > 0 ? P.f.pesos(p.precio_venta) : "Sin precio" };
             });
           });
@@ -288,12 +288,12 @@
         P.reemplazar(enviar, P.icono(disponible ? "mas" : soloInformar() ? "check" : "mensaje"), disponible ? "Agregar a la venta" : soloInformar() ? "Entendido" : "Enviar aviso");
         enviar.disabled = enviando || (!p && buscador.input.value.trim().length < 2);
         P.reemplazar(informacion,
-          p ? h("div.datos", P.dato("Producto", p.nombre), P.dato("Código de barras", p.codigo), p.stock_oculto || p.sin_control_stock ? null : P.dato("Stock en la boca", P.f.cantidad(p.stock_boca, p.unidad))) : null,
+          p ? h("div.datos", P.dato("Producto", p.nombre), P.dato("Código de barras", p.codigo), p.stock_oculto || p.stock_boca == null ? null : P.dato("Stock en la boca", P.f.cantidad(p.stock_boca, p.unidad))) : null,
           P.mensaje(interno ? "Este producto es de uso interno y no se vende. Su ficha se muestra sólo para consultar."
             : sinPrecio
             ? "«" + p.nombre + "» no tiene precio de venta cargado. Pedile al administrador que lo cargue antes de venderlo."
             : duplicado ? "Este código está asociado a más de un producto. Pedile al administrador que revise los códigos del catálogo antes de venderlo."
-            : disponible ? "Podés agregarlo a la venta."
+            : disponible ? (p && p.sin_control_stock ? "Podés agregarlo a la venta. Admite stock negativo." : "Podés agregarlo a la venta.")
               : p ? "Este producto no tiene stock suficiente registrado en esta boca. Al enviar el aviso, el administrador recibirá el producto, tu usuario, la boca, la caja y el horario para revisar los movimientos."
                 : "Buscá y elegí el producto de la lista. Acá podés consultar todo el catálogo, incluidos los productos agotados o sin precio.", "aviso"),
           !soloInformar() && !disponible ? h("p.texto-3.chico", p ? (sinPrecio ? "También figura sin stock. Podés enviar el aviso al administrador; el producto no se agregará a la venta hasta que tenga precio." : "Podrás venderlo cuando haya stock en esta boca.") : "Si tampoco lo encontrás en el catálogo, podés enviar la búsqueda al administrador.") : null);
@@ -315,7 +315,7 @@
           : Promise.resolve({ producto: null, estado: "NO_ENCONTRADO" });
         return promesa.then(function (r) {
           if (n === pedidoConsulta) {
-            if (r.producto) fijarProducto(r.producto, busqueda);
+            if (r.producto) fijarProducto(Object.assign({}, r.producto, { estado_venta: r.estado }), busqueda);
             else { consulta = r; busquedaResuelta = busqueda; pintarConsulta(); }
           }
           return r;
@@ -514,8 +514,8 @@
         }
         tablaItems.appendChild(h("div.items-vacio",
           ilustracionVacia(),
-          h("strong", opcionesBoca.compuestos_sin_stock ? "Buscá el plato por nombre o escaneá el código" : "Escaneá el primer producto"),
-          h("span.chico", opcionesBoca.compuestos_sin_stock ? "Los platos marcados «No requiere stock» se pueden vender sin recibir mercadería." :
+          h("strong", "Escaneá el primer producto"),
+          h("span.chico", opcionesBoca.compuestos_sin_stock ? "También podés buscarlo por nombre. Los productos de venta compuesta admiten stock negativo." :
             "También podés buscarlo por nombre y elegirlo en la lista. Un código completo que coincide se carga con Enter.")));
         return;
       }
@@ -559,10 +559,10 @@
         var cant = null;
         var detalle = h("div.texto-3.chico");
         actualizarRenglon.push(function (pedido) {
-          var sinStock = !it.producto.sin_control_stock && !it.producto.stock_oculto && it.producto.stock_boca < pedido[it.producto.id];
+          var mostrarSaldo = it.producto.sin_control_stock || it.producto.stock_boca < pedido[it.producto.id];
           if (cant) cant.value = P.f.numero(it.cantidad);
           detalle.textContent = [it.producto.codigo, it.etiqueta ? "Etiqueta " + it.etiqueta : (pesable ? "Peso cargado a mano" : null),
-            it.producto.sin_control_stock ? "No requiere stock" : sinStock ? "Stock en la boca: " + P.f.cantidad(it.producto.stock_boca, it.producto.unidad) : null].filter(Boolean).join(" · ");
+            P.detalleStockProducto(it.producto, mostrarSaldo)].filter(Boolean).join(" · ");
           importeRenglon.textContent = P.f.pesos(subtotal(it));
         });
         var importe = h("td.der.dinero", P.f.pesos(it.producto.precio_venta) + (pesable ? "/kg" : ""));
