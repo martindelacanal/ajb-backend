@@ -42,9 +42,11 @@ async function opciones(ctx) {
   const asignadas = supervisor ? bocasDe(ctx) : [];
   switch (fuente) {
     case "bocas":
+    case "bocas_producto":
     case "bocas_origen":
     case "bocas_destino":
     case "bocas_venta": {
+      if (fuente === "bocas_producto" && !supervisor) exigirAdmin(ctx);
       let extra = "";
       if (fuente === "bocas_origen") extra = " AND b.es_origen = 1";
       if (fuente === "bocas_destino") extra = " AND b.es_destino = 1";
@@ -53,9 +55,10 @@ async function opciones(ctx) {
         `SELECT b.id, b.nombre, b.es_origen, b.es_destino, b.es_almacen, b.margen_venta, o.valor AS opciones FROM predio_boca b
          LEFT JOIN predio_config o ON o.predio_id = b.predio_id AND o.clave = CONCAT(?, b.id)
          WHERE b.predio_id = ? AND b.activo = 1${extra} ORDER BY b.nombre`, [OpcionesBoca.PREFIJO, pid]);
-      return filas.filter(f => !supervisor || fuente !== "bocas_venta" || asignadas.includes(Number(f.id)))
+      const limitar = supervisor && (fuente === "bocas_venta" || fuente === "bocas_producto");
+      return filas.filter(f => !limitar || asignadas.includes(Number(f.id)))
         .map((f) => ({ valor: f.id, texto: f.nombre, es_origen: !!Number(f.es_origen), es_destino: !!Number(f.es_destino),
-          es_almacen: !!Number(f.es_almacen), margen_venta: esAdmin(ctx) ? f.margen_venta : undefined,
+          es_almacen: !!Number(f.es_almacen), margen_venta: esAdmin(ctx) || fuente === "bocas_producto" ? f.margen_venta : undefined,
           recepcion: OpcionesBoca.resolver(ctx, f.nombre, f.opciones).recepcion }));
     }
     case "cajas": {
@@ -291,6 +294,22 @@ async function corregirCodigoBarras(ctx) {
   });
 }
 
+function bocasDeProducto(ctx, filas) {
+  if (esAdmin(ctx)) return filas;
+  const asignadas = new Set(bocasDe(ctx));
+  return filas.filter(f => Number(f.activo) && asignadas.has(Number(f.boca_id)));
+}
+
+async function guardarMargenesProducto(t, ctx, id, actuales) {
+  const excepciones = ctx.body.margenes_boca;
+  if (excepciones === undefined) return;
+  if (Array.isArray(excepciones)) {
+    for (const item of excepciones) exigirBoca(ctx, U.id(item?.boca_id, "La boca"));
+  }
+  // guardarExcepciones elimina las omitidas. Conservar las de las bocas fuera de la ficha.
+  await PB.guardarExcepciones(t, ctx, id, excepciones, bocasDeProducto(ctx, actuales));
+}
+
 async function detalleProducto(ctx) {
   const id = U.id(ctx.params.id);
   const db = ctx.db;
@@ -303,13 +322,18 @@ async function detalleProducto(ctx) {
      ${Porciones.joinStockVenta}
      WHERE p.predio_id = ? AND p.id = ? AND (b.activo = 1 OR fis.id IS NOT NULL) ORDER BY b.es_almacen DESC, b.nombre`,
     [ctx.pid, id]);
+  const visibles = bocasDeProducto(ctx, stock);
+  const ids = esAdmin(ctx) ? [] : visibles.map(f => f.boca_id);
+  const alcance = esAdmin(ctx) ? "" : ids.length
+    ? ` AND (h.boca_id IS NULL OR h.boca_id IN (${db.lista(ids.length)}))`
+    : " AND h.boca_id IS NULL";
   const precios = await db.all(
     `SELECT h.fecha, h.precio_compra, h.margen, h.precio_venta, h.origen, h.referencia_id, h.usuario_nombre, h.boca_id, b.nombre AS boca
      FROM predio_precio_historial h LEFT JOIN predio_boca b ON b.predio_id = h.predio_id AND b.id = h.boca_id
-     WHERE h.predio_id = ? AND h.producto_id = ? ORDER BY h.id DESC LIMIT 100`,
-    [ctx.pid, id]);
-  return { producto: { ...p, receta: p.destino === "VENTA_COMPUESTA" ? await Porciones.leer(db, ctx, id) : null, precio_venta: PB.redondearVenta(p.precio_venta) }, stock, precios,
-    margenes_boca: await PB.preciosDeProducto(db, ctx, id) };
+     WHERE h.predio_id = ? AND h.producto_id = ?${alcance} ORDER BY h.id DESC LIMIT 100`,
+    [ctx.pid, id, ...ids]);
+  return { producto: { ...p, receta: p.destino === "VENTA_COMPUESTA" ? await Porciones.leer(db, ctx, id) : null, precio_venta: PB.redondearVenta(p.precio_venta) },
+    stock: visibles, precios, margenes_boca: bocasDeProducto(ctx, await PB.preciosDeProducto(db, ctx, id)) };
 }
 
 function validarProducto(body, { parcial = false } = {}) {
@@ -344,11 +368,11 @@ async function codigoDuplicado(t, ctx, codigo, exceptoId) {
 }
 
 async function crearProducto(ctx) {
-  exigirAdmin(ctx);
   const datos = validarProducto(ctx.body);
   const cantidadAlmacen = U.numero(ctx.body.cantidad_almacen ?? 0, { min: 0, max: 9999999, decimales: 3, campo: "La cantidad inicial" });
   // Boca donde queda la cantidad inicial. Sin elegir, va a la que recibe las compras.
   const bocaStockId = U.id(ctx.body.boca_stock_id, "La boca del stock inicial", false);
+  if (bocaStockId) exigirBoca(ctx, bocaStockId);
   datos.precio_venta = ctx.body.precio_venta_manual !== undefined && ctx.body.precio_venta_manual !== null && ctx.body.precio_venta_manual !== ""
     ? PB.redondearVenta(U.numero(ctx.body.precio_venta_manual, { min: 0, campo: "El precio de venta" }))
     : PB.precioVenta(datos.precio_compra, datos.margen);
@@ -361,7 +385,7 @@ async function crearProducto(ctx) {
     if (nombreDup) throw U.error("Ya hay un producto activo con ese nombre", 409);
     const id = await N.insertar(t, ctx, "predio_producto", { ...datos, activo: 1, fecha_revision_precio: U.fechaHora() });
     if (ctx.body.receta) await Porciones.guardar(t, ctx, id, datos.destino, ctx.body.receta);
-    await PB.guardarExcepciones(t, ctx, id, ctx.body.margenes_boca, await PB.preciosDeProducto(t, ctx, id));
+    await guardarMargenesProducto(t, ctx, id, await PB.preciosDeProducto(t, ctx, id));
     await PB.registrarCambioProducto(t, ctx, id, [], "ALTA_BOCA");
     await N.insertar(t, ctx, "predio_precio_historial", {
       producto_id: id, fecha: U.fechaHora(), precio_compra: datos.precio_compra, margen: datos.margen,
@@ -375,6 +399,7 @@ async function crearProducto(ctx) {
       } else {
         bocaStock = await N.bocaAlmacen(t, ctx);
         if (!bocaStock) throw U.error("Primero marcá qué boca recibe las compras, en Gestión → Bocas y cajas", 409);
+        exigirBoca(ctx, bocaStock.id);
       }
       await N.moverStock(t, ctx, {
         bocaId: bocaStock.id, productoId: id, cantidad: cantidadAlmacen, tipo: "ALTA_INICIAL",
@@ -388,7 +413,6 @@ async function crearProducto(ctx) {
 }
 
 async function editarProducto(ctx) {
-  exigirAdmin(ctx);
   const id = U.id(ctx.params.id);
   const datos = validarProducto(ctx.body, { parcial: true });
   if (ctx.body.activo !== undefined) datos.activo = U.bool(ctx.body.activo);
@@ -419,7 +443,7 @@ async function editarProducto(ctx) {
     const revisarPrecio = ctx.body.confirmar_revision_precio === true || ["precio_compra", "margen", "precio_venta"].some((c) => datos[c] !== undefined && Number(datos[c] || 0) !== Number(antes[c] || 0));
     if (revisarPrecio) datos.fecha_revision_precio = U.fechaHora();
     await N.actualizar(t, ctx, "predio_producto", id, datos);
-    await PB.guardarExcepciones(t, ctx, id, ctx.body.margenes_boca, preciosAntes);
+    await guardarMargenesProducto(t, ctx, id, preciosAntes);
     if (revisarPrecio || ctx.body.margenes_boca !== undefined)
       await PB.registrarCambioProducto(t, ctx, id, preciosAntes, ctx.body.margenes_boca !== undefined ? "MARGEN_PRODUCTO" : "EDICION_BOCA");
     const despues = await N.obtener(t, ctx, "predio_producto", id);
@@ -442,6 +466,7 @@ async function editarProducto(ctx) {
       const nueva = U.numero(ctx.body.cantidad_almacen, { min: 0, max: 9999999, decimales: 3, campo: "La cantidad en almacén" });
       const almacen = await N.bocaAlmacen(t, ctx);
       if (almacen) {
+        exigirBoca(ctx, almacen.id);
         const actual = await N.bloquearSaldoStock(t, ctx, almacen.id, id);
         const delta = U.redondear(nueva - actual, 3);
         if (delta) {
@@ -808,9 +833,9 @@ module.exports = {
     { m: "GET", p: "/productos/buscar", h: buscarProductos, vistaRemota: true },
     { m: "GET", p: "/productos/consultar-codigo", h: consultarCodigo, soloLocal: true },
     { m: "POST", p: "/productos/:id/codigo-barras", h: corregirCodigoBarras, escritura: true },
-    { m: "GET", p: "/productos/:id", h: detalleProducto, roles: ["ADMIN"] },
-    { m: "POST", p: "/productos", h: crearProducto, escritura: true, roles: ["ADMIN"] },
-    { m: "PUT", p: "/productos/:id", h: editarProducto, escritura: true, roles: ["ADMIN"] },
+    { m: "GET", p: "/productos/:id", h: detalleProducto, roles: ROLES_GESTION_CAJA },
+    { m: "POST", p: "/productos", h: crearProducto, escritura: true, roles: ROLES_GESTION_CAJA },
+    { m: "PUT", p: "/productos/:id", h: editarProducto, escritura: true, roles: ROLES_GESTION_CAJA },
     { m: "GET", p: "/proveedores/:id", h: detalleProveedor, roles: ["ADMIN"] },
     { m: "POST", p: "/proveedores", h: crearProveedor, escritura: true, roles: ["ADMIN"] },
     { m: "PUT", p: "/proveedores/:id", h: editarProveedor, escritura: true, roles: ["ADMIN"] },

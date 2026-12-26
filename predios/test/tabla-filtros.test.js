@@ -201,7 +201,7 @@ test("Solicitudes y Compras permiten enviar sin autorización sólo con permiso 
   }
 });
 
-// La misma lectura en la tabla real tiene que abrir consulta o edición según el rol.
+// El resultado de la lectura debe abrir la ficha editable desde la tabla real.
 async function escanearEnGestion(t, rol) {
   const db = crearSqlite(":memory:", { predioId: 1 });
   t.after(() => db.cerrar());
@@ -221,7 +221,7 @@ async function escanearEnGestion(t, rol) {
     margenes_boca: [{ boca_id: 2, margen: 50 }] } }, "PUT", "/productos/" + id);
 
   const { P } = pantalla();
-  const s = { id, codigo, consultas: [] };
+  const s = { id, codigo };
   let abrir;
   P.estado = { sesion: { usuario: ctx.usuario } };
   P.esAdmin = () => rol === "ADMIN";
@@ -232,12 +232,14 @@ async function escanearEnGestion(t, rol) {
   Object.assign(P.f, { pesos: n => "$" + n, cantidad: String, pct: String, fecha: String, fechaHora: String });
   P.get = ruta => {
     const url = new URL(ruta, "http://fixture");
-    s.consultas.push(url);
     return api.ejecutar({ ...ctx, query: Object.fromEntries(url.searchParams) }, "GET", url.pathname);
   };
-  P.modal = opciones => { s.ventana = opciones; return { cerrar() { s.ventana = null; } }; };
   vm.runInNewContext(fs.readFileSync(path.join(__dirname, "../public/js/pantallas/gestion.js"), "utf8"), { window: { P } });
-  P.formProducto = base => { s.editar = base.id; };
+  P.formProducto = (base, guardar, eliminar) => {
+    s.editar = base.id;
+    s.eliminar = eliminar;
+    s.ficha = base.id ? P.get("/productos/" + base.id) : null;
+  };
   const pagina = P.h("div");
   abrir(pagina);
   await resolver();
@@ -248,45 +250,39 @@ async function escanearEnGestion(t, rol) {
   await resolver();
   const filas = pagina.querySelector("tbody").querySelectorAll("tr");
   assert.equal(filas.length, 1);
-  assert.equal(s.ventana, undefined);
+  assert.equal(s.editar, undefined);
+  s.nuevo = pagina.querySelector(".gestion-accion-nueva").querySelector("button");
   s.fila = filas[0];
   return s;
 }
 
-test("Gestión permite consultar el producto escaneado a Supervisión con stock y precios sólo de sus bocas", async t => {
+test("Gestión abre la edición del producto escaneado a Supervisión desde la fila y el nombre", async t => {
   const s = await escanearEnGestion(t, "SUPERVISOR");
   s.fila.disparar("click", { closest: () => null });
-  await resolver();
-  assert.equal(s.editar, undefined);
-  const consulta = s.consultas.at(-1);
-  assert.equal(consulta.pathname, "/listados/stock");
-  assert.equal(consulta.searchParams.get("f_producto"), String(s.id));
-  const { titulo, subtitulo, contenido, acciones } = s.ventana;
-  assert.equal(titulo, "Café por taza");
-  assert.ok(subtitulo.includes(s.codigo));
-  assert.match(subtitulo, /solo lectura/i);
-  const texto = n => n.hijos ? n.hijos.map(texto).join(" ").trim() : String(n);
-  const bocas = contenido.querySelector("tbody").querySelectorAll("tr").map(texto);
-  assert.equal(bocas.length, 2);
-  assert.match(bocas[0], /Almacén.*80 porciones estimadas.*\$900/);
-  assert.match(bocas[1], /Comedor.*0 porciones estimadas.*\$500/);
-  assert.doesNotMatch(texto(contenido), /Confitería|compra|margen|costo|328/i);
-  assert.equal(contenido.querySelector("input"), null);
-  assert.deepEqual(Array.from(acciones, texto), ["Cerrar"]);
-  acciones[0].disparar("click");
-  assert.equal(s.ventana, null);
+  assert.equal(s.editar, s.id);
+  assert.equal(s.eliminar, null);
+  const ficha = await s.ficha;
+  assert.equal(ficha.producto.codigo, s.codigo);
+  assert.equal(ficha.producto.precio_compra, 328);
+  assert.deepEqual(ficha.stock.map(f => [f.boca, f.porciones_disponibles]), [["Almacén", 80], ["Comedor", 0]]);
+  assert.deepEqual(ficha.margenes_boca.map(f => f.precio_venta), [900, 500]);
   const nombre = s.fila.querySelector(".consultar-producto");
   assert.equal(nombre.getAttribute("aria-haspopup"), "dialog");
+  s.editar = null;
   nombre.disparar("click");
-  await resolver();
-  assert.equal(s.ventana.titulo, titulo);
+  assert.equal(s.editar, s.id);
+  await s.ficha;
+  s.nuevo.disparar("click");
+  assert.equal(s.editar, undefined);
+  assert.equal(s.eliminar, null);
 });
 
-test("Gestión conserva la edición con Enter en la fila del producto para Administración", async t => {
+test("Gestión conserva la edición y eliminación con Enter en la fila para Administración", async t => {
   const s = await escanearEnGestion(t, "ADMIN");
   s.fila.disparar("keydown");
   assert.equal(s.editar, s.id);
-  assert.equal(s.ventana, undefined);
+  assert.equal(typeof s.eliminar, "function");
+  await s.ficha;
 });
 
 test("todas las secciones comparten buscador y exportación fuera del panel cerrado con controles accesibles únicos", async () => {

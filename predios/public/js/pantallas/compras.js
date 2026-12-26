@@ -101,6 +101,7 @@
   // ------------------------------------------------------------------ nueva compra
   function formulario(c, detalle) {
     if (!puedeComprar()) { c.appendChild(P.vacio("candado", "Las compras las carga quien atiende la boca que las recibe, o un administrador", "")); return; }
+    var puedeCrearProducto = P.esAdmin() || P.esSupervisor();
     var compra = detalle && detalle.compra;
     var CLAVE = compra ? null : "predio.compra-borrador";
     var anterior = P.continuidad.datosPantalla();
@@ -193,11 +194,11 @@
       },
       alEnterSinCoincidencia: function (t) {
         if (!t) return;
-        if (P.esAdmin()) {
+        if (puedeCrearProducto) {
           P.confirmar("No hay un producto con «" + t + "». ¿Lo creás ahora?", { aceptar: "Crear producto" }).then(function (ok) {
             if (ok) nuevoProducto(/^\d{4,}$/.test(t) ? { codigo: t } : { nombre: t });
           });
-        } else P.aviso("No encontramos «" + t + "». Pedile al administrador que lo cree.", "error");
+        } else P.aviso("No encontramos «" + t + "». Pedile a Supervisión o Administración que lo cree.", "error");
       },
     });
     function nuevoProducto(base) {
@@ -250,7 +251,7 @@
     var problemas = h("div");
     c.appendChild(h("div.hoja.hoja-cuerpo",
       h("div.fila-separada", h("h2.seccion-titulo", "Productos"),
-        P.esAdmin() ? P.btn("Nuevo producto", { tipo: "secundario", chico: true, icono: "mas", onclick: function () { nuevoProducto({}); } }) : null),
+        puedeCrearProducto ? P.btn("Nuevo producto", { tipo: "secundario", chico: true, icono: "mas", onclick: function () { nuevoProducto({}); } }) : null),
       h("div.fila-campos", { style: { marginTop: "14px" } },
         P.campo("Producto", h("div", combo.el, ayudaProducto), { clase: "crece" }),
         P.campo("Cantidad", cantidad), P.campo("Precio unitario", h("div.campo-con-prefijo", h("span", "$"), unitario)),
@@ -478,10 +479,8 @@
     });
     P.continuidad.registrarVentana("compra-revision-temporal", revisarTemporal);
     P.continuidad.registrarVentana("compra-revision-final", revisar);
-    if (P.esAdmin()) {
-      P.continuidad.registrarVentana("compra-proveedor-nuevo", nuevoProveedor);
-      P.continuidad.registrarVentana("compra-producto-nuevo", nuevoProducto);
-    }
+    if (P.esAdmin()) P.continuidad.registrarVentana("compra-proveedor-nuevo", nuevoProveedor);
+    if (puedeCrearProducto) P.continuidad.registrarVentana("compra-producto-nuevo", nuevoProducto);
   }
   P.ruta.registrar(/^\/compras\/nueva$/, function (c) { formulario(c); }, { titulo: "Cargar compra" });
   P.ruta.registrar(/^\/compras\/(\d+)\/editar$/, function (c, params) {

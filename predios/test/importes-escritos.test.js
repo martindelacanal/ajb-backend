@@ -356,6 +356,54 @@ test("en «Pedir productos», leer el siguiente suma el que estaba con la cantid
   assert.equal(lector.leer, null);
 });
 
+test("en Compras, Supervisión con Almacén puede crear el producto leído y seguir la compra, sin dar de alta proveedores", async () => {
+  function abrir(rol, almacen) {
+    const producto = { id: 19, nombre: "Agua", codigo: "7790001000029", precio_compra: 1100, precio_venta: 1700 };
+    const s = pantalla({ respuestas: { "/productos/19": { producto } } });
+    const ventanas = new Map(), altas = [];
+    let abrirCompra, proveedor, combo;
+    s.P.estado.sesion = { usuario: { rol }, puestos: [{ es_almacen: almacen }] };
+    s.P.esAdmin = () => rol === "ADMIN";
+    s.P.ruta = { registrar(patron, fn) { if (patron.test("/compras/nueva")) abrirCompra = fn; } };
+    s.P.continuidad = { registrarVentana: (k, fn) => ventanas.set(k, fn), datosPantalla: () => null, guardarPantalla() {} };
+    s.P.vacio = s.nodo;
+    s.P.combo = o => { proveedor = o; return { el: s.nodo() }; };
+    s.P.comboProducto = o => { combo = o; return { el: s.nodo(), fijar() {}, limpiar() {}, foco() {} }; };
+    s.P.lectorCodigos = () => () => {};
+    s.P.formProducto = (base, alGuardar) => { altas.push(base); alGuardar({ id: producto.id }); };
+    s.cargar("pantallas/compras.js");
+    abrirCompra(s.nodo());
+    return { ...s, producto, ventanas, altas, proveedor, combo };
+  }
+  const s = abrir("SUPERVISOR", true);
+  assert.equal(s.proveedor.accionExtra, null);
+  assert.equal(s.ventanas.has("compra-proveedor-nuevo"), false);
+  assert.ok(s.ventanas.has("compra-producto-nuevo"));
+  s.combo.alEnterSinCoincidencia(s.producto.codigo);
+  await esperar();
+  assert.equal(s.altas[0].codigo, s.producto.codigo);
+  assert.ok(s.campos.Cantidad.enfocado);
+  s.botones.Agregar();
+  const [linea] = JSON.parse(s.guardado["predio.compra-borrador"]).lineas;
+  assert.equal(linea.producto.id, s.producto.id);
+  assert.equal(linea.precio_unitario, s.producto.precio_compra);
+  s.botones["Nuevo producto"]();
+  assert.equal(s.altas.length, 2);
+
+  const sinAlmacen = abrir("SUPERVISOR", false);
+  assert.equal(sinAlmacen.combo, undefined);
+  assert.equal(sinAlmacen.ventanas.size, 0);
+  const cajero = abrir("CAJERO", true);
+  assert.equal(cajero.botones["Nuevo producto"], undefined);
+  assert.equal(cajero.ventanas.has("compra-producto-nuevo"), false);
+  cajero.combo.alEnterSinCoincidencia(s.producto.codigo);
+  assert.match(cajero.avisos.at(-1).texto, /Supervisión o Administración/);
+  const admin = abrir("ADMIN", false);
+  assert.ok(admin.botones["Nuevo producto"]);
+  assert.ok(admin.proveedor.accionExtra);
+  assert.ok(admin.ventanas.has("compra-proveedor-nuevo"));
+});
+
 test("al cargar una compra, leer el siguiente no cambia la cantidad ni el precio del anterior", async () => {
   const s = pantalla();
   const { leidos, lector } = conLector(s);

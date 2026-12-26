@@ -24,7 +24,7 @@ function oculto(raiz, buscado, tapado = false) {
 
 // Se ejecuta el formulario real; sólo se reemplaza el DOM. Los guardados pasan
 // por la API y SQLite para detectar también cambios involuntarios de precios.
-async function pantalla(t, { nuevo = false, producto = {}, fechas, base = {}, enSerie = false } = {}) {
+async function pantalla(t, { nuevo = false, producto = {}, fechas, base = {}, enSerie = false, supervisorEn } = {}) {
   const db = crearSqlite(":memory:", { predioId: 1 });
   asegurarEsquema(db);
   t.after(() => db.cerrar());
@@ -42,6 +42,10 @@ async function pantalla(t, { nuevo = false, producto = {}, fechas, base = {}, en
       [fechas.creacion, fechas.modificacion, "Sistema anterior (importación)", "Sistema actual", id]);
   }
 
+  if (supervisorEn) {
+    const bocas = await db.all("SELECT id FROM predio_boca WHERE nombre = ?", [supervisorEn]);
+    ctx.usuario = { id: 2, nombre: "Supervisión", rol: "SUPERVISOR", bocas: bocas.map(b => b.id) };
+  }
   const campos = new Map(), checks = new Map(), escritos = [], errores = [], guardados = [], avisos = [];
   let modal, enfocado;
   class Nodo {
@@ -170,6 +174,22 @@ async function pantalla(t, { nuevo = false, producto = {}, fechas, base = {}, en
     ficha: () => db.get("SELECT * FROM predio_producto WHERE id = ?", [id]),
   };
 }
+
+test("la ficha de Supervisión guarda cambios y sólo permite ajustar el stock con Almacén asignado", async t => {
+  for (const supervisorEn of ["Comedor", "Almacén"]) {
+    const s = await pantalla(t, { supervisorEn });
+    assert.ok(s.botones().includes("Guardar cambios"));
+    const ajuste = "Cantidad en Almacén (ajuste)";
+    assert.equal([...s.campos.keys()].some(c => c.startsWith("Cantidad en ")), supervisorEn === "Almacén");
+    if (supervisorEn === "Almacén") s.escribir(ajuste, "7");
+    s.escribir("Nombre", "Producto editado");
+    const body = await s.guardar();
+    assert.equal((await s.ficha()).nombre, "Producto editado");
+    assert.equal(Object.hasOwn(body, "cantidad_almacen"), supervisorEn === "Almacén");
+    const stock = await s.db.get("SELECT cantidad FROM predio_stock WHERE producto_id = ?", [s.id]);
+    assert.equal(stock.cantidad, supervisorEn === "Almacén" ? 7 : 4);
+  }
+});
 
 test("editar sólo el nombre conserva el precio fijado, su revisión y el stock con manual desmarcado", async t => {
   const s = await pantalla(t);
