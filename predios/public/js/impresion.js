@@ -146,10 +146,10 @@
       return [importe(r.efectivo), importe(r.electronico), importe(r.otros), importe(total)];
     }
     function fila(v) {
-      return h("tr", h(v.anulada ? "td" : "td.ticket", String(v.id).padStart(6, "0")),
+      return h("tr", h("td", String(v.id).padStart(6, "0")),
         h("td.fecha", P.f.fecha(v.fecha), h("div.gris", P.f.hora(v.fecha))),
         h("td.identidad", v.legajo || (v.dni ? ["DNI ", h("span.fecha", documento(v.dni))] : "—")),
-        h("td", v.nombre || "Sin identificar", v.anulada ? h("div.anulada", "ANULADA") : null),
+        h("td.nombre", v.nombre || "Sin identificar", v.anulada ? h("div.anulada", "ANULADA") : null),
         h("td.medio", v.pagos.map(function (p) {
           return h("div", medio(p) + (v.pagos.length > 1 && !v.anulada ? " " + formato.format(p.importe) : ""));
         })),
@@ -159,9 +159,10 @@
     var estilo = ESTILO_DOCUMENTO + "@page { size: A4 portrait; margin: 12mm 9mm; }" +
       "body { font-size: 11px; line-height: 1.25; } h1 { margin: 4px 0; font-size: 18px; }" +
       ".cab { display: block; padding-bottom: 6px; } thead { display: table-header-group; }" +
-      "tr, .resumen { break-inside: avoid; page-break-inside: avoid; } th, td { padding: 4px 3px; vertical-align: top; overflow-wrap: anywhere; }" +
-      "th { font-size: 10px; vertical-align: bottom; } td.num, .fecha, td:first-child { white-space: nowrap; } .identidad { min-width: 70px; } td:last-child, .anulada { font-weight: 700; }" +
-      "th.num, .medio { overflow-wrap: normal; } .ticket::before { content: ''; display: inline-block; width: 3mm; height: 3mm; border: 1px solid #5d7690; margin-right: 4px; vertical-align: middle; }" +
+      "tr, .resumen { break-inside: avoid; page-break-inside: avoid; } th, td { padding: 3px; vertical-align: top; }" +
+      "table { font-size: 8pt; } th { font-size: 7.5pt; letter-spacing: normal; vertical-align: bottom; }" +
+      ".identidad { width: 10%; } .nombre { width: 24%; } .medio { width: 14%; } td.identidad, td.nombre { overflow-wrap: anywhere; }" +
+      "td.num, .fecha, td:first-child { white-space: nowrap; } td:last-child, .anulada { font-weight: 700; }" +
       ".total td { border-top: 2px solid #0d5482; border-bottom: 0; padding-top: 6px; font-weight: 700; }" +
       ".medios { display: flex; flex-wrap: wrap; gap: 6px 20px; margin-top: 8px; } .anulada { color: #961f1a; }";
     var nodo = h("div",

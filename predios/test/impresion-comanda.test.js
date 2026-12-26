@@ -371,7 +371,7 @@ test("la hoja A4 de Recepción separa los medios en un renglón por ticket y dej
   const datos = {
     empresa: ticket.empresa, cierre: { id: 47, fecha: ticket.venta.fecha, caja: "Caja 1" }, confirmadas: 2, total: 1600,
     ventas: [
-      { id: 13, nombre: "Lucía Ruiz", fecha: ticket.venta.fecha, legajo: "L-44", total: 1000,
+      { id: 13, nombre: "Ruiz Fernández Lucía Alejandra", fecha: ticket.venta.fecha, legajo: "L-44", total: 1000,
         pagos: [{ forma: "EFECTIVO", importe: 200 }, { forma: "DESCUENTO_TURISMO", importe: 800 }] },
       { id: 14, nombre: "José Sol", fecha: ticket.venta.fecha, dni: "30111444", total: 1777, anulada: true,
         pagos: [{ forma: "QR", importe: 1777 }] },
@@ -383,11 +383,18 @@ test("la hoja A4 de Recepción separa los medios en un renglón por ticket y dej
   };
   await P.imprimirVentasRecepcion(datos);
   assert.equal(trabajos.length, 1);
-  assert.match(texto(trabajos[0].head), /size: A4 portrait/);
+  const estilo = texto(trabajos[0].head);
+  assert.match(estilo, /size: A4 portrait/);
+  assert.doesNotMatch(estilo, /\.ticket::before/);
+  const anchoNombre = /\.nombre\s*\{\s*width:\s*(\d+)%/.exec(estilo);
+  assert.ok(anchoNombre && Number(anchoNombre[1]) >= 20, "Se reserva al menos un quinto de la tabla para apellido y nombre");
+  const tabla = trabajos[0].body.hijos[0].hijos.find(n => n.nombre === "table");
+  assert.equal(tabla.hijos[1].hijos[0].hijos[3].nombre, "td.nombre");
   const hoja = texto(trabajos[0].body);
   assert.match(hoja, /Ventas de Recepción Caja 1 · Cierre N° 47/);
+  assert.match(hoja, /Legajo \/ DNI Apellido y nombre Forma de pago/);
   assert.match(hoja, /Efectivo Pago electrónico Otros Total \(\$\)/);
-  assert.match(hoja, /000013 .*L-44 Lucía Ruiz Efectivo 200,00 Descuento Turismo 800,00 200,00 0,00 800,00 1\.000,00/);
+  assert.match(hoja, /000013 .*L-44 Ruiz Fernández Lucía Alejandra Efectivo 200,00 Descuento Turismo 800,00 200,00 0,00 800,00 1\.000,00/);
   assert.match(hoja, /000014 .*30\.111\.444 José Sol ANULADA QR 0,00 0,00 0,00 0,00/);
   assert.match(hoja, /000015 .*QR 350,10 Descuento por planilla 249,90 0,00 350,10 249,90 600,00/);
   assert.match(hoja, /2 confirmadas · 1 anulada 200,00 350,10 1\.049,90 1\.600,00/);

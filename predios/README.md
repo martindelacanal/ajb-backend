@@ -382,9 +382,9 @@ Cada renglón identifica el ticket interno, la fecha, la persona y el medio
 de pago. Los importes se separan en **Efectivo**, **Pago electrónico** (QR,
 transferencias, débito y crédito), **Otros** (Descuento Turismo, descuento
 por planilla y saldo de estadía) y **Total**. Los pagos combinados se
-desglosan en el mismo renglón. Cada venta vigente tiene un casillero para
-tildarla. Las anuladas figuran en cero. El total corresponde a las ventas
-de la boca y excluye los ajustes de caja y los recibos de Reservas y estadías.
+desglosan en el mismo renglón. Las anuladas figuran en cero. El total
+corresponde a las ventas de la boca y excluye los ajustes de caja y los
+recibos de Reservas y estadías.
 
 Para preparar la liquidación de estas planillas, Administración puede
 elegir el período en **Estadísticas → Ventas** y filtrar por **Comprador →
