@@ -11,10 +11,9 @@ const Porciones = require("../porciones");
 const PB = require("../precio-boca");
 const OpcionesBoca = require("../opciones-boca");
 const { puedeEnviar, guardarEnvio } = require("../permiso-envio");
-const Balanza = require("../../public/js/balanza");
 const Conteo = require("./conteo");
 const { DESTINOS } = require("../listados");
-const { gtinValido, proximidadCodigo } = require("../codigo-barras");
+const { gtinValido, proximidadCodigo, resolverLectura } = require("../codigo-barras");
 const { resolverRevisionProducto } = require("../precios");
 const { revisarProducto: revisarStockMinimoProducto, bloquearStockProducto } = require("../stock-minimo");
 const { turnoUsuario } = require("../turnos-caja");
@@ -99,17 +98,13 @@ async function opciones(ctx) {
 
 // ------------------------------------------------------------------ productos
 
-// Etiqueta de balanza leída por el escáner (null si el texto no tiene ese formato).
-async function etiquetaDe(db, ctx, texto) {
-  if (!/^\d{13}$/.test(String(texto || ""))) return null;
-  return Balanza.leer(texto, await N.leerConfig(db, ctx));
-}
-
-function presentarBusqueda(f, { q, costos, catalogoAviso, ocultarStock, etiqueta, alquila }) {
+function presentarBusqueda(f, { q, costos, catalogoAviso, ocultarStock, etiqueta, idImportado, confirmar, alquila }) {
   // En una boca que alquila, el alquiler se cobra por día y no depende del stock.
   const porDia = !!alquila && f.destino === "ALQUILER";
-  const exacto = etiqueta ? true : !!q && f.codigo === q;
-  const aproximado = !etiqueta && !!q && f.codigo !== q && proximidadCodigo(f.codigo, q) !== null;
+  const exacto = !!etiqueta || (!!idImportado && !confirmar) || (!!q && f.codigo === q);
+  const aproximado = !exacto && !!q && proximidadCodigo(f.codigo, q) !== null;
+  const coincidencia = idImportado ? (confirmar ? "GTIN_POR_CONFIRMAR" : "GTIN_IMPORTADO")
+    : etiqueta ? "ETIQUETA" : exacto ? "EXACTA" : aproximado ? "CODIGO_APROXIMADO" : "TEXTO";
   const stock = Number(f.stock_boca || 0);
   const peso = etiqueta && f.unidad === "KG" ? etiqueta.kg : null;
   return {
@@ -125,7 +120,7 @@ function presentarBusqueda(f, { q, costos, catalogoAviso, ocultarStock, etiqueta
     etiqueta: etiqueta ? etiqueta.etiqueta : undefined, peso: etiqueta ? etiqueta.kg : undefined,
     exacto,
     sugerido: aproximado,
-    coincidencia: exacto ? (etiqueta ? "ETIQUETA" : "EXACTA") : (aproximado ? "CODIGO_APROXIMADO" : "TEXTO"),
+    coincidencia,
     estado_venta: catalogoAviso ? (f.destino === "USO_INTERNO" ? "USO_INTERNO" : Number(f.precio_venta || 0) <= 0 ? "SIN_PRECIO"
       : !porDia && (stock <= 0 || (peso && stock < peso)) ? "SIN_STOCK" : "DISPONIBLE") : undefined,
   };
@@ -146,12 +141,6 @@ async function buscarProductos(ctx) {
     exigirBoca(ctx, bocaId);
     // Los productos agotados no forman un catálogo alternativo de ventas.
     if (sinStock) return [];
-    if (soloVenta && q && /^\d{1,60}$/.test(q)) {
-      const puntual = await consultarCodigo({ ...ctx, query: { codigo: q } });
-      // Un código exacto no vendible debe explicar su problema; no sugerir otro
-      // producto de código parecido como si el escaneo no hubiera encontrado nada.
-      if (["SIN_PRECIO", "SIN_STOCK", "CODIGO_DUPLICADO"].includes(puntual.estado)) return [];
-    }
   } else if (bocaId) {
     // Para pedir productos se busca en la boca de origen (casi siempre Almacén), que no suele ser
     // una boca propia: alcanza con que entregue mercadería, como las que ofrece el formulario.
@@ -160,6 +149,13 @@ async function buscarProductos(ctx) {
     if (!origen) exigirBoca(ctx, bocaId);
   }
   const db = ctx.db;
+  const lectura = await resolverLectura(ctx, q);
+  if (soloVenta && /^\d{1,60}$/.test(q)) {
+    const puntual = await consultarCodigo({ ...ctx, query: { codigo: q } }, lectura);
+    // Un código exacto no vendible debe explicar su problema; no sugerir otro
+    // producto de código parecido como si el escaneo no hubiera encontrado nada.
+    if (["SIN_PRECIO", "SIN_STOCK", "CODIGO_DUPLICADO"].includes(puntual.estado)) return [];
+  }
   const params = [bocaId || -1, ctx.pid];
   const enCaja = soloVenta || catalogoAviso;
   const alquila = enCaja && (await OpcionesBoca.leer(db, ctx, bocaId)).alquileres;
@@ -182,15 +178,12 @@ async function buscarProductos(ctx) {
   }
   const baseWhere = where;
   const opcionesPresentar = { q, costos, catalogoAviso, ocultarStock, alquila };
-  // Etiqueta de balanza: si ningún producto tiene esos 13 dígitos como código, se busca el
-  // producto por el código de la etiqueta. Nunca se ofrece «corregir» el código con la etiqueta.
-  const etiqueta = q ? await etiquetaDe(db, ctx, q) : null;
-  if (etiqueta && !(await db.get("SELECT id FROM predio_producto WHERE predio_id = ? AND activo = 1 AND codigo = ? LIMIT 1", [ctx.pid, q]))) {
+  if (lectura.etiqueta || lectura.idImportado) {
     const filas = await db.all(`SELECT ${columnas} FROM predio_producto p ${uniones} WHERE ${baseWhere} AND p.codigo = ? ORDER BY p.nombre LIMIT 2`,
-      [...params, etiqueta.codigo]);
+      [...params, lectura.codigo]);
+    if (lectura.idImportado && (filas.length !== 1 || filas[0].id !== lectura.idImportado)) return [];
     // Dos productos con el mismo código: se muestran los dos para elegir, sin cargar ninguno solo.
-    const unico = filas.length === 1;
-    return filas.map((f) => presentarBusqueda(f, { ...opcionesPresentar, q: unico ? q : "", etiqueta: unico ? etiqueta : null }));
+    return filas.map((f) => presentarBusqueda(f, filas.length === 1 ? { ...opcionesPresentar, ...lectura } : { ...opcionesPresentar, q: "" }));
   }
   let orden = "p.nombre";
   if (q) {
@@ -224,23 +217,20 @@ async function buscarProductos(ctx) {
 
 // Diagnóstico puntual del código leído, sin enumerar los productos excluidos.
 // Una etiqueta de balanza se resuelve por el código del producto y trae el peso.
-async function consultarCodigo(ctx) {
+async function consultarCodigo(ctx, lectura) {
   const puesto = exigirPuesto(ctx);
   exigirBoca(ctx, puesto.boca_id);
   const codigo = U.texto(ctx.query.codigo, { max: 60, requerido: true, campo: "El código escaneado" });
-  const consultar = (c) => ctx.db.all(
+  const { codigo: guardado, etiqueta, idImportado, confirmar } = lectura || await resolverLectura(ctx, codigo);
+  if (confirmar) return { producto: null, estado: "REQUIERE_CONFIRMACION" };
+  const filas = await ctx.db.all(
     `SELECT p.id, p.nombre, p.codigo, ${PB.precioBocaSql} AS precio_venta, p.destino, p.unidad, ${Porciones.stockVentaSql} AS stock_boca
      FROM predio_producto p JOIN predio_boca b ON b.predio_id = p.predio_id AND b.id = ? ${PB.joinMargenSql}
      ${Porciones.joinStockVenta}
-     WHERE p.predio_id = ? AND p.activo = 1 AND p.destino <> 'USO_INTERNO' AND p.codigo = ? LIMIT 2`, [puesto.boca_id, ctx.pid, c]);
-  let filas = await consultar(codigo);
-  let etiqueta = null;
-  if (!filas.length) {
-    etiqueta = await etiquetaDe(ctx.db, ctx, codigo);
-    if (etiqueta) filas = await consultar(etiqueta.codigo);
-  }
+     WHERE p.predio_id = ? AND p.activo = 1 AND p.destino <> 'USO_INTERNO' AND p.codigo = ? LIMIT 2`, [puesto.boca_id, ctx.pid, guardado]);
   if (filas.length !== 1) return { producto: null, estado: filas.length ? "CODIGO_DUPLICADO" : "NO_ENCONTRADO" };
   const p = filas[0];
+  if (idImportado && p.id !== idImportado) return { producto: null, estado: "NO_ENCONTRADO" };
   p.precio_venta = Number(p.precio_venta || 0);
   p.stock_boca = Number(p.stock_boca || 0);
   p.unidad = p.unidad === "KG" ? "KG" : null;
@@ -434,6 +424,8 @@ async function editarProducto(ctx) {
       await PB.registrarCambioProducto(t, ctx, id, preciosAntes, ctx.body.margenes_boca !== undefined ? "MARGEN_PRODUCTO" : "EDICION_BOCA");
     const despues = await N.obtener(t, ctx, "predio_producto", id);
     const cambios = N.diferencias(antes, despues);
+    // En los códigos los ceros iniciales importan, aunque el valor numérico sea el mismo.
+    if (antes.codigo !== despues.codigo) cambios.codigo = { antes: antes.codigo, despues: despues.codigo };
     if (cambiaReceta) {
       const recetaDespues = await Porciones.leer(t, ctx, id);
       if (JSON.stringify(recetaAntes) !== JSON.stringify(recetaDespues)) cambios.receta = { antes: recetaAntes, despues: recetaDespues };

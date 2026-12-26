@@ -1152,7 +1152,9 @@
       // DNI, legajo, nombre, código de pago o nota: es un producto sólo si el código coincide completo.
       var persona = [buscarCliente, buscarHuesped].find(function (b) { return b.input === campo; });
       combo.coincidencia(leido).then(function (o) {
-        if (o) { lectura.deshacer(); combo.elegir(o); }
+        // Un DNI de ocho cifras puede validar como EAN-8 de una ficha importada.
+        // Fuera del buscador sólo se admite el código corto si está guardado completo.
+        if (o && o.codigo === leido) { lectura.deshacer(); combo.elegir(o); }
         else if (persona) persona.leer(leido);
       }).catch(P.error);
       return true;

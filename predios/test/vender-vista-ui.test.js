@@ -1249,6 +1249,27 @@ test("un código que no es de un producto se lee como lo que pide el campo, sin 
   assert.deepEqual(s.escrituras, []);
 });
 
+test("la lectura importada agrega el producto sin corregirlo y respeta el campo DNI", async () => {
+  const s = await abrirRecepcion();
+  const get = s.P.get;
+  s.P.get = async (url) => {
+    if (url.startsWith("/productos/buscar?q=77982735&")) {
+      return [{ ...GASEOSA, exacto: true, codigo: "7798273", coincidencia: "GTIN_IMPORTADO" }];
+    }
+    return get(url);
+  };
+  const cliente = s.contenedor().querySelector(".venta-cliente").querySelector("input");
+  cliente.focus();
+  await s.lector("77982735");
+  assert.ok(s.pedidos.some(u => u.startsWith("/afiliados/buscar?q=77982735")));
+  assert.deepEqual(renglones(s), ["1 Gaseosa cola"]);
+  buscador(s).focus();
+  await s.lector("77982735");
+  assert.deepEqual(renglones(s), ["1 Gaseosa cola", "1 Gaseosa cola"]);
+  assert.deepEqual(s.escrituras, []);
+  assert.deepEqual(s.abiertas, []);
+});
+
 test("escribir a mano y presionar Enter sigue cobrando como siempre", async () => {
   const s = await abrirCaja(BOCAS[0]);
   s.boton("Efectivo").click();

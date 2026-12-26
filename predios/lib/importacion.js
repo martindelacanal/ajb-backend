@@ -15,8 +15,8 @@
 const U = require("./util");
 const N = require("./negocio");
 const { redondearVenta } = require("./precio-boca");
-const { IMPORTADOR } = require("./listados");
 
+const IMPORTADOR = "Sistema anterior (importación)";
 const DESTINOS = ["VENTA_DIRECTA", "VENTA_COMPUESTA", "USO_INTERNO", "ALQUILER"];
 
 const texto = (v, max) => {

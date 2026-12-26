@@ -1,7 +1,9 @@
 "use strict";
 
-// Un código corto puede ser interno o un UPC completo. Nunca se completa por longitud.
-// Sólo se sugieren candidatos y el operador coteja el envase antes de corregirlo.
+const { IMPORTADOR } = require("./importacion");
+const { leerConfig } = require("./negocio");
+const Balanza = require("../public/js/balanza");
+
 function digitoControl(cuerpo) {
   if (!/^\d+$/.test(String(cuerpo || ""))) return null;
   let suma = 0;
@@ -13,6 +15,51 @@ function digitoControl(cuerpo) {
 function gtinValido(codigo) {
   const s = String(codigo || "");
   return /^(?:\d{8}|\d{12}|\d{13}|\d{14})$/.test(s) && digitoControl(s.slice(0, -1)) === s.slice(-1);
+}
+
+// AJBGestion de Miramar guardaba códigos sin el verificador. Se valida la lectura
+// completa antes de buscar su cuerpo. Nunca se completa ni se cambia una ficha.
+async function resolverLectura(ctx, leido) {
+  const literal = { codigo: leido };
+  if (!gtinValido(leido)) return literal;
+  const miramar = ctx.codigoPredio === "MIRAMAR";
+  const cuerpo = leido.slice(0, -1);
+  if (leido.length === 13 || (miramar && leido.length === 8)) {
+    const config = await leerConfig(ctx.db, ctx);
+    const formato = Balanza.formato(config);
+    if (formato.activa && leido.startsWith(formato.prefijo)) {
+      // Un código de balanza corto no identifica un envase EAN-8.
+      if (cuerpo.length === formato.digitos_codigo) return literal;
+      if (leido.length === 13) {
+        const etiqueta = Balanza.leer(leido, config);
+        if (!etiqueta) return literal;
+        const exacto = await ctx.db.get(
+          "SELECT id FROM predio_producto WHERE predio_id = ? AND activo = 1 AND codigo = ? LIMIT 1", [ctx.pid, leido]);
+        if (exacto) return literal;
+        return { codigo: etiqueta.codigo, etiqueta };
+      }
+    }
+  }
+  if (!miramar) return literal;
+  // Comprobar la unicidad en todo el catálogo antes de filtrar por boca, precio
+  // o stock. Incluso una ficha inactiva con el código completo impide el atajo.
+  const filas = await ctx.db.all(
+    "SELECT id, codigo, activo, creado_por FROM predio_producto WHERE predio_id = ? AND codigo IN (?, ?) LIMIT 2",
+    [ctx.pid, leido, cuerpo]);
+  const p = filas[0];
+  if (filas.length !== 1 || p.codigo !== cuerpo || !Number(p.activo) || p.creado_por !== IMPORTADOR) return literal;
+  // La ficha conserva su autor original aun si después le pusieron otro código.
+  // Las ediciones y correcciones registran la diferencia en detalle.codigo.
+  const cambios = await ctx.db.all(
+    `SELECT detalle FROM predio_auditoria WHERE predio_id = ? AND entidad = 'producto' AND entidad_id = ?
+     AND detalle LIKE '%"codigo"%'`, [ctx.pid, p.id]);
+  for (const { detalle } of cambios) {
+    try { if (JSON.parse(detalle)?.codigo) return literal; }
+    catch { return literal; }
+  }
+  // Si el código guardado ya es un GTIN (por ejemplo un UPC), son dos lecturas
+  // válidas distintas. El cajero debe cotejar el envase antes de usar la ficha.
+  return { codigo: cuerpo, idImportado: p.id, confirmar: gtinValido(cuerpo) };
 }
 
 // Distancia de edición acotada a un carácter (incluye transposición contigua).
@@ -41,4 +88,4 @@ function proximidadCodigo(guardado, leido) {
   return null;
 }
 
-module.exports = { digitoControl, gtinValido, proximidadCodigo };
+module.exports = { digitoControl, gtinValido, proximidadCodigo, resolverLectura };

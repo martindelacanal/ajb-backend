@@ -8,6 +8,8 @@ const { error, hoy, sumarDias, esFechaIso, redondear } = require("./util");
 const { limiteRevision, fechaRevisionSql, historialRevisionSql } = require("./precios");
 const { precioGeneralSql, precioBocaSql, joinMargenSql } = require("./precio-boca");
 const { condicionVencimiento } = require("./vencimientos");
+const { IMPORTADOR } = require("./importacion");
+const { resolverLectura } = require("./codigo-barras");
 const Porciones = require("./porciones");
 const OpcionesBoca = require("./opciones-boca");
 const { rehechoSql, reemplazaSql, lugarSql, vigenteSql, porRehacerSql } = require("./cierres");
@@ -127,8 +129,6 @@ const CONTADO_CIERRE = `CASE WHEN ${RELEVO_SIN_CONTAR} THEN ci.recibido_ventas +
 const DIFERENCIA_CIERRE = `CASE WHEN ${RELEVO_SIN_CONTAR} THEN ci.diferencia_recepcion ELSE ci.diferencia END`;
 const sumaDeCierres = (expr) => `SUM(CASE WHEN ci.estado = 'ANULADO' THEN 0 ELSE ${expr} END)`;
 
-// Autor de lo que vino del sistema anterior (creado_por): permite filtrarlo para revisarlo.
-const IMPORTADOR = "Sistema anterior (importación)";
 // Un producto "se usó" si tiene ventas, compras, solicitudes, bajas o movimientos que no sean
 // la carga inicial o un ajuste manual. Mismo criterio que api/eliminar.js.
 const PRODUCTO_USADO = ["predio_venta_item", "predio_compra_item", "predio_solicitud", "predio_baja"]
@@ -1518,6 +1518,12 @@ async function ejecutar(ctx, nombre, query = {}) {
   if (!def) throw error("El listado no existe", 404);
   if (def.roles && !def.roles.includes(ctx.usuario?.rol)) throw error("No tenés permiso para ver este listado", 403);
   const db = ctx.db;
+  if (ctx.codigoPredio === "MIRAMAR" && (nombre === "productos" || nombre === "stock") && query.q) {
+    const lectura = await resolverLectura(ctx, String(query.q).trim());
+    if (lectura.idImportado) {
+      def = { ...def, busquedaExacta: () => ({ sql: "p.id = ? AND p.codigo = ?", params: [lectura.idImportado, lectura.codigo] }) };
+    }
+  }
   const { sql: where, valores, nombres } = construirWhere(def, ctx, query, db);
   const valoresFrom = [];
   const fromSql = traducir(typeof def.from === "function" ? await def.from(query, ctx) : def.from, valoresFrom, nombres);

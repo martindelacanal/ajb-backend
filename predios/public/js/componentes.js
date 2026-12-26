@@ -445,6 +445,8 @@
         r = r || [];
         var exactos = exactas(r, texto);
         if (exactos.length === 1) elegir(exactos[0]);
+        // Abre el cotejo del envase. antesDeElegir espera la decisión del operador.
+        else if (r.length === 1 && r[0].confirmarAlLeer) elegir(r[0]);
         else if (r.length === 1 && texto && opciones.elegirUnico !== false && !r[0].requiereEleccion) elegir(r[0]);
         else if (r.length && opciones.alEnterConResultados) opciones.alEnterConResultados(texto, r);
         else if (!r.length && opciones.alEnterSinCoincidencia) { cerrarLista(); opciones.alEnterSinCoincidencia(texto); }
@@ -556,7 +558,9 @@
       var m = P.modal({
         titulo: "Verificá el código de barras",
         contenido: h("div.columna",
-          P.mensaje("La coincidencia es aproximada. Comprobá que el nombre, la presentación y el envase correspondan al mismo producto antes de corregirlo.", "aviso"),
+          P.mensaje(producto.coincidencia === "GTIN_POR_CONFIRMAR"
+            ? "Los dos códigos son válidos. Compará el nombre y la presentación con el envase. Si es otro producto, cerrá esta ventana."
+            : "La coincidencia es aproximada. Comprobá que el nombre, la presentación y el envase correspondan al mismo producto antes de corregirlo.", "aviso"),
           h("div.datos.codigo-comparacion", P.dato("Producto elegido", producto.nombre), P.dato("Código guardado", producto.codigo || "Sin código"), P.dato("Código leído", codigoLeido)),
           h("p.texto-3.chico", "Si confirmás la corrección, las próximas lecturas de este código encontrarán el producto directamente.")),
         acciones: [continuar, correcto],
@@ -584,6 +588,7 @@
             return {
               valor: p.id, texto: p.nombre, codigo: p.codigo, exacto: p.exacto, dato: p, busqueda: texto,
               requiereEleccion: !!p.sugerido,
+              confirmarAlLeer: p.coincidencia === "GTIN_POR_CONFIRMAR",
               detalle: [p.sugerido ? "Código aproximado: revisá el envase" : null,
                 p.etiqueta ? "Etiqueta de balanza: " + (p.unidad === "KG" ? P.f.kilos(p.peso) : "se vende por unidad") : null,
                 p.codigo ? "Código " + p.codigo : null,

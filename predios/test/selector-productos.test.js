@@ -109,6 +109,23 @@ test("Enter agrega únicamente la coincidencia exacta del código completo", asy
   assert.equal(s.escritos.length, 0);
 });
 
+test("dos GTIN válidos abren el cotejo con Enter sin elegir ni modificar automáticamente", async () => {
+  const s = pantalla();
+  s.P.get = async () => [{ id: 1, nombre: "Envase", codigo: "036000291452", sugerido: true, coincidencia: "GTIN_POR_CONFIRMAR" }];
+  const combo = s.crear();
+  await enter(combo, "0360002914522");
+  assert.equal(s.ventanas.length, 1);
+  assert.equal(s.elegidos.length, 0);
+  s.ventanas[0].alCerrar();
+  await resolver();
+  assert.equal(s.elegidos.length, 0);
+  await enter(combo, "0360002914522");
+  s.ventanas[1].acciones.find(x => x.texto === "Continuar sin modificar").disparar("click");
+  await resolver();
+  assert.equal(s.elegidos.length, 1);
+  assert.equal(s.escritos.length, 0);
+});
+
 test("una aproximada única no se elige con Enter ni con flechas y Enter", async () => {
   const s = pantalla();
   s.P.get = async () => [{ id: 1, nombre: "Coca Zero 1,5 L", codigo: "779089500043", sugerido: true }];

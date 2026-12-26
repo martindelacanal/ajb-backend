@@ -6,13 +6,14 @@ const { crearSqlite, asegurarEsquema } = require("../lib/db-sqlite");
 const { sembrarPredio } = require("../lib/semilla");
 const N = require("../lib/negocio");
 const api = require("../lib/api");
+const { importarCatalogo } = require("../lib/importacion");
 const { digitoControl, gtinValido, proximidadCodigo } = require("../lib/codigo-barras");
 
 async function escenario(t) {
   const db = crearSqlite(":memory:", { predioId: 1 });
   asegurarEsquema(db);
   t.after(() => db.cerrar());
-  const ctx = { db, pid: 1, modo: "local", origen: "LOCAL", ip: "192.168.1.7", usuario: { id: 1, nombre: "Admin", rol: "ADMIN", bocas: [] }, sesion: {} };
+  const ctx = { db, pid: 1, codigoPredio: "MIRAMAR", modo: "local", origen: "LOCAL", ip: "192.168.1.7", usuario: { id: 1, nombre: "Admin", rol: "ADMIN", bocas: [] }, sesion: {} };
   await db.tx(async (tx) => sembrarPredio(tx, ctx, "MIRAMAR"));
   const boca = await db.get("SELECT id FROM predio_boca WHERE nombre = 'Proveeduría'");
   const caja = await db.get("SELECT id FROM predio_caja WHERE boca_id = ? ORDER BY id LIMIT 1", [boca.id]);
@@ -33,6 +34,108 @@ test("el dígito de control se calcula sin asumir que un código de 12 dígitos 
   assert.equal(proximidadCodigo("779089500043", "779089500034"), 2);
   assert.equal(proximidadCodigo("123", "1234567890123"), null);
   assert.equal(proximidadCodigo("779089500043", "8888888888888"), null);
+});
+
+test("Miramar reconoce el verificador omitido en la importación sin tocar la ficha ni el stock", async (t) => {
+  const { db, ctx, cajero, llamar, mover, boca } = await escenario(t);
+  const lecturas = ["7791813444411", "77982735", "070330183575", "17798104820951"];
+  await importarCatalogo(ctx, { productos: lecturas.map((q, i) => ({
+    nombre: "Envase " + i, codigo: q.slice(0, -1), precio_venta: 1000,
+  })) });
+  for (const q of lecturas) {
+    const codigo = q.slice(0, -1);
+    const { id } = await db.get("SELECT id FROM predio_producto WHERE codigo = ?", [codigo]);
+    const consultar = () => llamar(cajero, "GET", "/productos/consultar-codigo", {}, { codigo: q });
+    const vender = () => llamar(cajero, "GET", "/productos/buscar", {}, { q, venta: "1" });
+    assert.equal((await consultar()).estado, "SIN_STOCK");
+    assert.deepEqual(await vender(), []);
+    const [aviso] = await llamar(cajero, "GET", "/productos/buscar", {}, { q, contexto: "aviso" });
+    assert.equal(aviso.estado_venta, "SIN_STOCK");
+    await mover(id, 2);
+    const antes = await db.get("SELECT COUNT(*) n FROM predio_outbox");
+    const [venta] = await vender();
+    assert.equal(venta.id, id);
+    assert.equal(venta.codigo, codigo);
+    assert.equal(venta.exacto, true);
+    assert.equal(venta.sugerido, false);
+    assert.equal(venta.coincidencia, "GTIN_IMPORTADO");
+    assert.equal(venta.precio_compra, undefined);
+    assert.equal((await consultar()).estado, "DISPONIBLE");
+    const [compra] = await llamar(ctx, "GET", "/productos/buscar", {}, { q });
+    assert.equal(compra.id, id);
+    assert.equal(compra.exacto, true);
+    const [literal] = await llamar(ctx, "GET", "/productos/buscar", {}, { q: codigo });
+    assert.equal(literal.coincidencia, "EXACTA");
+    for (const listado of ["productos", "stock"]) {
+      const r = await llamar(ctx, "GET", "/listados/" + listado, {}, { q });
+      assert.equal(r.total, 1);
+      assert.equal(r.filas[0].codigo, codigo);
+    }
+    assert.equal(await N.stockActual(db, ctx, boca.id, id), 2);
+    assert.deepEqual(await db.get("SELECT COUNT(*) n FROM predio_outbox"), antes);
+  }
+});
+
+test("un UPC válido exige cotejo y un código editado deja de considerarse importado", async (t) => {
+  const { ctx, cajero, db, llamar, mover } = await escenario(t);
+  const codigo = "036000291452";
+  await importarCatalogo(ctx, { productos: [{ nombre: "Envase", codigo, precio_venta: 500 }] });
+  const { id } = await db.get("SELECT id FROM predio_producto WHERE codigo = ?", [codigo]);
+  await mover(id, 2);
+  const venta = q => llamar(cajero, "GET", "/productos/buscar", {}, { q, venta: "1" });
+  const q = codigo + digitoControl(codigo);
+  assert.equal((await venta(codigo))[0].coincidencia, "EXACTA");
+  const [dudoso] = await venta(q);
+  assert.equal(dudoso.coincidencia, "GTIN_POR_CONFIRMAR");
+  assert.equal(dudoso.exacto, false);
+  assert.equal(dudoso.sugerido, true);
+  const consultar = codigo => llamar(cajero, "GET", "/productos/consultar-codigo", {}, { codigo });
+  assert.deepEqual(await consultar(q), { producto: null, estado: "REQUIERE_CONFIRMACION" });
+  const editado = codigo.slice(1);
+  await llamar(ctx, "PUT", "/productos/" + id, { codigo: editado });
+  const lectura = editado + digitoControl(editado);
+  assert.equal((await consultar(lectura)).estado, "NO_ENCONTRADO");
+  assert.equal((await venta(lectura))[0].coincidencia, "CODIGO_APROXIMADO");
+  assert.equal((await consultar(editado)).estado, "DISPONIBLE");
+});
+
+test("no confunde lecturas inválidas, balanza, otros predios ni códigos repetidos con un GTIN importado", async (t) => {
+  const { ctx, cajero, db, llamar, crear, mover } = await escenario(t);
+  const q = "7790895000430";
+  await importarCatalogo(ctx, { productos: ["779089500043", "2000140", "200014000485", "779181344441"]
+    .map((codigo, i) => ({ nombre: "Importado " + i, codigo, precio_venta: i === 3 ? 0 : 1000 })) });
+  const consultar = (codigo, actor = cajero) => llamar(actor, "GET", "/productos/consultar-codigo", {}, { codigo });
+  assert.equal((await consultar("7791813444411")).estado, "SIN_PRECIO");
+  assert.equal((await consultar("7790895000436")).estado, "NO_ENCONTRADO");
+  assert.equal((await consultar(q, { ...cajero, codigoPredio: "OTRO" })).estado, "NO_ENCONTRADO");
+  assert.equal((await consultar("20001407")).estado, "NO_ENCONTRADO");
+  const balanza = await consultar("2000140004850");
+  assert.equal(balanza.producto.codigo, "2000140");
+  assert.equal(balanza.producto.peso, 0.485);
+  const p = await db.get("SELECT id FROM predio_producto WHERE codigo = ?", [q.slice(0, -1)]);
+  await mover(p.id, 2);
+  const repetido = await crear("Otra ficha", "otro");
+  await db.run("UPDATE predio_producto SET codigo = ? WHERE id = ?", [q.slice(0, -1), repetido.id]);
+  assert.equal((await consultar(q)).estado, "NO_ENCONTRADO");
+  const [aprox] = await llamar(cajero, "GET", "/productos/buscar", {}, { q, venta: "1" });
+  assert.equal(aprox.sugerido, true);
+  assert.equal(aprox.exacto, false);
+});
+
+test("un código completo tiene prioridad aunque sólo la ficha corta tenga stock", async (t) => {
+  const { ctx, cajero, db, llamar, crear, mover } = await escenario(t);
+  const q = "546845311654";
+  await importarCatalogo(ctx, { productos: [{ nombre: "Almuerzo", codigo: q.slice(0, -1), precio_venta: 1000 }] });
+  const p = await db.get("SELECT id FROM predio_producto WHERE codigo = ?", [q.slice(0, -1)]);
+  await mover(p.id, 2);
+  const literal = await crear("Cena", q);
+  const venta = () => llamar(cajero, "GET", "/productos/buscar", {}, { q, venta: "1" });
+  assert.deepEqual(await venta(), []);
+  const r = await llamar(cajero, "GET", "/productos/consultar-codigo", {}, { codigo: q });
+  assert.equal(r.producto.id, literal.id);
+  assert.equal(r.estado, "SIN_STOCK");
+  await mover(literal.id, 1);
+  assert.equal((await venta())[0].id, literal.id);
 });
 
 test("la búsqueda de ventas respeta boca, stock y coincidencias aproximadas sin marcarlas exactas", async (t) => {

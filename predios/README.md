@@ -217,6 +217,15 @@ el comprobante guardado. Las facturas históricas se tratan por separado.
 
 ## Lectores de códigos y stock en ventas
 
+- En Miramar, algunas fichas de AJBGestion tienen el código sin el último dígito.
+  Al leer el GTIN completo (8, 12, 13 o 14 cifras), se valida el verificador y se
+  busca primero el código literal. Se respeta la configuración de la balanza.
+  Si queda una única ficha importada activa con todas las cifras salvo el verificador,
+  sin cambios de código registrados, se la reconoce en ventas, compras, pedidos
+  y los listados de productos y stock. Se conserva el código guardado.
+  Si ese código también es un GTIN válido, Enter abre el cotejo del envase y
+  se necesita confirmación. En el campo de DNI, un EAN-8 que sólo coincide
+  por esta regla sigue siendo un documento.
 - El lector + Enter carga automáticamente sólo un código exacto y único. Un código
   próximo se muestra como sugerencia y exige elegir el producto explícitamente.
   El diálogo permite cotejar nombre, presentación y códigos y elegir «Corregir y usar
