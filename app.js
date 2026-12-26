@@ -13,6 +13,8 @@ const mysqlConnection = require('./api/connection/connection');
 const {
   obtenerOrigenesPermitidos,
   crearValidadorCors,
+  crearCabecerasHttp,
+  evitarCacheApi,
 } = require('./api/security/http-config');
 
 const origenesPermitidos = obtenerOrigenesPermitidos();
@@ -28,17 +30,7 @@ const corsOptions = {
 app.disable('x-powered-by');
 app.set('trust proxy', process.env.TRUST_PROXY || 'loopback');
 
-app.use((req, res, next) => {
-  res.setHeader('X-Content-Type-Options', 'nosniff');
-  res.setHeader('X-Frame-Options', 'DENY');
-  res.setHeader('Referrer-Policy', 'no-referrer');
-  res.setHeader('Permissions-Policy', 'camera=(), microphone=(), geolocation=()');
-  res.setHeader('Content-Security-Policy', "default-src 'none'; frame-ancestors 'none'");
-  if (process.env.NODE_ENV === 'production') {
-    res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
-  }
-  next();
-});
+app.use(crearCabecerasHttp());
 
 // Predios: la notebook del camping (sin Origin) y la pantalla remota (mismo origen que la API)
 // no pasan por el CORS del front. La administración (/api/predios) sí, más abajo.
@@ -46,6 +38,9 @@ const prediosRoutes = require('./api/routes/predios');
 app.use('/api/predios-sync', prediosRoutes.crearRouterSync());
 app.use('/api/predios-app', prediosRoutes.crearRouterApp());
 app.use(cors(corsOptions));
+// Antes de leer el cuerpo y limitar el ingreso para incluir también los
+// errores tempranos. Los recursos públicos fijan su propia vigencia después.
+app.use('/api', evitarCacheApi);
 app.use('/api', require('./api/routes/correo-eventos').crearRouterCorreoEventos({ db: mysqlConnection.promise() }));
 app.use(bodyParser.urlencoded({
   extended: false,
@@ -108,12 +103,6 @@ app.use('/api/signin', (req, res, next) => {
     }
   });
 
-  next();
-});
-
-app.use('/api', (req, res, next) => {
-  res.setHeader('Cache-Control', 'no-store');
-  res.setHeader('Pragma', 'no-cache');
   next();
 });
 

@@ -26,6 +26,8 @@ function obtenerConfiguracionTls() {
   return {
     ca: fs.readFileSync(rutaCa),
     rejectUnauthorized: true,
+    // En mysql2 la validación del nombre del servidor se activa por separado.
+    verifyIdentity: modo === 'verify-full',
   };
 }
 
@@ -70,12 +72,18 @@ const mysqlConnection = mysql.createPool({
 //   }
 // });
 
+// El mensaje y el objeto de error de mysql2 pueden incluir la consulta y sus datos.
+function codigoErrorMySql(error) {
+  const codigo = error?.code;
+  return typeof codigo === 'string' && /^[A-Z][A-Z0-9_]{0,95}$/.test(codigo) ? codigo : 'SIN_CODIGO';
+}
+
 mysqlConnection.on("connection", connection => {
   console.log("Database connected!");
 
   connection.query("SET SESSION time_zone = '-03:00'", error => {
     if (error) {
-      console.error('No se pudo fijar la zona horaria de la sesión MySQL', error.code);
+      console.error('No se pudo fijar la zona horaria de la sesión MySQL', codigoErrorMySql(error));
       connection.destroy();
     }
   });
@@ -87,11 +95,11 @@ mysqlConnection.on("connection", connection => {
       console.info(new Date(), "MySQL: conexión ociosa cerrada por el servidor, se descarta del pool", err.code);
       return;
     }
-    console.error(new Date(), "MySQL error", err?.code, err?.message);
+    console.error(new Date(), "MySQL error", codigoErrorMySql(err));
   });
 
   connection.on("close", err => {
-    if (err) console.error(new Date(), "MySQL close", err);
+    if (err) console.error(new Date(), "MySQL close", codigoErrorMySql(err));
   });
 });
 
