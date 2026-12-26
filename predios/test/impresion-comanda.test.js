@@ -235,6 +235,33 @@ function verificarPapel(partes, columnas) {
   }
 }
 
+test("el rollo de 76 mm conserva las 40 columnas de venta y cierre dentro del ancho imprimible", async () => {
+  for (const ancho of [58, 80]) {
+    const s = impresora();
+    await s.P.imprimirTicket({ ...ticket, ancho, imprimir_comanda: true });
+    await s.P.imprimirCierre({ ancho, empresa: ticket.empresa, cierre: {
+      id: 1, boca: "Proveeduría", caja: "Caja 1", tipo: "DEFINITIVO", estado: "CERRADO", fecha: ticket.venta.fecha,
+      efectivo_contado: 2000, queda_en_caja: 0, retiro: 2000
+    } });
+    for (const doc of s.trabajos) {
+      const estilo = texto(doc.head);
+      verificarPapel(partes(doc), ancho === 58 ? 32 : 40);
+      if (ancho === 58) {
+        assert.match(estilo, /width: 48mm/);
+        assert.doesNotMatch(estilo, /@media print/);
+        continue;
+      }
+      assert.match(estilo, /width: 72mm/);
+      const regla = estilo.match(/@media print and \(min-width: 75mm\) and \(max-width: 77mm\)\s*\{\s*pre\s*\{([^}]+)\}/);
+      assert.ok(regla, "la adaptación solo se activa en papel de 76 mm o 3 pulgadas");
+      assert.match(regla[1], /bold/);
+      const anchoTexto = Number(regla[1].match(/width: ([\d.]+)mm/)[1]);
+      const paso = Number(regla[1].match(/letter-spacing: calc\(([\d.]+)mm - 1ch\)/)[1]);
+      assert.ok(40 * paso <= anchoTexto && anchoTexto <= 63.34);
+    }
+  }
+});
+
 for (const ancho of [58, 80]) {
   test("detalle, columnas y avance de corte en papel de " + ancho + " mm", async () => {
     const s = impresora();

@@ -179,6 +179,10 @@
       "pre { width: " + (angosto ? 48 : 72) + "mm; margin: 0 auto; padding: 2mm 0 0; " +
       "font: " + (angosto ? "7pt" : "8.4pt") + "/4mm 'Courier New', monospace; white-space: pre; orphans: 1; widows: 1; }" +
       ".comanda { page-break-before: always; break-before: page; }";
+    // La TM-U220 imprime 63,34 mm en rollos de 76 mm (3 pulgadas). Cada celda
+    // mide 1,54 mm aun si falta Consolas. Se conservan los 40 caracteres y el avance.
+    if (!angosto) estilo += "@media print and (min-width: 75mm) and (max-width: 77mm) {" +
+      "pre { width: 61.6mm; font: bold 8pt/4mm Consolas, 'Courier New', monospace; letter-spacing: calc(1.54mm - 1ch); } }";
     return P.imprimirHtml(P.h("div", partes), estilo, titulo);
   }
 
