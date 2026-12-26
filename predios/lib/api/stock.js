@@ -12,7 +12,7 @@ const Porciones = require("../porciones");
 const OpcionesBoca = require("../opciones-boca");
 const { bloquearPrecios } = require("../precio-boca");
 const { MOTIVOS_BAJA } = require("../listados");
-const { exigirAdmin, esAdmin, exigirBoca, bocasDe, autorizar, ROLES_GESTION_CAJA } = require("./comun");
+const { exigirAdmin, esAdmin, esSupervisor, exigirBoca, bocasDe, autorizar, ROLES_GESTION_CAJA } = require("./comun");
 const Conteo = require("./conteo");
 
 const MOTIVOS = MOTIVOS_BAJA.map((m) => m.valor);
@@ -53,7 +53,7 @@ function leerLineas(body) {
 // compuesto que sale de un insumo (p. ej. «Café» de un paquete de café en grano) no tiene stock
 // propio: se manda una parte del insumo (en su unidad) o, si se pide en porciones, el insumo
 // equivalente, igual que lo descuenta la caja.
-async function lineasFisicas(t, ctx, lineas) {
+async function lineasFisicas(t, ctx, lineas, { soloActivos = false } = {}) {
   const porProducto = new Map();
   const conversiones = [];
   for (const l of lineas) {
@@ -62,6 +62,7 @@ async function lineasFisicas(t, ctx, lineas) {
     let cantidad = l.cantidad;
     if (receta) {
       const p = await N.exigir(t, ctx, "predio_producto", l.producto_id, "Uno de los productos no existe");
+      if (soloActivos && !Number(p.activo)) throw U.error(`«${p.nombre}» está dado de baja`, 409);
       if (!Number(receta.activo)) throw U.error(`El insumo de «${p.nombre}» está dado de baja: elegí el insumo que corresponde.`);
       productoId = Number(receta.insumo_id);
       if (l.porciones) cantidad = Math.ceil(U.redondear(l.cantidad * 1000 / Number(receta.rendimiento), 6)) / 1000;
@@ -94,8 +95,8 @@ async function verificarDisponibles(t, ctx, bocaId, lineas, { mover = false, sol
 
 // Sólo el traspaso de un compuesto físico o de su insumo base admite una
 // diferencia de inventario. El pedido, por sí solo, todavía no mueve stock.
-async function controlarSalida(t, ctx, bocaId, lineas, confirmarCompuesto) {
-  const faltantes = await verificarDisponibles(t, ctx, bocaId, lineas, { mover: true });
+async function controlarSalida(t, ctx, bocaId, lineas, confirmarCompuesto, { soloActivos = false } = {}) {
+  const faltantes = await verificarDisponibles(t, ctx, bocaId, lineas, { mover: true, soloActivos });
   for (const f of faltantes) {
     const compuestoFisico = f.destino === "VENTA_COMPUESTA" && !await Porciones.leer(t, ctx, f.producto_id);
     if (!compuestoFisico && !await Porciones.esInsumo(t, ctx, f.producto_id)) {
@@ -293,11 +294,20 @@ async function rechazarOAnular(ctx, accion) {
   });
 }
 
+// Un traspaso directo equivale a despachar y recibir en un solo paso.
+// Se comprueban las dos asignaciones al encolar y de nuevo al aplicar la orden.
+function exigirTraspasoDirecto(ctx, body) {
+  if (esAdmin(ctx)) return;
+  if (!esSupervisor(ctx) || ctx.codigoPredio !== "MIRAMAR") throw U.error("Tu cuenta no puede realizar traspasos directos en este predio.", 403);
+  exigirBoca(ctx, body.boca_origen_id, "No tenés asignada la boca de origen.");
+  exigirBoca(ctx, body.boca_destino_id, "No tenés asignada la boca de destino.");
+  if (U.bool(body.baja_automatica)) throw U.error("Sólo Administración puede dar de baja el stock al recibirlo.", 403);
+}
+
 // El envío desde Almacén sólo acredita el destino cuando éste confirma la recepción.
-// El traspaso directo de Administración sigue resolviendo ambos pasos en el acto.
 async function traspaso(ctx, directo) {
-  if (directo) exigirAdmin(ctx);
   const b = ctx.body;
+  if (directo) exigirTraspasoDirecto(ctx, b);
   const origenId = U.id(b.boca_origen_id, "La boca de origen");
   const destinoId = U.id(b.boca_destino_id, "La boca de destino");
   if (!directo) exigirBoca(ctx, origenId, "Necesitás tener asignado el Almacén para enviar mercadería");
@@ -311,9 +321,10 @@ async function traspaso(ctx, directo) {
     if (t.forUpdate) await bloquearPrecios(t, ctx);
     const { origen, destino } = await validarBocas(t, ctx, origenId, destinoId);
     if (!directo && !Number(origen.es_almacen)) throw U.error("Los envíos salen del Almacén", 403);
-    const { lineas, porciones } = await lineasFisicas(t, ctx, pedidas);
+    const soloActivos = directo && esSupervisor(ctx);
+    const { lineas, porciones } = await lineasFisicas(t, ctx, pedidas, { soloActivos });
     observaciones = notaPorciones(observaciones, porciones);
-    const faltantes = directo ? await controlarSalida(t, ctx, origenId, lineas, b.confirmar_fraccionado)
+    const faltantes = directo ? await controlarSalida(t, ctx, origenId, lineas, b.confirmar_fraccionado, { soloActivos })
       : await verificarDisponibles(t, ctx, origenId, lineas, { mover: true, soloActivos: true });
     if (!directo && faltantes.length) {
       const f = faltantes[0];
@@ -332,7 +343,7 @@ async function traspaso(ctx, directo) {
     for (const l of lineas) {
       const id = await N.insertar(t, ctx, "predio_solicitud", {
         lote, producto_id: l.producto_id, cantidad: l.cantidad, boca_origen_id: origenId, boca_destino_id: destinoId,
-        estado: "DESPACHADA", baja_automatica: bajaAutomatica, observaciones: observaciones || (directo ? "Traspaso directo del administrador" : null),
+        estado: "DESPACHADA", baja_automatica: bajaAutomatica, observaciones: observaciones || (directo ? "Traspaso directo entre bocas" : null),
         fecha_solicitud: ahora, usuario_solicitud_id: ctx.usuario.id, usuario_solicitud: N.nombreActor(ctx),
         fecha_despacho: ahora, usuario_despacho_id: ctx.usuario.id, usuario_despacho: N.nombreActor(ctx), autorizacion: ctx.usuario.rol,
       });
@@ -346,7 +357,7 @@ async function traspaso(ctx, directo) {
       });
       if (directo) {
         const s = await N.obtener(t, ctx, "predio_solicitud", id);
-        await recibirInterno(t, ctx, s, { permitirCualquiera: true });
+        await recibirInterno(t, ctx, s);
       }
       ids.push(id);
     }
@@ -432,6 +443,7 @@ async function detalleSolicitud(ctx) {
 }
 
 module.exports = {
+  exigirTraspasoDirecto,
   rutas: [
     { m: "GET", p: "/stock/disponible", h: disponible },
     { m: "POST", p: "/solicitudes", h: crearSolicitud, escritura: true },
@@ -442,7 +454,7 @@ module.exports = {
     { m: "POST", p: "/solicitudes/:id/rechazar", h: (ctx) => rechazarOAnular(ctx, "RECHAZADA"), escritura: true },
     { m: "POST", p: "/solicitudes/:id/anular", h: (ctx) => rechazarOAnular(ctx, "ANULADA"), escritura: true },
     { m: "POST", p: "/envios", h: ctx => traspaso(ctx, false), escritura: true, roles: [...ROLES_GESTION_CAJA, "CAJERO"] },
-    { m: "POST", p: "/traspasos", h: ctx => traspaso(ctx, true), escritura: true, roles: ["ADMIN"] },
+    { m: "POST", p: "/traspasos", h: ctx => traspaso(ctx, true), escritura: true, roles: ROLES_GESTION_CAJA },
     { m: "POST", p: "/bajas", h: bajar, escritura: true, roles: ["ADMIN"] },
     { m: "POST", p: "/altas", h: registrarAlta, escritura: true, roles: ["ADMIN"] },
   ],

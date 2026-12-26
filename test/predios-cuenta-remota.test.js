@@ -92,6 +92,29 @@ test("Seguridad inicia sesión con alcance de predio y no puede ejecutar ni enco
   }
 });
 
+test("Supervisión de Miramar sólo puede encolar traspasos entre bocas asignadas y sin baja automática", async t => {
+  const s = await escenario(t);
+  await s.db.run("UPDATE predio_usuario SET rol='SUPERVISOR' WHERE predio_id=1 AND id=7");
+  await s.db.run("INSERT INTO predio_boca(predio_id,id,nombre,activo,es_destino) VALUES(1,2,'Destino',1,1)");
+  await s.db.run("INSERT INTO predio_usuario_boca(predio_id,id,usuario_id,boca_id) VALUES(1,1,7,1)");
+  const { token } = await ingresar(s);
+  const enviar = (datos = {}) => pedir(s, token, "/app/MIRAMAR/api/traspasos", {
+    boca_origen_id: 1, boca_destino_id: 2, lineas: [{ producto_id: 1, cantidad: 2 }], ...datos,
+  });
+  assert.equal((await enviar()).status, 403);
+  assert.equal((await enviar({ boca_origen_id: 2, boca_destino_id: 1 })).status, 403);
+  await s.db.run("INSERT INTO predio_usuario_boca(predio_id,id,usuario_id,boca_id) VALUES(1,2,7,2)");
+  assert.equal((await enviar({ baja_automatica: true })).status, 403);
+  assert.equal((await s.db.get("SELECT COUNT(*) n FROM predio_comando")).n, 0);
+  assert.equal((await enviar()).status, 202);
+  const orden = await s.db.get("SELECT ruta, actor FROM predio_comando");
+  assert.equal(orden.ruta, "/traspasos");
+  assert.equal(JSON.parse(orden.actor).predio_usuario_id, 7);
+  await s.db.run("DELETE FROM predio_usuario_boca WHERE predio_id=1 AND usuario_id=7 AND boca_id=1");
+  assert.equal((await enviar()).status, 403);
+  assert.equal((await s.db.get("SELECT COUNT(*) n FROM predio_comando")).n, 1);
+});
+
 test("Supervisión remota conserva su rol y las órdenes esperan un agente compatible", async t => {
   const s = await escenario(t);
   await s.db.run("UPDATE predio_usuario SET rol='SUPERVISOR', gestionar_reservas=1, puede_anular_ticket=1 WHERE predio_id=1 AND id=7");

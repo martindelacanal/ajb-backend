@@ -572,7 +572,7 @@
       h("div.gestion-acciones-grupo",
       P.btn("Administrar solicitudes", { tipo: "suave", chico: true, icono: "solicitud", onclick: function () { P.ruta.ir("/gestion/solicitudes"); } }),
       P.botonEnviarMercaderia(function () { tabla.recargar(); }),
-      P.esAdmin() ? P.btn("Traspasos entre bocas", { tipo: "suave", chico: true, icono: "traspaso", onclick: function () { P.formSolicitud("traspaso", function () { tabla.recargar(); }); } }) : null,
+      P.puedeTraspasar() ? P.btn("Traspasos entre bocas", { tipo: "suave", chico: true, icono: "traspaso", onclick: function () { P.formSolicitud("traspaso", function () { tabla.recargar(); }); } }) : null,
       P.esAdmin() ? P.btn("Sumar stock", { tipo: "suave", chico: true, icono: "mas", onclick: function () { P.formAjusteStock(true, function () { tabla.recargar(); }); } }) : null,
       P.esAdmin() ? P.btn("Bajar stock", { tipo: "suave", chico: true, icono: "baja", onclick: function () { P.formAjusteStock(false, function () { tabla.recargar(); }); } }) : null,
       P.btn("Más", { tipo: "suave", chico: true, icono: "lista", onclick: function (ev) {
@@ -631,7 +631,7 @@
     subpagina(c, "Solicitudes", P.esAdmin() ? "Todas las solicitudes entre bocas. Como administrador podés despachar y recibir cualquiera." :
       "Solicitudes de las bocas que atendés.", [
       P.botonEnviarMercaderia(function () { v.recargar(); }),
-      P.esAdmin() ? P.btn("Traspaso directo", { tipo: "secundario", icono: "traspaso", onclick: function () { P.formSolicitud("traspaso", function () { v.recargar(); }); } }) : null,
+      P.puedeTraspasar() ? P.btn("Traspaso directo", { tipo: "secundario", icono: "traspaso", onclick: function () { P.formSolicitud("traspaso", function () { v.recargar(); }); } }) : null,
       P.btn("Pedir productos", { tipo: "secundario", icono: "mas", onclick: function () { P.pedirProductos(function () { v.recargar(); }); } }),
     ]);
     v = P.vistaSolicitudes(c, { admin: P.esAdmin() });
@@ -926,6 +926,9 @@
         zonaBocas.hidden = permisos.hidden = v !== "CAJERO" && !supervisor;
         ayudaCierre.textContent = supervisor ? "Puede cerrar cajas y anular cierres en las bocas marcadas. Con Almacén puede enviar mercadería sin pedido previo." :
           "Al terminar su turno cuenta el efectivo y cierra la caja. No ve cuánto esperaba el sistema.";
+        if (supervisor && (P.predioCodigo || P.estado?.sesion?.predio?.codigo) === "MIRAMAR") {
+          ayudaCierre.textContent += " Para hacer traspasos directos necesita tener marcadas la boca de origen y la de destino.";
+        }
         if (supervisor && !supervisorInicializado) {
           supervisorInicializado = recepcion.input.checked = anulacion.input.checked = true;
           checks.forEach(function (ch) { ch.input.checked = true; });

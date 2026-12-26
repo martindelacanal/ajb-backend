@@ -27,6 +27,7 @@ const U = require("../../predios/lib/util");
 const clavesUsuario = require("../../predios/lib/claves-usuario");
 const apiPredio = require("../../predios/lib/api");
 const sesionPredio = require("../../predios/lib/api/sesion");
+const { exigirTraspasoDirecto } = require("../../predios/lib/api/stock");
 const { puedeGestionarReservas } = require("../../predios/lib/api/comun");
 const { crearMysql } = require("../../predios/lib/db-mysql");
 const { TIPOS_PERMISO, textoDe } = require("../../predios/lib/listados");
@@ -289,6 +290,11 @@ async function ejecutarComoCuentaPredio(res, predio, cuenta, token, { metodo, ru
       await conexion.query("UPDATE predio SET ultima_escritura_central = NOW() WHERE id = ?", [p.id]);
       salida = { resultado, predio: p };
     } else {
+      if (encontrada.ruta.p === "/traspasos" && usuario.rol === "SUPERVISOR") {
+        const db = crearMysql(conexion, { predioId: p.id });
+        const bocas = await sesionPredio.bocasUsuario(db, { pid: p.id }, usuario);
+        exigirTraspasoDirecto({ codigoPredio: p.codigo, usuario: { rol: usuario.rol, bocas } }, cuerpo || {});
+      }
       const [revisiones] = await conexion.query("SELECT id FROM predio_auditoria WHERE predio_id = ? AND entidad = 'usuario' AND entidad_id = ? ORDER BY id DESC LIMIT 1 FOR UPDATE", [p.id, usuario.id]);
       const actor = { tipo: "PREDIO", predio_id: Number(p.id), predio_usuario_id: Number(usuario.id), credencial_sha256: U.sha256(usuario.password_hash), cuenta_revision: Number(revisiones[0]?.id || 0) };
       const datos = prepararOrden(actor, ruta, cuerpo, usuario);

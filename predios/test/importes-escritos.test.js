@@ -420,6 +420,26 @@ test("en «Pedir productos», leer el siguiente suma el que estaba con la cantid
   assert.equal(lector.leer, null);
 });
 
+test("Supervisión registra un traspaso directo entre sus bocas de Miramar sin dar de baja el producto", async () => {
+  const s = pantalla();
+  const { lector } = conLector(s);
+  s.P.esAdmin = () => false;
+  s.P.estado.sesion = {
+    usuario: { rol: "SUPERVISOR", bocas: [2, 3] }, predio: { codigo: "MIRAMAR" },
+    puestos: [{ boca_id: 2, boca: "Comedor", es_origen: true }, { boca_id: 3, boca: "Eventos", es_destino: true }],
+  };
+  s.cargar("pantallas/stock.js");
+  s.P.formSolicitud("traspaso");
+  await esperar();
+  s.campos["Llega a (boca de destino)"].value = "3";
+  lector.elegir({ id: 7, nombre: "Agua", unidad: null });
+  s.campos.Cantidad.value = "6";
+  s.botones["Registrar traspaso"]();
+  await esperar();
+  assert.deepEqual(s.envios, [{ ruta: "/traspasos", datos: { boca_origen_id: 2, boca_destino_id: 3,
+    observaciones: "", baja_automatica: false, confirmar_fraccionado: false, lineas: [{ producto_id: 7, cantidad: 6 }] } }]);
+});
+
 test("limpiar la búsqueda de un envío conserva los productos agregados, las bocas y la observación", async () => {
   const s = pantalla();
   const { lector } = conLector(s);

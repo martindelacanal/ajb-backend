@@ -601,8 +601,13 @@ pendiente. El descuento de haberes siempre queda pendiente de la departamental.
   de **Confirmar recepción**. Lo desmarcado sigue pendiente. Si alguien ya recibió
   una de las filas elegidas, se cancela la operación completa para que puedas revisarla.
   La vista abarca las bocas asignadas y permite buscar por las observaciones.
-  **Pedir productos** inicia una solicitud que aún necesita despacho. El **Traspaso directo**
-  de Administración registra la salida y la recepción en el momento.
+  **Pedir productos** inicia una solicitud que aún necesita despacho.
+- En **Solicitudes → Traspaso directo** o **Gestión → Productos y stock general → Traspasos entre bocas**,
+  Administración y, en Miramar, Supervisión pueden registrar la salida y la recepción en un solo paso.
+  Supervisión debe tener asignadas las dos bocas y sólo puede traspasar productos activos.
+  Elegí de dónde sale la mercadería y a dónde llega, agregá los productos con sus cantidades y
+  tocá **Registrar traspaso**. El stock se actualiza en ambas bocas en ese momento.
+  Sólo Administración puede marcar la baja automática en destino.
 - **Traspasos y pedidos entre bocas**: cualquier producto se puede partir (0,5 = la mitad) y
   las dos bocas quedan con stock: 1 kg de queso en el almacén, 0,5 kg a la confitería → 0,5 kg
   en cada una. Los pesables se pasan en kilos o gramos (o escaneando la etiqueta). Un compuesto

@@ -27,6 +27,7 @@ function pantalla(history) {
     get firstChild() { return this.hijos[0]; }
     get tagName() { return this.tag.toUpperCase(); }
     get type() { return this.attrs.type; }
+    get options() { return this.tag === "select" ? this.hijos : undefined; }
     appendChild(n) { if (n instanceof Nodo) n.parentNode = this; this.hijos.push(n); if (this.tag === "select" && n.selected) this.value = n.value; return n; }
     insertBefore(n, antes) { const i = this.hijos.indexOf(antes); n.parentNode = this; this.hijos.splice(i < 0 ? this.hijos.length : i, 0, n); }
     setAttribute(k, v) { this.attrs[k] = String(v); if (k === "class") this.clases = String(v).split(" "); }
@@ -209,6 +210,81 @@ test("Solicitudes y Compras permiten enviar sin autorización sólo con permiso 
   }
 });
 
+test("Gestión y Solicitudes permiten traspasos directos sólo entre bocas asignadas a Supervisión de Miramar", async () => {
+  const { P } = pantalla();
+  const rutas = [];
+  const usuario = { rol: "SUPERVISOR", bocas: [1, 2, 3] };
+  const puestos = [
+    { boca_id: 1, boca: "Almacén", es_almacen: true, es_origen: true, es_destino: true },
+    { boca_id: 2, boca: "Comedor", es_origen: true, es_destino: true },
+    { boca_id: 3, boca: "Limpieza", es_origen: false, es_destino: true },
+    { boca_id: 4, boca: "Eventos", es_origen: true, es_destino: true },
+  ];
+  let ventana;
+  P.estado = { sesion: { usuario, puestos, predio: { codigo: "MIRAMAR" } } };
+  P.ruta = { registrar: (patron, fn) => rutas.push({ patron, fn }) };
+  P.esAdmin = () => usuario.rol === "ADMIN";
+  P.esSupervisor = () => usuario.rol === "SUPERVISOR";
+  P.puedeGestionarCajas = () => P.esAdmin() || P.esSupervisor();
+  P.puesto = () => null;
+  P.tabla = () => ({ el: P.h("div") });
+  P.alSalir = () => {};
+  P.lectorCodigos = () => () => {};
+  P.continuidad = { registrarVentana() {} };
+  P.modal = opts => { ventana = opts; return { cerrar() {} }; };
+  for (const archivo of ["stock", "gestion"]) {
+    vm.runInNewContext(fs.readFileSync(path.join(__dirname, "../public/js/pantallas", archivo + ".js"), "utf8"), { window: { P } });
+  }
+  function botones(ruta) {
+    const c = P.h("div");
+    rutas.find(r => r.patron.test("/gestion/" + ruta)).fn(c);
+    return c.querySelectorAll("button").map(b => b.hijos.at(-1));
+  }
+  function verificar(permitido) {
+    const productos = botones("productos"), solicitudes = botones("solicitudes");
+    assert.equal(productos.includes("Traspasos entre bocas"), permitido);
+    assert.equal(solicitudes.includes("Traspaso directo"), permitido);
+    assert.equal(productos.includes("Sumar stock"), P.esAdmin());
+    assert.equal(productos.includes("Bajar stock"), P.esAdmin());
+    assert.ok(solicitudes.includes("Pedir productos"));
+  }
+  verificar(true);
+  const c = P.h("div");
+  rutas.find(r => r.patron.test("/gestion/solicitudes")).fn(c);
+  c.querySelectorAll("button").find(b => b.hijos.includes("Traspaso directo")).disparar("click");
+  await resolver();
+  assert.equal(ventana.titulo, "Traspaso entre bocas");
+  assert.equal(ventana.contenido.querySelector(".check"), null, "no puede dar de baja el stock al recibir");
+  const [origen, destino] = ventana.contenido.querySelectorAll("select");
+  assert.deepEqual(origen.options.map(o => o.value), [1, 2]);
+  assert.deepEqual(destino.options.filter(o => o.value && !o.disabled).map(o => o.value), [2, 3]);
+  destino.value = "2";
+  origen.value = "2";
+  origen.disparar("change");
+  assert.equal(destino.value, "");
+  assert.deepEqual(destino.options.filter(o => o.value && !o.disabled).map(o => o.value), [1, 3]);
+  usuario.bocas = [1];
+  verificar(false);
+  usuario.bocas = [3];
+  verificar(false);
+  usuario.bocas = [1, 3];
+  verificar(true);
+  P.estado.sesion.predio = { nombre: "Camping" };
+  P.predioCodigo = "MIRAMAR";
+  verificar(true);
+  usuario.rol = "CAJERO";
+  verificar(false);
+  usuario.rol = "SUPERVISOR";
+  P.predioCodigo = "PARADOR";
+  verificar(false);
+  usuario.rol = "ADMIN";
+  P.estado.sesion.puestos = [];
+  verificar(true);
+  P.formSolicitud("traspaso");
+  await resolver();
+  assert.ok(ventana.contenido.querySelector(".check"), "Administración conserva la baja automática");
+});
+
 async function gestionConProductos(t, rol, lectura = "7791813444411") {
   const db = crearSqlite(":memory:", { predioId: 1 });
   t.after(() => db.cerrar());
@@ -238,6 +314,7 @@ async function gestionConProductos(t, rol, lectura = "7791813444411") {
   P.hayVentana = () => !!s.modal;
   P.ventanasAbiertas = () => s.modal ? [s.modal] : [];
   P.botonEnviarMercaderia = () => null;
+  P.puedeTraspasar = P.esAdmin;
   P.continuidad = { registrarVentana() {} };
   P.ruta = { registrar(patron, fn) { if (patron.test("/gestion/productos")) abrir = fn; } };
   Object.assign(P.f, { pesos: n => "$" + n, costo: n => "$" + n, cantidad: String, pct: String, fecha: String, fechaHora: String });

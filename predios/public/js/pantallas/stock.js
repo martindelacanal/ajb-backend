@@ -13,6 +13,22 @@
 
   function misBocas() { return (P.estado.sesion.usuario.bocas || []).map(Number); }
 
+  // Los puestos de la sesión incluyen las bocas activas, incluso las que no tienen caja.
+  // En Mi AJB el código del predio viene en la página y en la red local, en la sesión.
+  function bocasTraspasoSupervisor() {
+    if (!P.esSupervisor() || (P.predioCodigo || P.estado.sesion.predio?.codigo) !== "MIRAMAR") return null;
+    var asignadas = misBocas();
+    var puestos = (P.estado.sesion.puestos || []).filter(function (p) { return asignadas.includes(Number(p.boca_id)); });
+    function opcion(p) { return { valor: Number(p.boca_id), texto: p.boca, es_almacen: p.es_almacen }; }
+    var destinos = puestos.filter(function (p) { return p.es_destino; }).map(opcion);
+    var origenes = puestos.filter(function (p) {
+      return p.es_origen && destinos.some(function (d) { return d.valor !== Number(p.boca_id); });
+    }).map(opcion);
+    return origenes.length ? [origenes, destinos] : null;
+  }
+
+  P.puedeTraspasar = function () { return P.esAdmin() || !!bocasTraspasoSupervisor(); };
+
   function tieneAlmacenDeOrigen() {
     return (P.estado.sesion.puestos || []).some(function (p) { return p.es_almacen && p.es_origen; });
   }
@@ -36,11 +52,15 @@
   };
 
   // ------------------------------------------------------------------ formulario de solicitud / traspaso
-  // Pedido con autorización, envío de Almacén a confirmar o traspaso directo de Administración.
+  // Pedido con autorización, envío de Almacén a confirmar o traspaso directo.
   P.formSolicitud = function (modo, alTerminar, autorizacion) {
     var esTraspaso = modo === "traspaso";
     var esEnvio = modo === "envio";
-    Promise.all([P.opciones("bocas_origen"), P.opciones("bocas_destino")]).then(function (r) {
+    var limitado = esTraspaso && !P.esAdmin();
+    var bocas = limitado ? bocasTraspasoSupervisor() : null;
+    if (limitado && !bocas) { P.aviso("No tenés bocas habilitadas para un traspaso directo.", "error"); return; }
+    var opciones = limitado ? Promise.resolve(bocas) : Promise.all([P.opciones("bocas_origen"), P.opciones("bocas_destino")]);
+    opciones.then(function (r) {
       var origenes = r[0], destinos = r[1];
       if (esEnvio) {
         origenes = origenes.filter(function (b) { return b.es_almacen && (P.esAdmin() || misBocas().indexOf(Number(b.valor)) >= 0); });
@@ -53,6 +73,14 @@
       var destinoDefecto = !esEnvio && puesto.boca_id && destinos.some(function (d) { return d.valor === puesto.boca_id; }) && puesto.boca_id !== origenDefecto ? puesto.boca_id : null;
       var origen = P.select(origenes, origenDefecto);
       var destino = P.select(destinos, destinoDefecto, { vacio: "Elegí el destino" });
+      function actualizarDestino() {
+        if (Number(destino.value) === Number(origen.value)) destino.value = "";
+        Array.prototype.forEach.call(destino.options, function (op) { op.disabled = Number(op.value) === Number(origen.value); });
+      }
+      if (limitado) {
+        actualizarDestino();
+        origen.addEventListener("change", actualizarDestino);
+      }
       var lineas = [];
       var elegido = null;
       var disponible = h("div.campo-ayuda");
@@ -202,7 +230,7 @@
           if (!destino.value) { P.aviso("Elegí la boca de destino", "error"); destino.focus(); return; }
           if (!lineas.length) { P.aviso("Agregá al menos un producto", "error"); return; }
           var cuerpo = Object.assign({
-            boca_origen_id: Number(origen.value), boca_destino_id: Number(destino.value), baja_automatica: baja.input.checked, observaciones: obs.value,
+            boca_origen_id: Number(origen.value), boca_destino_id: Number(destino.value), baja_automatica: P.esAdmin() && baja.input.checked, observaciones: obs.value,
             lineas: lineas.map(function (l) { return { producto_id: l.producto.id, cantidad: l.cantidad, porciones: l.porciones || undefined }; }),
           }, autorizacion || {});
           P.ejecutar(ev.currentTarget, function () {

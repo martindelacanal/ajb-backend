@@ -269,6 +269,61 @@ test("la habilitación de mantenimiento requiere firma, equipo, revisión y solo
   assert.equal(JSON.parse(ultima.detalle).comando, 6);
 });
 
+test("Supervisión de Miramar traspasa entre dos bocas propias y deja la recepción y los movimientos registrados en el acto", async t => {
+  const { db, ctx, supervisor, post, saldo } = await escenario(t);
+  const responsable = { ...supervisor, bocas: [2, 3] };
+  await db.tx(tx => N.moverStock(tx, ctx, { bocaId: 2, productoId: 2, cantidad: 1, tipo: "ALTA_INICIAL" }));
+  const pedido = { boca_origen_id: 2, boca_destino_id: 3, lineas: [{ producto_id: 2, cantidad: 0.325 }] };
+  const { ids, lote } = await post(responsable, "/traspasos", pedido);
+  assert.deepEqual(ids, [lote]);
+  const s = await db.get("SELECT * FROM predio_solicitud WHERE id=?", [lote]);
+  assert.equal(s.estado, "RECIBIDA");
+  assert.ok(s.fecha_despacho && s.fecha_recepcion);
+  assert.equal(s.autorizacion, "SUPERVISOR");
+  assert.deepEqual([s.usuario_solicitud_id, s.usuario_despacho_id, s.usuario_recepcion_id], Array(3).fill(responsable.id));
+  assert.equal(s.baja_automatica, 0);
+  await assert.rejects(post(responsable, "/solicitudes/" + lote + "/recibir", {}), { status: 409 });
+  assert.deepEqual(await Promise.all([saldo(1, 2), saldo(2, 2), saldo(3, 2)]), [10, 0.675, 0.325]);
+  const movimientos = await db.all("SELECT * FROM predio_movimiento WHERE referencia_tipo='solicitud' AND referencia_id=? ORDER BY id", [lote]);
+  assert.deepEqual(movimientos.map(m => [m.tipo, m.boca_id, m.cantidad, m.usuario_id]), [
+    ["TRASPASO_SALIDA", 2, -0.325, responsable.id],
+    ["TRASPASO_ENTRADA", 3, 0.325, responsable.id],
+  ]);
+  const auditoria = await db.get("SELECT usuario_id, detalle FROM predio_auditoria WHERE accion='Traspaso directo entre bocas' AND entidad_id=?", [lote]);
+  assert.equal(auditoria.usuario_id, responsable.id);
+  const detalle = JSON.parse(auditoria.detalle);
+  assert.deepEqual([detalle.origen, detalle.destino], [2, 3]);
+});
+
+test("el traspaso de Supervisión exige Miramar y ambas bocas asignadas, y la baja automática queda en Administración", async t => {
+  const { db, ctx, admin, supervisor, boca, envio, post, saldo } = await escenario(t);
+  const responsable = { ...supervisor, bocas: [1, 2] };
+  const conBaja = { ...envio, baja_automatica: true };
+  for (const usuario of [supervisor, { ...supervisor, bocas: [2] }, { ...boca, bocas: [1, 2], puede_enviar_mercaderia: true }]) {
+    await assert.rejects(post(usuario, "/traspasos", envio), { status: 403 });
+  }
+  await assert.rejects(api.ejecutar({ ...ctx, codigoPredio: "PARADOR", usuario: responsable, body: envio }, "POST", "/traspasos"), { status: 403 });
+  await assert.rejects(post(responsable, "/traspasos", conBaja), { status: 403 });
+  await db.run("UPDATE predio_boca SET activo=0 WHERE id=2");
+  await assert.rejects(post(responsable, "/traspasos", envio), /inactiva/);
+  await db.run("UPDATE predio_boca SET activo=1 WHERE id=2");
+  await db.run("UPDATE predio_producto SET activo=0 WHERE id=2");
+  await assert.rejects(post(responsable, "/traspasos", { ...envio, confirmar_fraccionado: true }), /dado de baja/);
+  await db.run("UPDATE predio_producto SET activo=1 WHERE id=2");
+  const porcion = await post(admin, "/productos", { nombre: "Porción de queso", destino: "VENTA_COMPUESTA",
+    precio_venta_manual: 1500, receta: { insumo_id: 2, rendimiento: 10 } });
+  await db.run("UPDATE predio_producto SET activo=0 WHERE id=?", [porcion.id]);
+  await assert.rejects(post(responsable, "/traspasos", { ...envio, lineas: [
+    { producto_id: porcion.id, cantidad: 1, porciones: true },
+  ] }), /dado de baja/);
+  assert.equal((await db.get("SELECT COUNT(*) n FROM predio_solicitud")).n, 0);
+  assert.equal((await db.get("SELECT COUNT(*) n FROM predio_movimiento WHERE referencia_tipo='solicitud'")).n, 0);
+  assert.deepEqual(await Promise.all([saldo(1, 1), saldo(2, 1)]), [10, 0]);
+  await post(admin, "/traspasos", conBaja);
+  assert.equal((await db.get("SELECT COUNT(*) n FROM predio_baja")).n, 2);
+  assert.deepEqual(await Promise.all([saldo(1, 1), saldo(2, 1)]), [7, 0]);
+});
+
 test("enviar exige autorización del origen, boca habilitada y stock para el lote completo", async t => {
   const { db, admin, supervisor, boca, envio, post, saldo } = await escenario(t);
   for (const u of [{ ...boca, bocas: [1] }, { ...supervisor, bocas: [2] }, { ...supervisor, rol: "SEGURIDAD" }]) {
