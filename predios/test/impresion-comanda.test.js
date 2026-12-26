@@ -59,7 +59,7 @@ test("comanda imprime cliente y preparación completos en un único trabajo", as
 });
 
 for (const ancho of [58, 80]) {
-  test("la comanda deja 20 mm desde la marca de corte en rollo de " + ancho + " mm", async () => {
+  test("cliente, talón y comanda conservan espacio de corte aunque se omitan líneas vacías en " + ancho + " mm", async () => {
     const s = impresora();
     await s.P.imprimirTicket({ ...ticket, ancho, imprimir_comanda: true });
     await s.P.imprimirTicket({ ...ticket, ancho, orden_compra: true, venta: { ...ticket.venta, forma_pago: "ORDEN_COMPRA" } },
@@ -68,10 +68,18 @@ for (const ancho of [58, 80]) {
     for (const doc of s.trabajos) {
       assert.match(texto(doc.head), /\/4mm .*white-space: pre/);
       const copias = partes(doc);
-      const comanda = copias.pop();
-      assert.match(comanda, /^\n{5}AJB-GESTION/);
-      for (const copia of copias) assert.match(copia, /^AJB-GESTION/);
-      verificarPapel([...copias, comanda], ancho === 58 ? 32 : 40);
+      assert.equal(copias.length, doc === s.trabajos[0] ? 2 : 3);
+      assert.match(copias.at(-1), /COMANDA - PREPARACION/);
+      verificarPapel(copias, ancho === 58 ? 32 : 40);
+      const rollo = copias.join("\n").split("\n").filter(linea => linea.trim()).join("\n");
+      assert.match(rollo, /^AJB-GESTION/);
+      const cortes = rollo.split(/\n(?:- )+-\n?/);
+      assert.equal(cortes.length, copias.length + 1);
+      assert.equal(cortes.pop(), "");
+      for (const [i, parte] of cortes.entries()) {
+        if (i > 0) assert.match(parte, /^(?:\.\n){5}AJB-GESTION/);
+        assert.match(parte, /(?:\n\.){8}$/);
+      }
     }
   });
 }
@@ -226,12 +234,14 @@ test("Recepción conserva la comanda aparte y una anulación nunca vuelve a auto
   }
 });
 
-function verificarPapel(partes, columnas) {
+function verificarPapel(partes, columnas, cierre = false) {
   for (const copia of partes) {
     assert.doesNotMatch(copia, /[^\x20-\x7e\n]|[a-z]/);
     for (const renglon of copia.split("\n")) assert.ok(renglon.length <= columnas, renglon);
     assert.ok(copia.includes("-".repeat(columnas)));
-    assert.ok(copia.endsWith("\n".repeat(7) + "-" + " ".repeat(columnas - 2) + "-"));
+    const fin = cierre ? "\n".repeat(7) + "-" + " ".repeat(columnas - 2) + "-"
+      : "\n.".repeat(8) + "\n" + "- ".repeat(columnas / 2).trimEnd();
+    assert.ok(copia.endsWith(fin));
   }
 }
 
@@ -245,7 +255,7 @@ test("el rollo de 76 mm conserva las 40 columnas de venta y cierre dentro del an
     } });
     for (const doc of s.trabajos) {
       const estilo = texto(doc.head);
-      verificarPapel(partes(doc), ancho === 58 ? 32 : 40);
+      verificarPapel(partes(doc), ancho === 58 ? 32 : 40, doc === s.trabajos[1]);
       if (ancho === 58) {
         assert.match(estilo, /width: 48mm/);
         assert.doesNotMatch(estilo, /@media print/);
@@ -441,7 +451,7 @@ test("el cierre respeta el ancho de la caja y conserva importes, observaciones y
       ventas_cantidad: 2, ventas_total: 804, observaciones: "Reposición mañana" },
     ventas_por_forma: [{ forma_pago: "EFECTIVO", cantidad: 1, total: 4 }, { forma_pago: "ORDEN_COMPRA", cantidad: 1, total: 800 }] });
   const [cierre] = partes(s.trabajos[0]);
-  verificarPapel([cierre], 32);
+  verificarPapel([cierre], 32, true);
   assert.match(cierre, /EFECTIVO ESPERADO +\$ 4,00/);
   assert.match(cierre, /EFECTIVO \(1\) +\$ 4,00/);
   assert.match(cierre, /ORDEN DE COMPRA \(1\) +\$ 800,00/);
@@ -465,7 +475,7 @@ test("el cierre sale en un solo ticket: el del cajero, sin lo que esperaba el si
     assert.equal(s.trabajos[0].body.hijos[0].hijos.length, 1, "un solo papel");
     assert.equal(s.trabajos[0].title, "Cierre 7");
     const [cajero] = partes(s.trabajos[0]);
-    verificarPapel([cajero], columnas);
+    verificarPapel([cajero], columnas, true);
     assert.match(cajero, /CIERRE DE CAJA NRO: 000007/);
     assert.match(cajero, /CERRO: ANA/);
     assert.match(cajero, /TURNO DESDE: 05\/11\/2026 08:00/);
@@ -482,7 +492,7 @@ test("el cierre sale en un solo ticket: el del cajero, sin lo que esperaba el si
       ventas_por_forma: formas };
     await s.P.imprimirCierre(gestion);
     const [completo] = partes(s.trabajos[1]);
-    verificarPapel([completo], columnas);
+    verificarPapel([completo], columnas, true);
     assert.match(completo, /EFECTIVO ESPERADO +\$ 1\.450,00/);
     assert.match(completo, /TOTAL VENTAS Y COBROS +\$ 300,00/);
     assert.match(completo, /FALTANTE +\$ 10,00/);
@@ -504,7 +514,7 @@ test("el cierre sale en un solo ticket: el del cajero, sin lo que esperaba el si
     await s.P.imprimirCierre({ ...gestion, reemplazado_por: 8, cierre: { ...gestion.cierre, ...firma, estado: "ANULADO" } });
     await s.P.imprimirCierre({ ...gestion, reemplaza: 7, cierre: { ...gestion.cierre, ...firma, id: 8, usuario_nombre: "Adrián", autorizacion: "ADMIN" } });
     await s.P.imprimirCierre({ ...gestion, pendiente_id: 8, cierre: { ...gestion.cierre, ...firma, estado: "ANULADO" } });
-    const deUna = (doc) => { const [papel] = partes(doc); verificarPapel([papel], columnas); return papel.replace(/\s+/g, " "); };
+    const deUna = (doc) => { const [papel] = partes(doc); verificarPapel([papel], columnas, true); return papel.replace(/\s+/g, " "); };
     const [reemplazado, rehecho, porRehacer] = s.trabajos.splice(4).map(deUna);
     assert.match(porRehacer, /FALTA HACER DE NUEVO EL CIERRE NRO 8 LAS VENTAS SIGUEN REGISTRADAS/);
     assert.doesNotMatch(reemplazado, /FALTA HACER/);
@@ -516,7 +526,7 @@ test("el cierre sale en un solo ticket: el del cajero, sin lo que esperaba el si
     // Quien tomó la caja que otro dejó abierta contó el efectivo de ese turno.
     await s.P.imprimirCierre({ ancho, empresa: ticket.empresa, ventas_por_forma: [], cierre: { ...comun, autorizacion: "RELEVO", usuario_nombre: "Beto", retiro: 0, queda_en_caja: 1440 } });
     const [tomada] = partes(s.trabajos[4]);
-    verificarPapel([tomada], columnas);
+    verificarPapel([tomada], columnas, true);
     assert.match(tomada, /TURNO DE: ANA/);
     assert.match(tomada, /CONTO AL TOMAR LA CAJA: BETO/);
     assert.match(tomada, /FIRMA DE QUIEN TOMO LA CAJA/);

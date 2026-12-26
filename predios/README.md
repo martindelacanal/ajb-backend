@@ -314,9 +314,11 @@ Comprobar el acuse de la orden y comparar cantidades y huellas con la réplica.
   enviarlos desde Almacén. Los envíos físicos, los pesables y los insumos de las recetas
   conservan su control de stock.
 - Cada caja conserva su opción «Imprimir comanda». El ticket del cliente y la copia
-  completa marcada COMANDA se imprimen en un único trabajo. En rollos de 58 y 80 mm,
-  la comanda empieza con 2 cm en blanco para facilitar el corte después del ticket
-  o del talón. La opción se sincroniza y no afecta a las demás cajas.
+  completa marcada COMANDA se imprimen en un único trabajo. En los rollos de 32 y 40
+  columnas, cada comprobante deja ocho renglones antes de la guía de corte. El talón y
+  la comanda empiezan con otros cinco. Un punto en el margen de cada renglón mantiene
+  el avance en impresoras de texto que omiten las líneas vacías.
+  La opción se sincroniza y no afecta a las demás cajas.
 - Cada caja tiene un responsable hasta el cierre. Si se interrumpe la conexión o cierra
   sesión, al volver a ingresar recupera su turno. El panel de cajas muestra quién atiende.
   Un turno que cruza la medianoche conserva su apertura y se cierra a la hora real.

@@ -53,9 +53,15 @@
   };
 
   Papel.prototype.terminar = function (clase) {
-    // La marca final obliga a avanzar el rollo aunque el driver suprima márgenes vacíos.
-    var corte = "-" + " ".repeat(this.columnas - 2) + "-";
-    return P.h("pre." + clase, this.lineas.concat(["", "", "", "", "", "", corte]).join("\n"));
+    if (clase === "cierre") {
+      var corte = "-" + " ".repeat(this.columnas - 2) + "-";
+      return P.h("pre.cierre", this.lineas.concat(["", "", "", "", "", "", corte]).join("\n"));
+    }
+    // Generic / Text Only omite las líneas vacías. Un punto en el margen hace
+    // avanzar cada renglón, incluso al final del trabajo, antes de arrancar el papel.
+    var inicio = clase === "cliente" ? [] : Array(5).fill(".");
+    var guia = "- ".repeat(this.columnas / 2).trimEnd();
+    return P.h("pre." + clase, inicio.concat(this.lineas, Array(8).fill("."), guia).join("\n"));
   };
 
   function encabezado(p, e, v, marca) {
@@ -109,8 +115,6 @@
     var p = new Papel(datos.ancho);
     var v = datos.venta, e = datos.empresa || {};
     var preparacion = marca === "COMANDA - PREPARACION";
-    // Cinco renglones de 4 mm después de la marca de corte del ticket o talón.
-    if (preparacion) p.lineas.push("", "", "", "", "");
     encabezado(p, e, v, marca);
     var forma = P.FORMAS[v.forma_pago] || v.forma_pago;
     if (talon && v.forma_pago !== "MIXTO") forma = talon.orden ? P.FORMAS.ORDEN_COMPRA : "DESCUENTO";
