@@ -18,6 +18,7 @@ function pantalla({ gestor = true, respuestas = {}, confirmar = async () => true
   const cargar = archivo => vm.runInNewContext(fs.readFileSync(path.join(__dirname, "../public/js", archivo), "utf8"), entorno);
   cargar("nucleo.js");
   cargar("componentes.js");
+  cargar("redondeo-compra.js");
   const P = entorno.window.P;
   const campos = {}, botones = {}, envios = [], avisos = [], filas = [];
   class Nodo {
@@ -67,6 +68,19 @@ test("importes y cantidades se leen como los escribe la gente", () => {
   assert.equal(P.cantidadDe("0,5", null), 0.5);
   assert.equal(P.cantidadDe("2,350", "KG"), 2.35);
   assert.ok(Number.isNaN(P.cantidadDe("doce", null)));
+});
+
+test("sólo los costos admiten milésimos y siguen reconociendo los puntos de miles", () => {
+  const { P } = pantalla();
+  for (const [texto, costo] of [["1,234", 1.234], ["1.234", 1234], ["1.234,567", 1234.567], ["12.34", 12.34], [",001", 0.001], ["0.001", 0.001]]) {
+    assert.equal(P.costoDe(texto), costo, texto);
+    assert.equal(P.costoDe(P.f.numero(costo)), costo);
+  }
+  for (const texto of ["1,2345", "1.23,456", "1,2,345", "-2", "", "abc"]) assert.ok(Number.isNaN(P.costoDe(texto)), texto);
+  assert.ok(Number.isNaN(P.importeDe("1,234")));
+  assert.equal(P.f.costo(1234.567), "$ 1.234,567");
+  assert.equal(P.f.costo(1234.5), "$ 1.234,50");
+  assert.equal(P.f.pesos(1234.567), "$ 1.234,57");
 });
 
 test("una cuenta con plata a favor no se lee como una deuda", () => {
@@ -457,6 +471,45 @@ test("al cargar una compra, leer el siguiente no cambia la cantidad ni el precio
   assert.equal(s.campos["Filtrar productos"].value, "");
   assert.equal(s.guardado["predio.compra-borrador"], borrador);
   assert.equal(s.envios.length, 0);
+});
+
+test("Compras conserva milésimos al sugerir, agregar, editar y confirmar, y suma renglones en centavos", async () => {
+  const s = pantalla();
+  const { lector } = conLector(s);
+  let abrir, proveedor;
+  const numeros = [];
+  s.P.ruta = { registrar(patron, fn) { if (patron.test("/compras/nueva")) abrir = fn; }, ir() {} };
+  s.P.combo = o => { proveedor = o; return { el: s.nodo() }; };
+  s.P.continuidad = { registrarVentana() {}, datosPantalla: () => null, guardarPantalla() {} };
+  s.P.marcarAlEntrar = n => { numeros.push(n); return n; };
+  s.cargar("precio-venta.js");
+  s.cargar("pantallas/compras.js");
+  abrir(s.nodo());
+  proveedor.alElegir({ valor: 1, texto: "Proveedor" });
+  s.campos.Factura.escribir("A-1");
+  lector.elegir({ id: 7, nombre: "Fiambre", precio_compra: 13.001, ultimo_costo: 1.234 });
+  assert.equal(s.campos["Precio unitario"].value, "1,234");
+  s.campos.Cantidad.value = "3.750";
+  s.campos["Precio unitario"].value = "12,3456";
+  s.botones.Agregar();
+  assert.equal(numeros.length, 0);
+  s.campos["Precio unitario"].value = "12,345";
+  s.botones.Agregar();
+  assert.equal(JSON.parse(s.guardado["predio.compra-borrador"]).lineas[0].precio_unitario, 12.345);
+  const costo = numeros.at(-1);
+  costo.value = "12,347";
+  for (const fn of costo.eventos.change) fn({});
+  assert.equal(costo.value, "12,347");
+  lector.elegir({ id: 8, nombre: "Otro", precio_compra: 10.075 });
+  s.botones.Agregar();
+  s.campos["Total de la factura"].escribir("46.311,33"); // 3.750 × 12,347 + 10,08
+  s.botones["Revisar compra"]();
+  s.botones["Confirmar compra"]();
+  await esperar();
+  const { datos } = s.envios[0];
+  assert.equal(datos.redondeo_confirmado, 0);
+  assert.equal(datos.total_factura, 46311.33);
+  assert.deepEqual(datos.items.map(i => [i.cantidad, i.precio_unitario, i.costo_referencia]), [[3750, 12.347, 13.001], [1, 10.075, 10.075]]);
 });
 
 test("al corregir la cantidad de una compra, el costo del mismo renglón conserva el cursor", async () => {

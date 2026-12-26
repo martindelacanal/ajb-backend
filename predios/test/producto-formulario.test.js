@@ -8,6 +8,9 @@ const vm = require("node:vm");
 const { crearSqlite, asegurarEsquema } = require("../lib/db-sqlite");
 const { sembrarPredio } = require("../lib/semilla");
 const api = require("../lib/api");
+const navegador = { window: {}, document: { documentElement: { getAttribute() {} }, addEventListener() {} } };
+vm.runInNewContext(fs.readFileSync(path.join(__dirname, "../public/js/nucleo.js"), "utf8"), navegador);
+const nucleo = navegador.window.P;
 
 const resolver = () => new Promise(resolve => setImmediate(resolve));
 // Un campo no se ve si él, o la fila donde está, quedó oculto.
@@ -96,6 +99,7 @@ async function pantalla(t, { nuevo = false, producto = {}, fechas, base = {}, en
     h,
     ruta: { registrar() {} },
     f: {
+      costo: nucleo.f.costo,
       numero: v => numero.format(Number(v) || 0), cantidad: (v, unidad) => numero.format(Number(v) || 0) + (unidad === "KG" ? " kg" : ""), pesos: v => "$ " + numero.format(Number(v) || 0), pct: v => numero.format(v) + " %",
       fechaHora(v) {
         if (!v) return "";
@@ -111,7 +115,8 @@ async function pantalla(t, { nuevo = false, producto = {}, fechas, base = {}, en
     },
     redondear: v => Math.round((Number(v) + Number.EPSILON) * 100) / 100,
     precioDeVenta: require("../public/js/precio-venta"),
-    importeDe(v) { return P.numeroDe(v); },
+    costoDe: nucleo.costoDe,
+    importeDe: nucleo.importeDe,
     cantidadDe(v) { return P.numeroDe(v); },
     input: (op = {}) => h("input", { value: op.valor ?? "", readOnly: !!op.soloLectura, type: op.tipo || "text" }),
     dinero: op => P.input(op),
@@ -224,6 +229,27 @@ test("cambiar compra o margen recalcula la venta y persiste una revisión de pre
       assert.equal((await s.db.get("SELECT COUNT(*) AS n FROM predio_precio_historial WHERE producto_id = ?", [s.id])).n, 2);
     });
   }
+});
+
+test("la ficha conserva el tercer decimal de compra y sólo admite dos al fijar una venta manual", async t => {
+  const s = await pantalla(t, { producto: { precio_compra: 1.234, margen: 0 } });
+  assert.equal(s.control("Precio de compra").value, "1,234");
+  assert.match(s.modal.contenido.textContent, /Compra \$ 1,234/);
+  s.escribir("Precio de compra", "100,0012");
+  await s.tocar("Guardar cambios");
+  assert.equal(s.escritos.length, 0);
+  assert.match(s.avisos.at(-1), /tres decimales/);
+  s.escribir("Precio de compra", "100,001");
+  assert.equal(s.control("Precio de venta").value, "200");
+  s.manual(true);
+  s.escribir("Precio de venta", "100,001");
+  await s.tocar("Guardar cambios");
+  assert.equal(s.escritos.length, 0);
+  assert.match(s.avisos.at(-1), /dos decimales/);
+  s.manual(false);
+  assert.equal((await s.guardar()).precio_compra, 100.001);
+  assert.equal((await s.ficha()).precio_compra, 100.001);
+  assert.equal((await s.ficha()).precio_venta, 200);
 });
 
 test("habilitar manual permite fijar la venta y mantiene su importe al modificar el costo", async t => {

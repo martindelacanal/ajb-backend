@@ -36,8 +36,8 @@
       function pintarDetalle() {
         var visibles = d.items.filter(function (i) { return filtro.incluye(i.producto, i.codigo); });
         P.reemplazar(filas, visibles.length ? visibles.map(function (i) {
-          return h("tr", h("td", h("strong", i.producto), h("div.texto-3.chico", i.codigo || "")), h("td.der", P.f.numero(i.cantidad)), h("td.der", P.f.pesos(i.precio_unitario)),
-            h("td.der.texto-3", P.f.pesos(i.precio_anterior)), h("td.der", P.f.pct(i.margen)),
+          return h("tr", h("td", h("strong", i.producto), h("div.texto-3.chico", i.codigo || "")), h("td.der", P.f.numero(i.cantidad)), h("td.der", P.f.costo(i.precio_unitario)),
+            h("td.der.texto-3", P.f.costo(i.precio_anterior)), h("td.der", P.f.pct(i.margen)),
             h("td.der", P.f.pesos(i.precio_venta), h("div.texto-3.chico", Number(i.actualizo_precio) ? "Actualizado" : "Conservado")), h("td.der.fuerte", P.f.pesos(i.subtotal)));
         }) : h("tr", h("td", { colspan: "7" }, "Ningún producto coincide con el filtro.")));
       }
@@ -245,7 +245,7 @@
       alCambiarTexto: function () { elegido = null; ayudaProducto.textContent = ""; },
       alElegir: function (o) {
         elegido = o.dato;
-        ayudaProducto.textContent = "Costo de referencia: " + P.f.pesos(elegido.precio_compra) + " · Venta general: " + P.f.pesos(elegido.precio_venta);
+        ayudaProducto.textContent = "Costo de referencia: " + P.f.costo(elegido.precio_compra) + " · Venta general: " + P.f.pesos(elegido.precio_venta);
         unitario.value = P.f.numero(elegido.ultimo_costo != null ? elegido.ultimo_costo : elegido.precio_compra);
         cantidad.focus();
         cantidad.select();
@@ -275,10 +275,10 @@
     function agregarLinea() {
       if (!elegido) { P.aviso("Elegí un producto", "error"); combo.foco(); return; }
       var cant = P.cantidadDe(cantidad.value, elegido.unidad);
-      var precio = P.importeDe(unitario.value);
+      var precio = P.costoDe(unitario.value);
       if (!Number.isFinite(cant) || !(P.redondear(cant, 3) > 0)) { P.aviso("La cantidad tiene que ser mayor que cero", "error"); cantidad.focus(); return; }
       cant = P.redondear(cant, 3);
-      if (!(precio >= 0)) { P.aviso("Cargá el precio unitario", "error"); unitario.focus(); return; }
+      if (!Number.isFinite(precio)) { P.aviso("Cargá el precio unitario con hasta tres decimales. Por ejemplo, 12,345.", "error"); unitario.focus(); return; }
       var existente = estado.lineas.filter(function (l) { return l.producto.id === elegido.id; })[0];
       if (existente) { existente.cantidad = P.redondear(existente.cantidad + cant, 3); existente.precio_unitario = precio; existente.producto = elegido; }
       else estado.lineas.push({ producto: elegido, cantidad: cant, precio_unitario: precio });
@@ -312,7 +312,7 @@
         puedeCrearProducto ? P.btn("Nuevo producto", { tipo: "secundario", chico: true, icono: "mas", onclick: function () { nuevoProducto({}); } }) : null),
       h("div.fila-campos", { style: { marginTop: "14px" } },
         P.campo("Producto", h("div", combo.el, ayudaProducto), { clase: "crece" }),
-        P.campo("Cantidad", cantidad), P.campo("Precio unitario", h("div.campo-con-prefijo", h("span", "$"), unitario)),
+        P.campo("Cantidad", cantidad), P.campo("Precio unitario", h("div.campo-con-prefijo", h("span", "$"), unitario), { ayuda: "Hasta 3 decimales con coma." }),
         h("div.campo", h("span.campo-etiqueta", " "), P.btn("Agregar", { tipo: "celeste", icono: "mas", onclick: agregarLinea }))),
       filtro.el, h("div.compra-lineas", tablaLineas)));
     var revisarCompra = P.btn("Revisar compra", { tipo: "primario", grande: true, icono: "check", id: "cargar-compra", onclick: function () { revisar(); } });
@@ -323,8 +323,8 @@
 
     function oferta(linea) {
       var ultimo = linea.producto.ultimo_costo;
-      if (ultimo != null && linea.precio_unitario < Number(ultimo)) return "Costo menor al de la última compra (" + P.f.pesos(ultimo) + ").";
-      if (linea.precio_unitario < Number(linea.producto.precio_compra)) return "Costo menor al de referencia (" + P.f.pesos(linea.producto.precio_compra) + ").";
+      if (ultimo != null && linea.precio_unitario < Number(ultimo)) return "Costo menor al de la última compra (" + P.f.costo(ultimo) + ").";
+      if (linea.precio_unitario < Number(linea.producto.precio_compra)) return "Costo menor al de referencia (" + P.f.costo(linea.producto.precio_compra) + ").";
       return "";
     }
 
@@ -346,13 +346,13 @@
             var texto = oferta(l);
             alerta.hidden = !texto;
             P.reemplazar(alerta, P.icono("alerta"), texto);
-            subtotal.textContent = P.f.pesos(l.cantidad * l.precio_unitario);
+            subtotal.textContent = P.f.pesos(P.subtotalCompra(l.cantidad, l.precio_unitario));
           }
           function numero(clave, clase) {
             var mostrar = function (valor) { return String(valor).replace(".", ","); };
             var input = P.marcarAlEntrar(h("input.campo-control." + clase, { value: mostrar(l[clave]), inputmode: "decimal", "aria-label": (clave === "cantidad" ? "Cantidad de " : "Costo unitario de ") + l.producto.nombre }));
             function leer() {
-              var v = clave === "cantidad" ? P.cantidadDe(input.value, l.producto.unidad) : P.importeDe(input.value);
+              var v = clave === "cantidad" ? P.cantidadDe(input.value, l.producto.unidad) : P.costoDe(input.value);
               if (clave === "cantidad") v = P.redondear(v, 3);
               return !Number.isFinite(v) || v < 0 || (clave === "cantidad" && v === 0) ? null : v;
             }
@@ -360,7 +360,10 @@
               var v = leer();
               if (v !== null) l[clave] = v;
               input.value = mostrar(l[clave]);
-              if (v === null) return;
+              if (v === null) {
+                if (clave === "precio_unitario") P.aviso("Se conservó el costo anterior. Usá hasta tres decimales con coma.", "error");
+                return;
+              }
               guardar();
               actualizar();
               pintarResumen();
@@ -378,14 +381,19 @@
             h("td.der", numero("cantidad", "num")),
             h("td", h("strong", l.producto.nombre), h("div.texto-3.chico", l.producto.codigo || ""), alerta),
             h("td.der", numero("precio_unitario", "num")),
-            h("td.der.texto-3", P.f.pesos(l.producto.precio_compra)),
+            h("td.der.texto-3", P.f.costo(l.producto.precio_compra)),
             subtotal,
             h("td.acciones", P.btn("", { tipo: "texto", chico: true, icono: "cerrar", etiqueta: "Quitar", onclick: function () { estado.lineas.splice(i, 1); guardar(); pintarLineas(); } })));
         }) : h("tr", h("td", { colspan: "6" }, "Ningún producto coincide con el filtro."))))));
       pintarResumen();
     }
 
-    function suma() { return P.redondear(estado.lineas.reduce(function (s, l) { return s + P.redondear(l.cantidad * l.precio_unitario); }, 0)); }
+    function suma() {
+      var centavos = estado.lineas.reduce(function (s, l) {
+        return s + Math.round(P.subtotalCompra(l.cantidad, l.precio_unitario) * 100);
+      }, 0);
+      return centavos / 100;
+    }
     function pintarResumen() {
       var s = suma();
       var t = P.importeDe(estado.total_factura);

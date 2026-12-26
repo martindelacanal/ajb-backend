@@ -5,15 +5,16 @@ const U = require("./util");
 const precioVenta = require("../public/js/precio-venta");
 const redondearVenta = importe => precioVenta(importe);
 
-// Usamos los mismos enteros (centavos de costo y centésimas de porcentaje)
+// Usamos los mismos enteros (milésimos de costo y centésimas de porcentaje)
 // en SQLite y MySQL. Un margen nulo hereda, mientras que 0 es un margen válido.
 const margenSql = "COALESCE(mb.margen, b.margen_venta)";
-const centavosSql = "ROUND(COALESCE(p.precio_compra, 0) * 100)";
+const milesimosSql = "ROUND(COALESCE(p.precio_compra, 0) * 1000)";
 const factorSql = `(10000 + ROUND(${margenSql} * 100))`;
 const precioGeneralSql = "CEIL(COALESCE(p.precio_venta, 0) * 0.01) * 100";
+// El dividendo decimal conserva nueve lugares en MySQL y evita la división entera en SQLite.
 const precioBocaSql = `CASE WHEN ${margenSql} IS NULL OR COALESCE(p.precio_compra, 0) <= 0 THEN ${precioGeneralSql}
-  ELSE (FLOOR(${centavosSql} * 0.00000001) * ${factorSql}
-        + CEIL((${centavosSql} % 100000000) * ${factorSql} * 0.00000001)) * 100 END`;
+  ELSE (FLOOR(${milesimosSql} * 1.000000000 / 1000000000) * ${factorSql}
+        + CEIL((${milesimosSql} % 1000000000) * ${factorSql} * 1.000000000 / 1000000000)) * 100 END`;
 const joinMargenSql = "LEFT JOIN predio_producto_margen_boca mb ON mb.predio_id = p.predio_id AND mb.producto_id = p.id AND mb.boca_id = b.id";
 
 async function bloquearPrecios(t, ctx) {

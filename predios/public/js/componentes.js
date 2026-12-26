@@ -179,6 +179,7 @@
   P.formatoCelda = function (col, valor) {
     if (valor === null || valor === undefined || valor === "") return col.tipo === "bool" ? "—" : "";
     switch (col.tipo) {
+      case "costo": return h("span.dinero", P.f.costo(valor));
       case "money": return h("span.dinero" + (col.signo && Number(valor) < 0 ? ".negativo" : ""), P.f.pesos(valor));
       case "qty": return h("span.numero" + (col.signo ? (Number(valor) < 0 ? ".negativo" : ".positivo") : (Number(valor) < 0 ? ".negativo" : "")), (col.signo && Number(valor) > 0 ? "+" : "") + P.f.numero(valor));
       case "pct": return P.f.pct(valor);
@@ -206,7 +207,7 @@
       default: return String(valor);
     }
   };
-  var ALINEA_DERECHA = ["money", "qty", "pct", "int"];
+  var ALINEA_DERECHA = ["money", "costo", "qty", "pct", "int"];
 
   // ------------------------------------------------------------------ menú flotante
   var cerrarMenu = null; // el que está abierto, si hay uno
@@ -595,7 +596,7 @@
                 p.receta ? "Sale de " + p.receta.nombre : null,
                 p.por_dia ? "Alquiler por día" : null,
                 opciones.mostrarStock && opciones.bocaId && opciones.bocaId() && !p.stock_oculto && !p.por_dia ? "Stock en la boca: " + P.f.cantidad(p.stock_boca, p.unidad) : null].filter(Boolean).join(" · "),
-              lado: (opciones.ladoCompra ? P.f.pesos(p.precio_compra) : P.f.pesos(p.precio_venta)) + porKilo,
+              lado: (opciones.ladoCompra ? P.f.costo(p.precio_compra) : P.f.pesos(p.precio_venta)) + porKilo,
             };
           });
         });
@@ -664,7 +665,7 @@
           if (orden) {
             var dir = (p.orden ? p.dir : meta.orden && meta.orden.dir) === "desc" ? -1 : 1;
             var col = meta.columnas.filter(function (c) { return c.clave === orden; })[0] || {};
-            var numerica = ["money", "qty", "pct", "int"].indexOf(col.tipo) >= 0;
+            var numerica = ALINEA_DERECHA.indexOf(col.tipo) >= 0;
             var leer = (opciones.valor && opciones.valor[orden]) || function (f) { return f[orden]; };
             lista.sort(function (a, b) {
               var x = leer(a), y = leer(b);

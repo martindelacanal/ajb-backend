@@ -446,13 +446,13 @@
       c.estado === "ANULADA" || c.estado === "DESCARTADA" ? h("p", h("strong", c.estado + " · " + (c.anulacion_motivo || ""))) : null,
       h("table", h("thead", h("tr", h("th", "Producto"), h("th.num", "Cantidad"), h("th.num", "Unitario"), h("th.num", "Anterior"), h("th.num", "Margen"), h("th.num", "Total"))),
         h("tbody", (datos.items || []).map(function (i) {
-          return h("tr", h("td", i.producto), h("td.num", P.f.numero(i.cantidad)), h("td.num", P.f.pesos(i.precio_unitario)), h("td.num", P.f.pesos(i.precio_anterior)), h("td.num", P.f.pct(i.margen)), h("td.num", P.f.pesos(i.subtotal)));
+          return h("tr", h("td", i.producto), h("td.num", P.f.numero(i.cantidad)), h("td.num", P.f.costo(i.precio_unitario)), h("td.num", P.f.costo(i.precio_anterior)), h("td.num", P.f.pct(i.margen)), h("td.num", P.f.pesos(i.subtotal)));
         }))),
       h("div.totales",
         ajuste ? h("div", h("span", "Suma de productos"), h("strong", P.f.pesos(c.total_items))) : null,
         ajuste ? h("div", h("span", "Redondeo"), h("strong", P.f.pesos(ajuste))) : null,
         h("div.final", h("span", temporal ? "Total provisorio" : conFactura ? "Total de la factura" : "Total"), h("span", P.f.pesos(conFactura ? c.total_factura : c.total_items)))),
       c.observaciones ? h("p", c.observaciones) : null);
-    return imprimirHtml(nodo, ESTILO_A4, "Compra " + c.id);
+    return P.imprimirHtml(nodo, ESTILO_A4, "Compra " + c.id);
   };
 })();

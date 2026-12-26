@@ -30,6 +30,52 @@ test("más de cuatro meses usa calendario, respeta el instante límite y los mes
   assert.equal(limiteRevision(new Date("2024-06-29T15:30:00-03:00")), "2024-02-29 15:30:00");
 });
 
+test("milésimos en compras por cantidad, temporal, factura, exportación y restauración del costo", async t => {
+  const { llamar, crear, db } = await datos(t);
+  const fiambre = await crear("Fiambre", { precio_compra: "13,001" });
+  const otro = await crear("Otro", { precio_compra: 10.075 });
+  const proveedor = await llamar("POST", "/proveedores", { razon_social: "Distribuidor" });
+  const items = [
+    { producto_id: fiambre.id, cantidad: 3750, precio_unitario: "12,347", costo_referencia: 13.001, actualizar_precio: true },
+    { producto_id: otro.id, cantidad: 1, precio_unitario: 10.075 },
+  ];
+  const recepcion = { proveedor_id: proveedor.id, operacion: "b".repeat(32), items };
+  const compra = await llamar("POST", "/compras/temporal", recepcion);
+  const ruta = "/compras/" + compra.id;
+  const temporal = await llamar("GET", ruta);
+  assert.equal(temporal.compra.total_items, 46311.33);
+  assert.deepEqual(temporal.items.map(i => [i.precio_unitario, i.subtotal]), [[12.347, 46301.25], [10.075, 10.08]]);
+  const confirmar = { ...recepcion, revision: temporal.revision, factura: "A-1", fecha_factura: "2026-11-01", total_factura: 46311.33 };
+  await assert.rejects(llamar("POST", ruta + "/revisar", {
+    ...confirmar, items: [{ ...items[0], costo_referencia: 13.002 }, items[1]],
+  }), /costo de referencia/);
+  await llamar("POST", ruta + "/revisar", confirmar);
+  const detalle = await llamar("GET", ruta);
+  assert.equal(detalle.compra.total_items, detalle.compra.total_factura);
+  assert.equal(detalle.items[0].precio_anterior, 13.001);
+  const producto = () => llamar("GET", "/productos/" + fiambre.id);
+  assert.equal((await producto()).producto.precio_compra, 12.347);
+  assert.equal((await producto()).precios.find(i => i.origen === "COMPRA").precio_compra, 12.347);
+  const lista = await llamar("GET", "/listados/compras_productos", {}, { formato: "csv" });
+  assert.match(lista.csv, /Fiambre;3750;12,347;13,001;46301,25/);
+  assert.equal((await db.get("SELECT cantidad FROM predio_stock WHERE producto_id = ?", [fiambre.id])).cantidad, 3750);
+  await llamar("POST", ruta + "/anular", { motivo: "Prueba de restauración" });
+  assert.equal((await producto()).producto.precio_compra, 13.001);
+});
+
+test("el precio por boca usa el costo completo y se rechazan costos con más de tres decimales", async t => {
+  const { boca, llamar, crear } = await datos(t);
+  const p = await crear("Queso", { precio_compra: 100, margen: 0 });
+  await llamar("PUT", "/bocas/" + boca.id, { margen_venta: 0 });
+  await llamar("PUT", "/productos/" + p.id, { precio_compra: 100.001 });
+  const d = await llamar("GET", "/productos/" + p.id);
+  assert.equal(d.producto.precio_venta, 200);
+  assert.equal(d.margenes_boca.find(f => f.boca_id === boca.id).precio_venta, 200);
+  await assert.rejects(llamar("PUT", "/productos/" + p.id, { precio_compra: 100.0011 }), /tres decimales/);
+  await assert.rejects(llamar("POST", "/compras", { factura: "A", fecha_factura: "2026-11-01", proveedor_id: 1, total_factura: 100,
+    items: [{ producto_id: p.id, cantidad: 1, precio_unitario: "100,0001" }] }), /tres decimales/);
+});
+
 test("una oferta se registra al costo facturado y sólo actualiza los precios seleccionados", async (t) => {
   const { db, llamar, crear, viejo } = await datos(t);
   const p = await crear("Oferta", { precio_compra: 1000 });

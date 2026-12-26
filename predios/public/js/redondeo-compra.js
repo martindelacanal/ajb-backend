@@ -1,12 +1,26 @@
-/* Margen por redondear cada unitario (o renglón) y el total al peso más cercano. */
+/* Cálculo compartido por el formulario y el servidor. */
 (function () {
   "use strict";
+  // Milésimos de cantidad por milésimos de peso dan diezmilésimos de centavo.
+  // Separar los enteros evita perder precisión cuando el producto excede 2^53.
+  function subtotalCompra(cantidad, precio) {
+    var q = Math.round(cantidad * 1000);
+    var p = Math.round(precio * 1000);
+    var centavos = Math.floor(q / 10000) * p + (q % 10000) * Math.floor(p / 10000)
+      + Math.round((q % 10000) * (p % 10000) / 10000);
+    return centavos / 100;
+  }
+
+  // Margen por redondear cada unitario (o renglón) y el total al peso más cercano.
   function limiteRedondeoCompra(lineas) {
     var unidades = lineas.reduce(function (suma, linea) {
       return suma + Math.max(1, Number(linea.cantidad));
     }, 0);
     return Math.ceil((1 + unidades) * 50) / 100;
   }
-  if (typeof module === "object" && module.exports) module.exports = limiteRedondeoCompra;
-  else if (!window.__SIN_SOPORTE) window.P.limiteRedondeoCompra = limiteRedondeoCompra;
+  if (typeof module === "object" && module.exports) module.exports = { limiteRedondeoCompra, subtotalCompra };
+  else if (!window.__SIN_SOPORTE) {
+    window.P.limiteRedondeoCompra = limiteRedondeoCompra;
+    window.P.subtotalCompra = subtotalCompra;
+  }
 })();

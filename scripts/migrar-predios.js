@@ -19,6 +19,7 @@ require("dotenv").config();
 const mysql = require("mysql2/promise");
 const fs = require("node:fs");
 const { TABLAS, NOMBRES_TABLAS, columnasDe, tipoSql, ddlTabla } = require("../predios/lib/esquema");
+const costos = require("./migrar-predios-costos");
 const { crearMysql } = require("../predios/lib/db-mysql");
 const { sembrarPredio, PREDIOS } = require("../predios/lib/semilla");
 
@@ -161,7 +162,13 @@ async function main() {
   }
   console.log(`Tablas faltantes: ${faltantes.length ? faltantes.join(", ") : "ninguna"}`);
   console.log(`Columnas faltantes: ${columnasFaltantes.length ? columnasFaltantes.join(", ") : "ninguna"}`);
-  if (soloRevisar) { await c.end(); return; }
+  if (soloRevisar) {
+    if (!faltantes.length && !columnasFaltantes.length) {
+      console.log(`Tablas pendientes de ampliar costos: ${(await costos.planificar(c)).length}`);
+    }
+    await c.end();
+    return;
+  }
 
   for (const [t, ddl] of Object.entries(DDL_CENTRALES)) await c.query(ddl);
   // QR por reserva: las etiquetas de vehículo ya impresas apuntan a su reserva.
@@ -180,6 +187,7 @@ async function main() {
       }
     }
   }
+  await costos.aplicarMigracion(c);
   console.log(`✔ ${TODAS.length} tablas listas`);
 
   // Predio Miramar

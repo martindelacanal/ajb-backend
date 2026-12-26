@@ -6,7 +6,7 @@
 const U = require("../util");
 const N = require("../negocio");
 const PB = require("../precio-boca");
-const limiteRedondeoCompra = require("../../public/js/redondeo-compra");
+const { limiteRedondeoCompra, subtotalCompra } = require("../../public/js/redondeo-compra");
 const { resolverRevisionProducto, fuentePrecioVigente } = require("../precios");
 const { esAdmin, bocasDe } = require("./comun");
 
@@ -73,20 +73,24 @@ async function crearCompra(ctx, temporal = false) {
     if (!Number.isSafeInteger(productoId) || productoId <= 0) { problemas.push(`En la fila ${n} falta elegir el producto.`); return; }
     if (vistos.has(productoId)) { problemas.push(`El producto de la fila ${n} está repetido: dejalo en una sola fila con la cantidad total.`); return; }
     vistos.add(productoId);
-    const cantidad = Number(String(it.cantidad ?? "").replace(",", "."));
+    const cantidad = U.redondear(String(it.cantidad ?? "").replace(",", "."), 3);
     const precio = Number(String(it.precio_unitario ?? "").replace(",", "."));
-    if (!Number.isFinite(cantidad) || U.redondear(cantidad, 3) <= 0) problemas.push(`En la fila ${n} la cantidad tiene que ser mayor que cero.`);
-    if (it.precio_unitario == null || it.precio_unitario === "" || !Number.isFinite(precio) || precio < 0 || precio > 99999999) problemas.push(`En la fila ${n} el precio unitario no es válido.`);
+    if (cantidad <= 0) problemas.push(`En la fila ${n} la cantidad tiene que ser mayor que cero.`);
+    if (!String(it.precio_unitario ?? "").trim() || !Number.isFinite(precio) || precio < 0 || precio > 99999999) {
+      problemas.push(`En la fila ${n} el precio unitario no es válido.`);
+    } else if (precio !== U.redondear(precio, 3)) {
+      problemas.push(`En la fila ${n} el precio unitario admite hasta tres decimales.`);
+    }
     lineas.push({
       producto_id: productoId,
-      cantidad: U.redondear(cantidad, 3),
-      precio_unitario: U.redondear(precio, 2),
+      cantidad,
+      precio_unitario: precio,
       actualizar: !temporal && !!U.bool(it.actualizar_precio),
-      costo_referencia: it.costo_referencia == null ? null : U.numero(it.costo_referencia, { min: 0, campo: "El costo de referencia" }),
-      subtotal: U.redondear(U.redondear(cantidad, 3) * U.redondear(precio), 2),
+      costo_referencia: it.costo_referencia == null ? null : U.numero(it.costo_referencia, { min: 0, decimales: 3, campo: "El costo de referencia" }),
+      subtotal: subtotalCompra(cantidad, precio),
     });
   });
-  const totalItems = U.redondear(lineas.reduce((s, l) => s + l.subtotal, 0), 2);
+  const totalItems = lineas.reduce((s, l) => s + Math.round(l.subtotal * 100), 0) / 100;
   let totalFactura = null;
   let redondeo = 0;
   if (b.total_factura === undefined || b.total_factura === null || b.total_factura === "") {

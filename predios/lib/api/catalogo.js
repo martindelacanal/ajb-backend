@@ -340,7 +340,11 @@ function validarProducto(body, { parcial = false } = {}) {
   const datos = {};
   if (!parcial || body.nombre !== undefined) datos.nombre = U.texto(body.nombre, { max: 160, campo: "El nombre", requerido: true });
   if (!parcial || body.codigo !== undefined) datos.codigo = U.texto(body.codigo, { max: 60, campo: "El código" });
-  if (!parcial || body.precio_compra !== undefined) datos.precio_compra = U.numero(body.precio_compra ?? 0, { min: 0, max: 99999999, campo: "El precio de compra" });
+  if (!parcial || body.precio_compra !== undefined) {
+    const precio = body.precio_compra ?? 0;
+    datos.precio_compra = U.numero(precio, { min: 0, max: 99999999, decimales: 3, campo: "El precio de compra" });
+    if (datos.precio_compra !== Number(String(precio).replace(",", "."))) throw U.error("El precio de compra admite hasta tres decimales");
+  }
   if (!parcial || body.margen !== undefined) datos.margen = U.numero(body.margen ?? 0, { min: -100, max: 10000, campo: "El margen" });
   if (!parcial || body.destino !== undefined) datos.destino = U.opcion(body.destino || "VENTA_DIRECTA", DESTINOS_VALIDOS, "El destino");
   if (!parcial || body.perecedero !== undefined) datos.perecedero = U.bool(body.perecedero);

@@ -597,6 +597,14 @@ pendiente. El descuento de haberes siempre queda pendiente de la departamental.
 
 ## Precios, compras y recordatorios
 
+- El precio unitario de compra y el costo de referencia admiten hasta tres decimales
+  con coma. Los subtotales se redondean a centavos después de multiplicar y el total
+  suma los renglones redondeados. Por ejemplo, 3.750 unidades a $12,347 dan $46.301,25.
+  En productos por peso se mantienen la cantidad en kilos y el precio por kilo.
+- Antes de publicar esta versión sobre una central existente, ejecutar desde el backend
+  `node scripts/migrar-predios-costos.js --apply --target=production --allow-production`
+  con la conexión DBA y TLS de producción. Comprobar con `--check` en lugar de
+  `--apply`. La migración amplía cuatro columnas de MySQL sin modificar el esquema LAN.
 - Cada compra ingresa en la boca marcada con **Recibe las compras** en Gestión → Bocas y
   cajas (en Miramar, Almacén). Antes de confirmarla, se eligen los productos que actualizarán su precio en
   caja. Los demás conservan su costo de referencia y su precio de venta. El costo

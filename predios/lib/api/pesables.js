@@ -37,7 +37,7 @@ async function planificar(t, ctx, precioPor) {
     if (p.unidad === "KG" || p.destino === "ALQUILER") { sinCambios.push(p); continue; }
     cambian.push({
       ...p,
-      precio_compra_nuevo: U.redondear(Number(p.precio_compra || 0) * factor, 2),
+      precio_compra_nuevo: U.redondear(Number(p.precio_compra || 0) * factor, 3),
       precio_venta_nuevo: U.redondear(Number(p.precio_venta || 0) * factor, 2),
       stock_minimo_nuevo: U.redondear(Number(p.stock_minimo || 0) / factor, 3),
     });

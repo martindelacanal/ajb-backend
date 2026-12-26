@@ -147,11 +147,13 @@
 
   // ------------------------------------------------------------------ formato
   var fmtPesos = new Intl.NumberFormat("es-AR", { style: "currency", currency: "ARS", minimumFractionDigits: 2, maximumFractionDigits: 2 });
+  var fmtCosto = new Intl.NumberFormat("es-AR", { style: "currency", currency: "ARS", minimumFractionDigits: 2, maximumFractionDigits: 3 });
   var fmtNumero = new Intl.NumberFormat("es-AR", { maximumFractionDigits: 3 });
   var fmtEntero = new Intl.NumberFormat("es-AR", { maximumFractionDigits: 0 });
   var fmtKilos = new Intl.NumberFormat("es-AR", { minimumFractionDigits: 3, maximumFractionDigits: 3 });
   P.f = {
     pesos: function (v) { return fmtPesos.format(Number(v) || 0).replace(/ /g, " "); },
+    costo: function (v) { return fmtCosto.format(Number(v) || 0).replace(/\u00a0/g, " "); },
     // Una cuenta con plata a favor se guarda en negativo, y «-$ 30.000» se lee como una deuda.
     saldo: function (v) { return Number(v) < 0 ? P.f.pesos(-v) + " a favor" : P.f.pesos(v); },
     // Para los textos que pueden ocupar dos renglones: el «$» no se separa de su importe.
@@ -203,6 +205,14 @@
     }
     if (/^(?:\d+(?:[.,]\d{1,2})?|[.,]\d{1,2})$/.test(t)) return Number(t.replace(",", "."));
     return NaN;
+  };
+  // Sólo el costo unitario admite milésimos. «1.234» sigue siendo mil doscientos
+  // treinta y cuatro pesos y «1,234» es un peso con 234 milésimos.
+  P.costoDe = function (v) {
+    var t = typeof v === "number" ? String(v).replace(".", ",") : String(v == null ? "" : v).trim();
+    if (/^(?:\d*|[1-9]\d{0,2}(?:\.\d{3})+),\d{3}$/.test(t)) return P.numeroDe(t);
+    if (/^(?:0|\d{4,})?\.\d{3}$/.test(t)) return Number(t);
+    return P.importeDe(t);
   };
   // Cantidad escrita a mano. Por unidad (y en gramos), "1.500" son mil quinientas, igual que en
   // el dinero; en kilos es un kilo y medio, como lo muestra la balanza.

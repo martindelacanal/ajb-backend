@@ -32,7 +32,7 @@ class Nodo {
   }
 }
 
-async function pantalla(t, { rol = "SUPERVISOR", almacen = true, codigo = "MIRAMAR", vista, remoto = false } = {}) {
+async function pantalla(t, { rol = "SUPERVISOR", almacen = true, codigo = "MIRAMAR", vista, remoto = false, preparar } = {}) {
   const db = crearSqlite(":memory:", { predioId: 1 });
   t.after(() => db.cerrar());
   asegurarEsquema(db);
@@ -58,6 +58,7 @@ async function pantalla(t, { rol = "SUPERVISOR", almacen = true, codigo = "MIRAM
   });
   const sesion = await api.ejecutar(ctx, "GET", "/sesion");
   ctx.usuario = sesion.usuario;
+  if (preparar) await preparar((ruta, body) => api.ejecutar({ ...ctx, body }, "POST", ruta));
   // El sistema general informa el código en el HTML y la sesión local en predio.codigo.
   const atributos = remoto ? { "data-modo": "remoto", "data-predio": codigo } : {};
   const document = { documentElement: { getAttribute: k => atributos[k] || null }, addEventListener() {},
@@ -86,6 +87,21 @@ async function pantalla(t, { rol = "SUPERVISOR", almacen = true, codigo = "MIRAM
   await pintar();
   return s;
 }
+
+test("las compras actuales también conservan los milésimos en la tabla, la consulta y la impresión", async t => {
+  const s = await pantalla(t, { rol: "ADMIN", vista: "productos", preparar: async crear => {
+    const proveedor = await crear("/proveedores", { razon_social: "Proveedor" });
+    const producto = await crear("/productos", { nombre: "Fiambre", precio_compra: 10.011, destino: "VENTA_DIRECTA" });
+    await crear("/compras", { proveedor_id: proveedor.id, factura: "F-3", fecha_factura: "2026-12-23", total_factura: 1007.5,
+      items: [{ producto_id: producto.id, cantidad: 100, precio_unitario: 10.075 }] });
+  } });
+  const fila = s.pagina.buscar("tbody")[0].buscar("tr")[0];
+  await fila.emitir("keydown");
+  await s.modal.acciones.find(a => a && a.texto === "Imprimir").emitir();
+  for (const n of [fila, s.modal.contenido, s.impresion.cuerpo]) {
+    assert.match(n.texto, /Fiambre.*10,075.*10,011.*1\.007,50/);
+  }
+});
 
 test("Supervisor de Almacén accede desde Compras vacías a una factura sin remito e imprime todos sus renglones", async t => {
   const s = await pantalla(t);

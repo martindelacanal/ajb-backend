@@ -231,7 +231,7 @@ async function escanearEnGestion(t, rol) {
   P.botonEnviarMercaderia = () => null;
   P.continuidad = { registrarVentana() {} };
   P.ruta = { registrar(patron, fn) { if (patron.test("/gestion/productos")) abrir = fn; } };
-  Object.assign(P.f, { pesos: n => "$" + n, cantidad: String, pct: String, fecha: String, fechaHora: String });
+  Object.assign(P.f, { pesos: n => "$" + n, costo: n => "$" + n, cantidad: String, pct: String, fecha: String, fechaHora: String });
   P.get = ruta => {
     const url = new URL(ruta, "http://fixture");
     return api.ejecutar({ ...ctx, query: Object.fromEntries(url.searchParams) }, "GET", url.pathname);

@@ -193,7 +193,7 @@
       var nombre = P.input({ valor: p.nombre, max: 160, placeholder: "Ej.: Agua mineral 500 ml" });
       var codigo = P.input({ valor: p.codigo, max: 60, placeholder: "Escaneá o escribí el código si lo tiene" });
       codigo.addEventListener("keydown", function (ev) { if (ev.key === "Enter") { ev.preventDefault(); (esAlquiler() ? precioDia : compra).focus(); } });
-      var compra = P.dinero({ valor: valorEditable(p.precio_compra) });
+      var compra = P.dinero({ valor: valorEditable(p.precio_compra), placeholder: "0,000" });
       var margen = P.input({ inputmode: "decimal", valor: valorEditable(p.margen), placeholder: "0" });
       margen.style.textAlign = "right";
       var venta = P.dinero({ soloLectura: true });
@@ -322,7 +322,7 @@
         };
       });
       function actualizarPorBoca() {
-        var costo = P.importeDe(compra.value);
+        var costo = P.costoDe(compra.value);
         var general = P.importeDe(venta.value);
         preciosBoca.forEach(function (f) {
           var excepcion = porcentajeOpcional(f.input);
@@ -340,7 +340,7 @@
           var importe = P.importeDe(venta.value);
           ayudaVenta.textContent = Number.isFinite(importe) ? "Precio en caja: " + P.f.pesos(P.precioDeVenta(importe)) : "Redondeado hacia arriba a $100.";
         } else {
-          var c = P.importeDe(compra.value), mg = porcentajeOpcional(margen);
+          var c = P.costoDe(compra.value), mg = porcentajeOpcional(margen);
           ayudaVenta.textContent = "Redondeado hacia arriba a $100.";
           venta.value = !Number.isFinite(c) || !porcentajeValido(mg) ? "" : valorEditable(P.precioDeVenta(c, mg));
         }
@@ -357,7 +357,7 @@
 
       var filaUnidad = h("div.grilla.grilla-2", P.campo("Se vende", unidad, { ayuda: "Por peso: stock, compras y traspasos en kilos; en la caja se escanea la etiqueta de la balanza o se escribe el peso." }), zonaPlu);
       var filaCompra = h("div.grilla.grilla-2",
-        P.campo("Precio de compra", h("div.campo-con-prefijo", h("span", "$"), sufijosPorKilo[0], compra)),
+        P.campo("Precio de compra", h("div.campo-con-prefijo", h("span", "$"), sufijosPorKilo[0], compra), { ayuda: "Hasta 3 decimales con coma." }),
         P.campo("Margen de utilidad (%)", margen));
       var filaVenta = h("div.grilla.grilla-2.producto-venta", manual,
         P.campo("Precio de venta", h("div.campo-con-prefijo", h("span", "$"), sufijosPorKilo[1], venta), { ayuda: ayudaVenta }));
@@ -399,7 +399,7 @@
             ANULACION_COMPRA: "Anulación de compra", ANULACION_BOCA: "Anulación de compra", MARGEN_BOCA: "Cambio de margen de la boca",
             MARGEN_PRODUCTO: "Cambio de margen del producto", COMPRA_BOCA: "Compra N° " + x.referencia_id, EDICION_BOCA: "Edición", ALTA_BOCA: "Alta" })[x.origen] || x.origen;
           return h("li", h("div", h("strong", P.f.fechaHora(x.fecha)), h("div.texto-3.chico", origen + (x.boca ? " · " + x.boca : " · General") + (actor ? " · " + actor : ""))),
-            h("div", { style: { textAlign: "right" } }, h("div", "Compra " + P.f.pesos(x.precio_compra) + " · " + P.f.pct(x.margen)), h("strong", "Venta " + P.f.pesos(x.precio_venta))));
+            h("div", { style: { textAlign: "right" } }, h("div", "Compra " + P.f.costo(x.precio_compra) + " · " + P.f.pct(x.margen)), h("strong", "Venta " + P.f.pesos(x.precio_venta))));
         }));
         var solapa = P.segmentado([{ valor: "datos", texto: "Datos" }, { valor: "stock", texto: "Stock por boca" },
           { valor: "bocas", texto: "Precios por boca" }, { valor: "precios", texto: "Historial de precios" }], "datos", mostrarPanel);
@@ -449,11 +449,13 @@
           mostrarPanel("bocas");
           marcarMargenInvalido(invalido.input); return;
         }
-        var compraIngresada = P.importeDe(compra.value), manualIngresado = P.importeDe(venta.value);
-        if (!alquiler && ((compra.value.trim() && !Number.isFinite(compraIngresada)) || (manual.input.checked && !Number.isFinite(manualIngresado)))) {
+        var compraIngresada = P.costoDe(compra.value), manualIngresado = P.importeDe(venta.value);
+        var compraInvalida = compra.value.trim() && !Number.isFinite(compraIngresada);
+        if (!alquiler && (compraInvalida || (manual.input.checked && !Number.isFinite(manualIngresado)))) {
           mostrarPanel("datos");
-          (compra.value.trim() && !Number.isFinite(compraIngresada) ? compra : venta).focus();
-          P.aviso("Revisá el precio ingresado. Usá un importe con hasta dos decimales.", "error"); return;
+          (compraInvalida ? compra : venta).focus();
+          P.aviso(compraInvalida ? "Revisá el precio de compra. Usá hasta tres decimales con coma."
+            : "Revisá el precio de venta. Usá hasta dos decimales.", "error"); return;
         }
         var medida = !alquiler && unidad.valor() === "KG" ? "KG" : null;
         var minimoIngresado = minimo.value.trim() ? P.cantidadDe(minimo.value, medida) : 0;

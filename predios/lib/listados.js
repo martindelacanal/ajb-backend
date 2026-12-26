@@ -181,7 +181,7 @@ L.productos = {
     { clave: "id", titulo: "ID", expr: "p.id", tipo: "int" },
     { clave: "nombre", titulo: "Nombre", expr: "p.nombre", buscar: true },
     { clave: "codigo", titulo: "Código", expr: "p.codigo", buscar: true },
-    { clave: "precio_compra", titulo: "Compra", expr: "p.precio_compra", tipo: "money", soloAdmin: true },
+    { clave: "precio_compra", titulo: "Compra", expr: "p.precio_compra", tipo: "costo", soloAdmin: true },
     { clave: "margen", titulo: "Margen", expr: "p.margen", tipo: "pct", soloAdmin: true },
     { clave: "precio_venta", titulo: "Venta", expr: precioGeneralSql, tipo: "money" },
     { clave: "revision_precio", titulo: "Revisión de precio", expr: `CASE WHEN ${PRECIO_PENDIENTE} THEN 'Revisar: más de 4 meses o sin fecha' WHEN COALESCE(st.positivo, 0) <= 0 THEN 'Sin stock' ELSE 'Al día' END` },
@@ -452,8 +452,8 @@ L.compras_productos = {
     { clave: "proveedor", titulo: "Proveedor", expr: "pr.razon_social", buscar: true },
     { clave: "producto", titulo: "Producto", expr: "p.nombre", buscar: true },
     { clave: "cantidad", titulo: "Cantidad", expr: "i.cantidad", tipo: "qty" },
-    { clave: "precio_unitario", titulo: "Unitario", expr: "i.precio_unitario", tipo: "money" },
-    { clave: "precio_anterior", titulo: "Anterior", expr: "i.precio_anterior", tipo: "money" },
+    { clave: "precio_unitario", titulo: "Unitario", expr: "i.precio_unitario", tipo: "costo" },
+    { clave: "precio_anterior", titulo: "Anterior", expr: "i.precio_anterior", tipo: "costo" },
     { clave: "subtotal", titulo: "Total", expr: "i.subtotal", tipo: "money" },
     columnaEstadoCompra,
   ],
@@ -475,7 +475,7 @@ L.compras_productos = {
     medidas: [
       { titulo: "Unidades facturadas", expr: "SUM(CASE WHEN c.estado = 'CARGADA' THEN i.cantidad ELSE 0 END)", tipo: "qty" },
       { titulo: "Total en productos", expr: "SUM(CASE WHEN c.estado = 'CARGADA' THEN i.subtotal ELSE 0 END)", tipo: "money" },
-      { titulo: "Precio promedio", expr: "SUM(CASE WHEN c.estado = 'CARGADA' THEN i.subtotal END) / NULLIF(SUM(CASE WHEN c.estado = 'CARGADA' THEN i.cantidad END), 0)", tipo: "money" },
+      { titulo: "Precio promedio", expr: "SUM(CASE WHEN c.estado = 'CARGADA' THEN i.subtotal END) / NULLIF(SUM(CASE WHEN c.estado = 'CARGADA' THEN i.cantidad END), 0)", tipo: "costo" },
     ],
   },
 };
@@ -1499,7 +1499,8 @@ function construirWhere(def, ctx, query, db) {
 
 function convertirValor(col, v) {
   if (v === null || v === undefined) return null;
-  if (["money", "qty", "pct"].includes(col.tipo)) return redondear(Number(v), col.tipo === "qty" ? 3 : 2);
+  if (col.tipo === "qty" || col.tipo === "costo") return redondear(Number(v), 3);
+  if (col.tipo === "money" || col.tipo === "pct") return redondear(Number(v), 2);
   if (col.tipo === "int" || col.tipo === "bool") return Number(v);
   return v;
 }
@@ -1654,15 +1655,16 @@ async function csvResumen(ctx, def, query, { fromSql, valoresFrom, where, valore
 }
 
 function numeroCsv(n, tipo) {
-  const d = tipo === "int" ? 0 : tipo === "qty" ? 3 : 2;
+  const d = tipo === "int" ? 0 : tipo === "qty" || tipo === "costo" ? 3 : 2;
   let s = redondear(Number(n) || 0, d).toFixed(d);
   if (tipo === "qty") s = s.replace(/\.?0+$/, "");
+  if (tipo === "costo") s = s.replace(/0$/, "");
   return s.replace(".", ",");
 }
 
 function celdaCsv(col, v) {
   if (v === null || v === undefined) return "";
-  if (["money", "qty", "pct", "int"].includes(col.tipo)) return numeroCsv(v, col.tipo);
+  if (["money", "costo", "qty", "pct", "int"].includes(col.tipo)) return numeroCsv(v, col.tipo);
   if (col.tipo === "bool") return Number(v) ? "Sí" : "No";
   if (col.tipo === "opcion") return textoDe(col.opciones, v);
   if (col.tipo === "date" && /^\d{4}-\d{2}-\d{2}/.test(String(v))) {
