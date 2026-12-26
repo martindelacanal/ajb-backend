@@ -59,12 +59,21 @@ function redondear(valor, decimales = 2) {
   return Math.round((n + Number.EPSILON) * f) / f;
 }
 
+// Para valores escritos a mano. Number() también admite "1e3", "0x10" y espacios solos.
+function leerDecimal(valor) {
+  if (typeof valor === "number") return valor;
+  if (typeof valor !== "string") return NaN;
+  const texto = valor.trim();
+  if (!/^[+-]?(?:\d+(?:[.,]\d*)?|[.,]\d+)$/.test(texto)) return NaN;
+  return Number(texto.replace(",", "."));
+}
+
 function numero(valor, { min = -Infinity, max = Infinity, decimales = 2, campo = "El valor", requerido = true } = {}) {
   if (valor === null || valor === undefined || valor === "") {
     if (!requerido) return null;
     throw error(`${campo} es ${/^la /i.test(campo) ? "obligatoria" : "obligatorio"}`);
   }
-  const n = typeof valor === "number" ? valor : Number(String(valor).replace(",", "."));
+  const n = leerDecimal(valor);
   if (!Number.isFinite(n)) throw error(`${campo} tiene que ser un número`);
   if (n < min) throw error(`${campo} no puede ser menor que ${min}`);
   if (n > max) throw error(`${campo} no puede ser mayor que ${max}`);
@@ -200,6 +209,7 @@ module.exports = {
   sumarDias,
   esFechaIso,
   redondear,
+  leerDecimal,
   numero,
   entero,
   id,

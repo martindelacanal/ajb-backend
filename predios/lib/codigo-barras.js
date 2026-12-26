@@ -3,6 +3,7 @@
 const { IMPORTADOR } = require("./importacion");
 const { leerConfig } = require("./negocio");
 const Balanza = require("../public/js/balanza");
+const FORMATO_GTIN = /^(?:\d{8}|\d{12}|\d{13}|\d{14})$/;
 
 function digitoControl(cuerpo) {
   if (!/^\d+$/.test(String(cuerpo || ""))) return null;
@@ -14,7 +15,7 @@ function digitoControl(cuerpo) {
 
 function gtinValido(codigo) {
   const s = String(codigo || "");
-  return /^(?:\d{8}|\d{12}|\d{13}|\d{14})$/.test(s) && digitoControl(s.slice(0, -1)) === s.slice(-1);
+  return FORMATO_GTIN.test(s) && digitoControl(s.slice(0, -1)) === s.slice(-1);
 }
 
 // AJBGestion de Miramar guardaba códigos sin el verificador. Se valida la lectura
@@ -41,25 +42,44 @@ async function resolverLectura(ctx, leido) {
     }
   }
   if (!miramar) return literal;
+  const p = await productoImportadoUnico(ctx, leido);
+  if (!p) return literal;
+  // Si el código guardado ya es un GTIN (por ejemplo un UPC), son dos lecturas
+  // válidas distintas. El cajero debe cotejar el envase antes de usar la ficha.
+  return { codigo: cuerpo, idImportado: p.id, confirmar: gtinValido(cuerpo) };
+}
+
+// Exclusivo de la ayuda de Gestión. Una lectura con verificador incorrecto
+// nunca sirve para identificar un producto en una operación.
+async function sugerirCodigoImportado(ctx, leido) {
+  if (ctx.codigoPredio !== "MIRAMAR" || !FORMATO_GTIN.test(leido) || gtinValido(leido)) return null;
+  if (leido.length === 13 || leido.length === 8) {
+    const formato = Balanza.formato(await leerConfig(ctx.db, ctx));
+    if (formato.activa && leido.startsWith(formato.prefijo) &&
+        (leido.length === 13 || leido.length - 1 === formato.digitos_codigo)) return null;
+  }
+  return productoImportadoUnico(ctx, leido);
+}
+
+async function productoImportadoUnico(ctx, leido) {
+  const cuerpo = leido.slice(0, -1);
   // Comprobar la unicidad en todo el catálogo antes de filtrar por boca, precio
   // o stock. Incluso una ficha inactiva con el código completo impide el atajo.
   const filas = await ctx.db.all(
     "SELECT id, codigo, activo, creado_por FROM predio_producto WHERE predio_id = ? AND codigo IN (?, ?) LIMIT 2",
     [ctx.pid, leido, cuerpo]);
   const p = filas[0];
-  if (filas.length !== 1 || p.codigo !== cuerpo || !Number(p.activo) || p.creado_por !== IMPORTADOR) return literal;
+  if (filas.length !== 1 || p.codigo !== cuerpo || !Number(p.activo) || p.creado_por !== IMPORTADOR) return null;
   // La ficha conserva su autor original aun si después le pusieron otro código.
   // Las ediciones y correcciones registran la diferencia en detalle.codigo.
   const cambios = await ctx.db.all(
     `SELECT detalle FROM predio_auditoria WHERE predio_id = ? AND entidad = 'producto' AND entidad_id = ?
      AND detalle LIKE '%"codigo"%'`, [ctx.pid, p.id]);
   for (const { detalle } of cambios) {
-    try { if (JSON.parse(detalle)?.codigo) return literal; }
-    catch { return literal; }
+    try { if (JSON.parse(detalle)?.codigo) return null; }
+    catch { return null; }
   }
-  // Si el código guardado ya es un GTIN (por ejemplo un UPC), son dos lecturas
-  // válidas distintas. El cajero debe cotejar el envase antes de usar la ficha.
-  return { codigo: cuerpo, idImportado: p.id, confirmar: gtinValido(cuerpo) };
+  return { id: p.id, codigo: cuerpo };
 }
 
 // Distancia de edición acotada a un carácter (incluye transposición contigua).
@@ -88,4 +108,4 @@ function proximidadCodigo(guardado, leido) {
   return null;
 }
 
-module.exports = { digitoControl, gtinValido, proximidadCodigo, resolverLectura };
+module.exports = { digitoControl, gtinValido, proximidadCodigo, resolverLectura, sugerirCodigoImportado };

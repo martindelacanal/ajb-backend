@@ -204,7 +204,7 @@ test("Solicitudes y Compras permiten enviar sin autorización sólo con permiso 
 });
 
 // El resultado de la lectura debe abrir la ficha editable desde la tabla real.
-async function escanearEnGestion(t, rol) {
+async function escanearEnGestion(t, rol, lectura = "7791813444411") {
   const db = crearSqlite(":memory:", { predioId: 1 });
   t.after(() => db.cerrar());
   asegurarEsquema(db);
@@ -215,7 +215,7 @@ async function escanearEnGestion(t, rol) {
     for (const boca_id of [1, 2]) await N.insertar(tx, admin, "predio_usuario_boca", { usuario_id: 2, boca_id });
   });
   const ctx = rol === "ADMIN" ? admin : { ...admin, usuario: { id: 2, rol, nombre: "Depósito", bocas: [1, 2] } };
-  const lectura = "7791813444411", codigo = lectura.slice(0, -1);
+  const codigo = lectura.slice(0, -1);
   await importarCatalogo(admin, { productos: [{ nombre: "Café por taza", codigo, destino: "VENTA_COMPUESTA", precio_venta: 900, precio_compra: 328 }] });
   const { id } = await db.get("SELECT id FROM predio_producto WHERE codigo = ?", [codigo]);
   const insumo = await api.ejecutar({ ...admin, body: { nombre: "Paquete de café", destino: "VENTA_DIRECTA", cantidad_almacen: 4 } }, "POST", "/productos");
@@ -250,6 +250,7 @@ async function escanearEnGestion(t, rol) {
   buscar.disparar("input");
   buscar.disparar("keydown");
   await resolver();
+  if (pagina.querySelector(".tabla-vacia")) return Object.assign(s, { pagina, buscar });
   const filas = pagina.querySelector("tbody").querySelectorAll("tr");
   assert.equal(filas.length, 1);
   assert.equal(s.editar, undefined);
@@ -257,6 +258,28 @@ async function escanearEnGestion(t, rol) {
   s.fila = filas[0];
   return s;
 }
+
+test("Gestión ofrece revisar una lectura dudosa sin seleccionarla ni editarla automáticamente", async t => {
+  for (const rol of ["SUPERVISOR", "ADMIN"]) {
+    const s = await escanearEnGestion(t, rol, "6924840243475");
+    const ayuda = s.pagina.querySelector(".tabla-vacia");
+    assert.equal(s.editar, undefined);
+    assert.equal(s.pagina.querySelector("tbody"), null);
+    assert.equal(s.pagina.querySelector("input[data-sel]"), null);
+    assert.ok(ayuda.querySelector(".seccion-titulo").hijos.includes("Posible coincidencia"));
+    assert.ok(ayuda.querySelector("strong").hijos.includes("Café por taza"));
+    const boton = ayuda.querySelector("button");
+    assert.ok(boton.hijos.includes("Revisar producto"));
+    boton.disparar("click");
+    assert.equal(s.editar, s.id);
+    assert.equal((await s.ficha).producto.codigo, "692484024347");
+    s.buscar.value = "producto inexistente";
+    s.buscar.disparar("input");
+    s.buscar.disparar("keydown");
+    await resolver();
+    assert.equal(s.pagina.querySelector(".tabla-vacia").querySelector("button"), null);
+  }
+});
 
 test("Gestión abre la edición del producto escaneado a Supervisión desde la fila y el nombre", async t => {
   const s = await escanearEnGestion(t, "SUPERVISOR");

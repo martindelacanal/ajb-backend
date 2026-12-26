@@ -34,6 +34,7 @@
       type: opciones.tipo || "text", value: opciones.valor === undefined || opciones.valor === null ? "" : opciones.valor,
       placeholder: opciones.placeholder, maxlength: opciones.max, min: opciones.min, step: opciones.step,
       inputmode: opciones.inputmode, autocomplete: opciones.autocomplete || "off", name: opciones.nombre,
+      "data-documento": opciones.documento,
       readonly: opciones.soloLectura, required: opciones.requerido, id: opciones.id, autofocus: opciones.autofocus,
     });
     if (opciones.alCambiar) el.addEventListener("input", function () { opciones.alCambiar(el.value); });
@@ -1031,7 +1032,8 @@
       observarTabla(null);
       P.vaciar(cuerpo);
       if (!datos.filas.length) {
-        cuerpo.appendChild(P.vacio(opciones.iconoVacio || "lista", opciones.tituloVacio || "No hay registros", estado.q || Object.keys(estado.filtros).some(function (k) { return estado.filtros[k]; }) ? "Probá con otros filtros o borrá la búsqueda." : opciones.textoVacio));
+        var ayuda = opciones.sinResultados && opciones.sinResultados(datos);
+        cuerpo.appendChild(ayuda || P.vacio(opciones.iconoVacio || "lista", opciones.tituloVacio || "No hay registros", estado.q || Object.keys(estado.filtros).some(function (k) { return estado.filtros[k]; }) ? "Probá con otros filtros o borrá la búsqueda." : opciones.textoVacio));
       } else {
         var thead = h("thead", h("tr", cols.map(function (c) {
           var ordenado = estado.orden === c.clave || (!estado.orden && meta.orden && meta.orden.clave === c.clave);

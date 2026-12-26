@@ -278,6 +278,15 @@ Comprobar el acuse de la orden y comparar cantidades y huellas con la réplica.
   con `producto_id`, `nombre_esperado`, `codigo_anterior` y `codigo_nuevo`; valida todo
   antes de aplicar y admite repetición. Primero actualizar la notebook, luego encolar
   la reparación: las versiones anteriores no conocen esta orden.
+- En Gestión de Miramar, una lectura con verificador inválido puede ofrecer
+  **Revisar producto** si el código sin el último dígito corresponde a una sola
+  ficha importada activa sin cambios de código. La sugerencia queda fuera de
+  las ventas automáticas, exportaciones y selecciones masivas. Si se cotejaron
+  el producto y los 13 dígitos impresos en el envase, la orden anterior permite
+  enviar esa única ficha con `literal_confirmado: true`. Vuelve a verificarla y
+  guarda el identificador tal cual como código interno, sin calcular otro dígito.
+- Los campos numéricos bloquean las letras al escribir y rechazan el pegado de
+  texto mezclado con cifras. Los códigos internos y los buscadores admiten letras.
 - La lista de ventas ofrece productos con precio de venta y stock positivo en la boca elegida,
   incluso cuando se busca por nombre o código. Los agotados y los productos sin precio
   no se agregan al desplegable; un escaneo exacto permite informar el motivo.

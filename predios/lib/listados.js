@@ -9,7 +9,7 @@ const { limiteRevision, fechaRevisionSql, historialRevisionSql } = require("./pr
 const { precioGeneralSql, precioBocaSql, joinMargenSql } = require("./precio-boca");
 const { condicionVencimiento } = require("./vencimientos");
 const { IMPORTADOR } = require("./importacion");
-const { resolverLectura } = require("./codigo-barras");
+const { resolverLectura, sugerirCodigoImportado } = require("./codigo-barras");
 const Porciones = require("./porciones");
 const OpcionesBoca = require("./opciones-boca");
 const { rehechoSql, reemplazaSql, lugarSql, vigenteSql, porRehacerSql } = require("./cierres");
@@ -1598,7 +1598,20 @@ async function ejecutar(ctx, nombre, query = {}) {
     totales = {};
     for (const t of totalesDef) totales[t.clave] = redondear(Number(fila?.[t.clave] || 0), 3);
   }
+  // La sugerencia respeta los mismos filtros y queda fuera de filas, totales,
+  // selección masiva y exportaciones. No se toma como coincidencia del código.
+  let sugerenciaCodigo;
+  if (!total && !filas.length && nombre === "productos" && query.q) {
+    const candidato = await sugerirCodigoImportado(ctx, String(query.q).trim());
+    if (candidato) {
+      const filtros = construirWhere(def, ctx, { ...query, q: "" }, db);
+      sugerenciaCodigo = await db.get(
+        `SELECT p.id, p.nombre, p.codigo FROM ${fromSql} WHERE ${filtros.sql} AND p.id = ? AND p.codigo = ? AND p.activo = 1`,
+        [...valoresFrom, ...filtros.valores, candidato.id, candidato.codigo]);
+    }
+  }
   return {
+    ...(sugerenciaCodigo ? { sugerenciaCodigo } : {}),
     filas: filas.map((f) => {
       const salida = {};
       for (const c of columnas) salida[c.clave] = convertirValor(c, f[c.clave]);

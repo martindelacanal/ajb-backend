@@ -15,6 +15,41 @@
   P.cache = {};
 
   // ------------------------------------------------------------------ DOM
+  // inputmode elige el teclado del celular, pero no impide escribir o pegar
+  // letras. Rechazar la edición entera evita transformar, por ejemplo, «1e2»
+  // en 12. El lector sigue recibiendo cada tecla antes de la edición.
+  function restringirNumero(el, modo) {
+    var permitido = modo === "decimal" ? /^[0-9.,+\-]*$/ : modo === "documento" ? /^[0-9.\-]*$/ : /^\d*$/;
+    var previo = el.value, inicio, fin;
+    function recordar() {
+      previo = el.value;
+      inicio = el.selectionStart;
+      fin = el.selectionEnd;
+    }
+    function rechazarPegado(ev) {
+      var datos = ev.clipboardData || ev.dataTransfer;
+      if (datos && !permitido.test(datos.getData("text/plain"))) {
+        ev.preventDefault();
+        P.aviso("El texto contiene caracteres que no se admiten en este campo numérico.", "error", 3200);
+      }
+    }
+    el.addEventListener("paste", rechazarPegado);
+    el.addEventListener("drop", rechazarPegado);
+    el.addEventListener("focus", recordar);
+    el.addEventListener("beforeinput", function (ev) {
+      recordar();
+      if (ev.data && !permitido.test(ev.data)) ev.preventDefault();
+    });
+    // Algunos teclados, autocompletados y navegadores omiten beforeinput
+    // o generan un evento que no se puede cancelar.
+    el.addEventListener("input", function (ev) {
+      if (permitido.test(el.value)) { recordar(); return; }
+      el.value = previo;
+      if (inicio != null) el.setSelectionRange(inicio, fin);
+      ev.stopImmediatePropagation();
+    }, true);
+  }
+
   function agregarHijo(el, hijo) {
     if (hijo === null || hijo === undefined || hijo === false) return;
     if (Array.isArray(hijo)) { hijo.forEach(function (x) { agregarHijo(el, x); }); return; }
@@ -48,6 +83,9 @@
         else if (v === true) el.setAttribute(k, "");
         else el.setAttribute(k, v);
       });
+    }
+    if (partes[0] === "input" && atributos && (atributos.type === "number" || /^(decimal|numeric)$/.test(atributos.inputmode))) {
+      restringirNumero(el, atributos["data-documento"] ? "documento" : atributos.inputmode);
     }
     agregarHijo(el, hijos);
     return el;
@@ -192,7 +230,7 @@
   P.numeroDe = function (v) {
     if (typeof v === "number") return v;
     var t = String(v || "").trim();
-    if (!t) return NaN;
+    if (!/^[+-]?[\d.,]+$/.test(t)) return NaN;
     if (t.indexOf(",") >= 0) t = t.replace(/\./g, "").replace(",", ".");
     return Number(t);
   };

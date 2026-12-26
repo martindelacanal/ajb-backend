@@ -28,10 +28,10 @@ const LOTE_PUSH = 400;
 
 // Manifiesto explícito, revisado contra el producto real: nunca completa códigos
 // por longitud ni crea un usuario ficticio para ejecutar la reparación.
-async function corregirCodigosVerificados(db, pid, cuerpo) {
+async function corregirCodigosVerificados(db, pid, cuerpo, codigoPredio) {
   const productos = cuerpo?.productos;
   if (!Array.isArray(productos) || !productos.length || productos.length > 100) throw U.error("La corrección necesita entre 1 y 100 productos verificados");
-  const { gtinValido } = require("./codigo-barras");
+  const { gtinValido, sugerirCodigoImportado } = require("./codigo-barras");
   const ids = new Set();
   const manifiesto = productos.map((p) => {
     if (!p || typeof p !== "object" || Array.isArray(p)) throw U.error("El producto del manifiesto no es válido");
@@ -39,15 +39,19 @@ async function corregirCodigosVerificados(db, pid, cuerpo) {
     if (ids.has(id)) throw U.error("El manifiesto repite un producto");
     ids.add(id);
     const anterior = U.texto(p.codigo_anterior, { max: 60, requerido: true, campo: "El código anterior verificado" });
-    const nuevo = U.texto(p.codigo_nuevo, { max: 14, requerido: true, campo: "El GTIN verificado" });
-    if (!gtinValido(nuevo)) throw U.error("El código nuevo del manifiesto no es un GTIN válido");
+    const nuevo = U.texto(p.codigo_nuevo, { max: 14, requerido: true, campo: "El código verificado" });
+    // Un envase cotejado puede tener un identificador literal que no sea un GTIN.
+    // Sólo permitir una ficha de Miramar, nunca un lote ni un código deducido.
+    const literal = p.literal_confirmado === true && codigoPredio === "MIRAMAR" && productos.length === 1
+      && /^\d{13}$/.test(nuevo) && anterior === nuevo.slice(0, -1) && !gtinValido(nuevo);
+    if (!literal && !gtinValido(nuevo)) throw U.error("El código nuevo del manifiesto no es un GTIN válido");
     if (typeof p.nombre_esperado !== "string" || !p.nombre_esperado.trim() || p.nombre_esperado.length > 160) throw U.error("Indicá el nombre exacto del producto verificado");
-    return { id, anterior, nuevo, nombre: p.nombre_esperado };
+    return { id, anterior, nuevo, nombre: p.nombre_esperado, literal };
   });
   const apiLocal = require("./api");
   return db.tx(async (t) => {
     const ctx = {
-      db: t, pid: U.id(pid, "El predio"), modo: "local", origen: "SISTEMA", ip: null, sesion: {}, query: {},
+      db: t, pid: U.id(pid, "El predio"), codigoPredio, modo: "local", origen: "SISTEMA", ip: null, sesion: {}, query: {},
       usuario: { id: null, nombre: "Corrección verificada del sistema general", rol: "ADMIN", bocas: [] },
     };
     const resultados = [];
@@ -58,8 +62,16 @@ async function corregirCodigosVerificados(db, pid, cuerpo) {
         resultados.push({ id: p.id, codigo: p.nuevo, estado: "YA_CORREGIDO" });
         continue;
       }
-      const r = await apiLocal.ejecutar({ ...ctx, body: { codigo_anterior: p.anterior, codigo_nuevo: p.nuevo, confirmar: true } }, "POST", `/productos/${p.id}/codigo-barras`);
-      resultados.push({ id: r.id, codigo: r.codigo, estado: "CORREGIDO" });
+      if (p.literal) {
+        const candidato = await sugerirCodigoImportado(ctx, p.nuevo);
+        if (candidato?.id !== p.id || fila.codigo !== p.anterior) throw U.error("La ficha importada ya no coincide de forma única con el envase.", 409);
+        // Misma edición puntual de código interno que en Gestión. El lector de
+        // caja conserva todos sus controles de GTIN al corregir aproximaciones.
+        await apiLocal.ejecutar({ ...ctx, body: { codigo: p.nuevo } }, "PUT", `/productos/${p.id}`);
+      } else {
+        await apiLocal.ejecutar({ ...ctx, body: { codigo_anterior: p.anterior, codigo_nuevo: p.nuevo, confirmar: true } }, "POST", `/productos/${p.id}/codigo-barras`);
+      }
+      resultados.push({ id: p.id, codigo: p.nuevo, estado: "CORREGIDO" });
     }
     return { mensaje: "Códigos verificados procesados", productos: resultados };
   });
@@ -345,7 +357,7 @@ function crearAgente({ db, config, base, version, log, api, alActualizar, alRein
     if (accion === "PREPARAR_ACCESO_SSH") {
       return require("./mantenimiento-ssh").prepararAccesoSsh({ cuerpo: c.cuerpo, config, db, base, equipoId, instanciaId: instancia });
     }
-    if (accion === "CORREGIR_CODIGOS_VERIFICADOS") return corregirCodigosVerificados(ejecutor, pid, c.cuerpo);
+    if (accion === "CORREGIR_CODIGOS_VERIFICADOS") return corregirCodigosVerificados(ejecutor, pid, c.cuerpo, config.predio_codigo);
     if (accion === "HABILITAR_ENVIO_ALMACEN") {
       controlEquipo.comprobar();
       return require("./permiso-envio").habilitarEnvioFirmado(ejecutor, c, {

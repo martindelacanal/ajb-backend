@@ -73,10 +73,10 @@ async function crearCompra(ctx, temporal = false) {
     if (!Number.isSafeInteger(productoId) || productoId <= 0) { problemas.push(`En la fila ${n} falta elegir el producto.`); return; }
     if (vistos.has(productoId)) { problemas.push(`El producto de la fila ${n} está repetido: dejalo en una sola fila con la cantidad total.`); return; }
     vistos.add(productoId);
-    const cantidad = U.redondear(String(it.cantidad ?? "").replace(",", "."), 3);
-    const precio = Number(String(it.precio_unitario ?? "").replace(",", "."));
+    const cantidad = U.redondear(U.leerDecimal(it.cantidad), 3);
+    const precio = U.leerDecimal(it.precio_unitario);
     if (cantidad <= 0) problemas.push(`En la fila ${n} la cantidad tiene que ser mayor que cero.`);
-    if (!String(it.precio_unitario ?? "").trim() || !Number.isFinite(precio) || precio < 0 || precio > 99999999) {
+    if (!Number.isFinite(precio) || precio < 0 || precio > 99999999) {
       problemas.push(`En la fila ${n} el precio unitario no es válido.`);
     } else if (precio !== U.redondear(precio, 3)) {
       problemas.push(`En la fila ${n} el precio unitario admite hasta tres decimales.`);
@@ -96,7 +96,7 @@ async function crearCompra(ctx, temporal = false) {
   if (b.total_factura === undefined || b.total_factura === null || b.total_factura === "") {
     if (!temporal) problemas.push("Cargá el total de la factura para controlar las cuentas.");
   } else {
-    totalFactura = Number(String(b.total_factura).replace(",", "."));
+    totalFactura = U.leerDecimal(b.total_factura);
     if (!Number.isFinite(totalFactura) || totalFactura < 0) problemas.push("El total de la factura no es válido.");
     else if (!temporal) {
       redondeo = U.redondear(U.redondear(totalFactura) - totalItems);

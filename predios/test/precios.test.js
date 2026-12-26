@@ -30,6 +30,32 @@ test("más de cuatro meses usa calendario, respeta el instante límite y los mes
   assert.equal(limiteRevision(new Date("2024-06-29T15:30:00-03:00")), "2024-02-29 15:30:00");
 });
 
+test("los campos numéricos de productos y compras rechazan letras y conservan las comas, los signos y los códigos", async t => {
+  const { llamar, crear, db } = await datos(t);
+  const { id } = await crear("Queso", { codigo: "ABC-12", margen: "-2,5", precio_compra: " 10,125 " });
+  const ruta = "/productos/" + id;
+  for (const cambio of [
+    { margen: "1e2" }, { precio_compra: "0xFF" }, { precio_venta_manual: "6E3" },
+    { stock_minimo: "0b11" }, { cantidad_almacen: "12kg" }, { precio_compra: " " }, { margen: [1] },
+  ]) {
+    await assert.rejects(llamar("PUT", ruta, cambio), /tiene que ser un número/);
+  }
+  const ficha = (await llamar("GET", ruta)).producto;
+  assert.deepEqual([ficha.codigo, ficha.margen, ficha.precio_compra], ["ABC-12", -2.5, 10.125]);
+
+  const proveedor = await llamar("POST", "/proveedores", { razon_social: "Mayorista" });
+  const factura = { proveedor_id: proveedor.id, factura: "ABC-001", fecha_factura: "2026-11-01", total_factura: "100,00" };
+  const item = { producto_id: id, cantidad: "10.0", precio_unitario: "10,000" };
+  for (const cambio of [
+    { items: [{ ...item, cantidad: "1e1" }] }, { items: [{ ...item, precio_unitario: "0xA" }] }, { total_factura: "1e2" },
+  ]) {
+    await assert.rejects(llamar("POST", "/compras", { ...factura, items: [item], ...cambio }), { codigo: "COMPRA_CON_ERRORES" });
+  }
+  assert.equal((await db.get("SELECT COUNT(*) AS n FROM predio_compra")).n, 0);
+  const compra = await llamar("POST", "/compras", { ...factura, items: [item] });
+  assert.equal(compra.total, 100);
+});
+
 test("milésimos en compras por cantidad, temporal, factura, exportación y restauración del costo", async t => {
   const { llamar, crear, db } = await datos(t);
   const fiambre = await crear("Fiambre", { precio_compra: "13,001" });

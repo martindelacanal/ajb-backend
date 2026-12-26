@@ -528,6 +528,14 @@
     var tabla = P.tabla({
       listado: "productos",
       alClickFila: function (f) { abrirProducto({ id: f.id }); },
+      sinResultados: function (datos) {
+        var p = datos.sugerenciaCodigo;
+        if (!p) return null;
+        return P.vacio("buscar", "Posible coincidencia",
+          h("span", { role: "status" }, h("strong", p.nombre), " · Código guardado " + p.codigo,
+            h("br"), "El último dígito leído no coincide con el de control. Revisá el envase antes de cambiar la ficha."),
+          P.btn("Revisar producto", { tipo: "secundario", icono: "buscar", onclick: function () { abrirProducto({ id: p.id }); } }));
+      },
       placeholderBuscar: "Nombre o código",
       seleccion: P.esAdmin() ? seleccionEliminar("productos") : null,
       celdas: {
@@ -620,7 +628,7 @@
     return (editar ? P.get("/proveedores/" + base.id).then(function (r) { return r.proveedor; }) : Promise.resolve(base)).then(function (p) {
       var codigo = P.input({ valor: p.codigo, max: 30, placeholder: editar ? "" : "Se asigna solo si lo dejás vacío" });
       var razon = P.input({ valor: p.razon_social, max: 160 });
-      var cuit = P.input({ valor: p.cuit, max: 13, placeholder: "20-12345678-9", inputmode: "numeric" });
+      var cuit = P.input({ valor: p.cuit, max: 13, placeholder: "20-12345678-9", inputmode: "numeric", documento: true });
       var tel = P.input({ valor: p.telefono, max: 40 });
       var mail = P.input({ valor: p.email, max: 120, tipo: "email" });
       var dir = P.input({ valor: p.direccion, max: 200 });

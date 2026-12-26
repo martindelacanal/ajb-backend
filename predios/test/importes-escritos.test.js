@@ -68,6 +68,55 @@ test("importes y cantidades se leen como los escribe la gente", () => {
   assert.equal(P.cantidadDe("0,5", null), 0.5);
   assert.equal(P.cantidadDe("2,350", "KG"), 2.35);
   assert.ok(Number.isNaN(P.cantidadDe("doce", null)));
+  for (const invalido of ["1e3", "0x10", "12a"]) {
+    assert.ok(Number.isNaN(P.numeroDe(invalido)));
+    assert.ok(Number.isNaN(P.cantidadDe(invalido, "KG")));
+  }
+});
+
+test("los campos numéricos bloquean letras antes de editar y conservan el valor ante un pegado inválido", () => {
+  class Campo extends EventTarget {
+    constructor() { super(); this.value = ""; this.classList = { add() {} }; this.style = {}; }
+    setAttribute(k, v) { this[k] = v; }
+    setSelectionRange(a, b) { this.selectionStart = a; this.selectionEnd = b; }
+  }
+  const documento = { documentElement: { getAttribute: () => null }, addEventListener() {}, createElement: () => new Campo() };
+  const entorno = vm.createContext({ window: {}, Node: Campo, document: documento });
+  for (const archivo of ["nucleo", "componentes"]) {
+    vm.runInContext(fs.readFileSync(path.join(__dirname, "../public/js", archivo + ".js"), "utf8"), entorno);
+  }
+  const P = entorno.window.P;
+  let avisos = 0;
+  P.aviso = () => { avisos++; };
+  const enviar = (campo, tipo, datos) => campo.dispatchEvent(Object.assign(new Event(tipo, { cancelable: true }), datos));
+  for (const campo of [P.dinero(), P.input({ inputmode: "decimal" }), P.h("input", { inputmode: "decimal" })]) {
+    campo.value = "1.234,567";
+    campo.setSelectionRange(1, 4);
+    enviar(campo, "focus");
+    for (const data of ["a", "E", "ñ", "3e4", "x3", "€"]) assert.equal(enviar(campo, "beforeinput", { data }), false);
+    for (const data of ["1", ",", ".", "-", null]) assert.equal(enviar(campo, "beforeinput", { data }), true);
+    assert.equal(enviar(campo, "paste", { clipboardData: { getData: () => "25,75" } }), true);
+    assert.equal(enviar(campo, "paste", { clipboardData: { getData: () => "1e2" } }), false);
+    assert.equal(enviar(campo, "drop", { dataTransfer: { getData: () => "5abc" } }), false);
+    campo.value = "1letras,567";
+    enviar(campo, "input");
+    assert.equal(campo.value, "1.234,567");
+    assert.deepEqual([campo.selectionStart, campo.selectionEnd], [1, 4]);
+    campo.value = "-2,5";
+    enviar(campo, "input");
+    assert.equal(campo.value, "-2,5");
+  }
+  assert.equal(avisos, 6);
+  for (const campo of [P.input({ inputmode: "numeric" }), P.input({ tipo: "number" })]) {
+    for (const data of ["a", "e", ",", "."]) assert.equal(enviar(campo, "beforeinput", { data }), false);
+    assert.equal(enviar(campo, "beforeinput", { data: "003" }), true);
+  }
+  const documentoFiscal = P.input({ inputmode: "numeric", documento: true });
+  assert.equal(enviar(documentoFiscal, "beforeinput", { data: "20-12345678-9" }), true);
+  assert.equal(enviar(documentoFiscal, "beforeinput", { data: "A" }), false);
+  for (const libre of [P.input({}), P.input({ tipo: "search" })]) {
+    assert.equal(enviar(libre, "beforeinput", { data: "ABC-123" }), true);
+  }
 });
 
 test("sólo los costos admiten milésimos y siguen reconociendo los puntos de miles", () => {

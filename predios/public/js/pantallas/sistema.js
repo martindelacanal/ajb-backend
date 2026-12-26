@@ -332,7 +332,7 @@
       var campos = {
         nombre_predio: P.input({ valor: cf.nombre_predio, max: 120 }),
         razon_social: P.input({ valor: cf.razon_social, max: 160 }),
-        cuit: P.input({ valor: cf.cuit, max: 13 }),
+        cuit: P.input({ valor: cf.cuit, max: 13, inputmode: "numeric", documento: true }),
         direccion: P.input({ valor: cf.direccion, max: 200 }),
         leyenda_ticket: P.input({ valor: cf.leyenda_ticket, max: 200 }),
         texto_autorizacion: h("textarea.campo-control", { maxlength: 1000 }, cf.texto_autorizacion || ""),

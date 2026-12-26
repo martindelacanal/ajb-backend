@@ -29,7 +29,7 @@
     base = base || {};
     var editar = !!base.id;
     var sistema = base.origen === "SISTEMA";
-    var dni = P.input({ valor: base.dni, inputmode: "numeric", max: 10, soloLectura: sistema });
+    var dni = P.input({ valor: base.dni, inputmode: "numeric", documento: true, max: 10, soloLectura: sistema });
     var legajo = P.input({ valor: base.legajo, max: 30, soloLectura: sistema });
     var nombre = P.input({ valor: base.nombre, max: 160, placeholder: "Apellido, Nombre", soloLectura: sistema });
     var limite = P.dinero({ valor: base.limite !== undefined ? P.f.numero(base.limite) : "" });
