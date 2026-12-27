@@ -26,6 +26,7 @@ const { exigirAltaParaUsuario } = require("../security/restricciones-cuenta");
 const { notificarParticipantesChat } = require("../services/chat-notificaciones");
 const { crearNotificacion } = require("../services/notificaciones");
 const { generarConstanciaReintegro } = require("../services/coseguro-constancia");
+const { prepararTesoreria, MAX_SOLICITUDES_TESORERIA, GRUPOS: GRUPOS_TESORERIA } = require("../services/coseguro-tesoreria");
 const { ESTADOS_CON_AUTORIZACION, importeNeto, sqlImportesCoseguro } = require("../services/coseguro-importes");
 const { SQL_IMPORTE_AUTORIZADO, SQL_IMPORTE_NETO, SQL_IMPORTE_REINTEGRO } = sqlImportesCoseguro();
 const router = express.Router();
@@ -937,15 +938,17 @@ async function notificarUsuariosPorRol(connection, rolNombre, tipo, titulo, mens
 }
 
 // Nombre del estado que ve el afiliado (el estado 8 se muestra como "Pendiente de acreditación")
-async function nombreEstadoAfiliado(connection, estadoId) {
+async function nombreEstadoAfiliado(connection, estadoId, nombres) {
+  if (nombres?.has(estadoId)) return nombres.get(estadoId);
   const [rows] = await connection.query("SELECT nombre, nombre_afiliado FROM coseguro_estado WHERE id = ?", [estadoId]);
-  if (rows.length === 0) return null;
-  return rows[0].nombre_afiliado || rows[0].nombre;
+  const nombre = rows[0]?.nombre_afiliado || rows[0]?.nombre || null;
+  nombres?.set(estadoId, nombre);
+  return nombre;
 }
 
-async function notificarCambioEstadoAfiliado(connection, solicitud, estadoAnteriorId, estadoNuevoId, observacion) {
-  const nombreNuevo = await nombreEstadoAfiliado(connection, estadoNuevoId);
-  const nombreAnterior = estadoAnteriorId ? await nombreEstadoAfiliado(connection, estadoAnteriorId) : null;
+async function notificarCambioEstadoAfiliado(connection, solicitud, estadoAnteriorId, estadoNuevoId, observacion, nombres) {
+  const nombreNuevo = await nombreEstadoAfiliado(connection, estadoNuevoId, nombres);
+  const nombreAnterior = estadoAnteriorId ? await nombreEstadoAfiliado(connection, estadoAnteriorId, nombres) : null;
   if (!nombreNuevo || nombreNuevo === nombreAnterior) return; // p.ej. 8 -> 9: el afiliado ve lo mismo
   const titulo = `Tu solicitud de reintegro C-${solicitud.id} cambió de estado`;
   let mensaje = `Nueva situación: ${nombreNuevo}.`;
@@ -4644,7 +4647,7 @@ function formatearImporteCsv(valor) {
 
 const ESTADOS_VISIBLES_AUDITOR = [ESTADO.APROBADA_CENTRAL, ESTADO.EXPORTADO, ESTADO.PENDIENTE_ACREDITACION, ESTADO.LIQUIDADO];
 
-async function consultarSolicitudesParaExportar(db, cabecera, filtros) {
+async function consultarSolicitudesParaExportar(db, cabecera, filtros, { tesoreria = false } = {}) {
   const condiciones = ["s.eliminado = 0"];
   const params = [];
   const estadosValidos = new Set(Object.values(ESTADO));
@@ -4743,15 +4746,27 @@ async function consultarSolicitudesParaExportar(db, cabecera, filtros) {
     params.push(importeMax);
   }
   if (valorOpcionalInformado(filtros.ids) && (!Array.isArray(filtros.ids) || filtros.ids.length > 0)) {
-    const ids = normalizarListaIdsPositivos(filtros.ids);
+    const ids = normalizarListaIdsPositivos(filtros.ids, { maximoItems: MAX_SOLICITUDES_TESORERIA });
     if (!ids) throw crearErrorHttp("Lista de solicitudes inválida", 400);
     condiciones.push(`s.id IN (${ids.map(() => "?").join(",")})`);
     params.push(...ids);
   }
   if (conDuplicados) condiciones.push(`${SQL_POSIBLES_DUPLICADOS} > 0`);
 
+  // Numeración dentro de la familia en orden de alta, también para integrantes
+  // hoy inactivos. No usar el ID global del familiar como número de integrante.
+  const camposTesoreria = tesoreria ? `
+            u.legajo AS afiliado_legajo, s.categoria_codigo, t.grupo_codigo AS tipo_grupo_codigo,
+            (SELECT it.codigo FROM coseguro_imputacion it WHERE it.id = t.imputacion_id) AS tipo_cic_codigo,
+            DATE_FORMAT(s.fecha_comprobante, '%Y-%m-%d') AS fecha_comprobante_civil,
+            DATE_FORMAT(s.fecha_aprobacion_central, '%Y-%m-%d') AS fecha_aprobacion_central_civil,
+            CASE WHEN fam.usuario_familiar_id = s.usuario_id THEN
+              (SELECT COUNT(*) FROM usuario miembro WHERE miembro.usuario_familiar_id = s.usuario_id
+               AND miembro.es_familiar = 'S' AND miembro.id <= fam.id)
+            END AS integrante,` : "";
   const [rows] = await db.query(
     `SELECT s.id, s.fecha_creacion, s.fecha_comprobante, s.comprobante_pto_venta, s.comprobante_numero,
+            ${camposTesoreria}
             s.emisor_nombre, s.emisor_cuit, s.importe, ${SQL_IMPORTE_AUTORIZADO} AS importe_autorizado, s.cuil_afiliado, s.cbu,
             s.importe_otra_cobertura, ${SQL_IMPORTE_NETO} AS importe_neto, s.importe_estimado,
             s.cantidad_sesiones, s.cic_codigo, s.observaciones, s.estado_id, s.periodo_prestacion,
@@ -4770,9 +4785,12 @@ async function consultarSolicitudesParaExportar(db, cabecera, filtros) {
      LEFT JOIN coseguro_imputacion imp ON imp.id = s.imputacion_id
      LEFT JOIN coseguro_imputacion impd ON impd.id = s.imputacion_detalle_id
      WHERE ${condiciones.join(" AND ")}
-     ORDER BY s.id`,
+     ORDER BY s.id ${tesoreria ? `LIMIT ${MAX_SOLICITUDES_TESORERIA + 1}` : ""}`,
     params
   );
+  if (tesoreria && rows.length > MAX_SOLICITUDES_TESORERIA) {
+    throw crearErrorHttp("Hay más de 5.000 solicitudes. Acotá las fechas para dividir la exportación.", 400);
+  }
   await completarConceptosSolicitudes(db, rows);
   return rows;
 }
@@ -4852,6 +4870,41 @@ router.post("/coseguro/exportar", verifyToken, async (req, res) => {
   }
 });
 
+// La vista previa no lleva datos bancarios. Descargar tampoco cambia estados.
+router.post("/coseguro/exportar/tesoreria", verifyToken, async (req, res) => {
+  try {
+    const cabecera = getCabecera(req);
+    if (!["auditor", "admin", "admin-central"].includes(cabecera.rol) || !tieneAreaCoseguro(cabecera)) {
+      return res.status(401).json("No autorizado");
+    }
+    res.set("Cache-Control", "private, no-store");
+    const { filtros, grupo, formato, versiones } = req.body || {};
+    if (!filtros || typeof filtros !== "object" || Array.isArray(filtros)) {
+      return res.status(400).json("Indicá los filtros de la bandeja");
+    }
+    if (formato !== "resumen" && (!["xlsx", "entrega"].includes(formato)
+      || (grupo !== "todos" && !GRUPOS_TESORERIA.includes(grupo)))) {
+      return res.status(400).json("Elegí un grupo y un formato de exportación válidos");
+    }
+    const rows = await consultarSolicitudesParaExportar(mysqlConnection.promise(), cabecera, filtros, { tesoreria: true });
+    const { grupos, resumen } = prepararTesoreria(rows, ESTADO.APROBADA_CENTRAL);
+    if (formato === "resumen") return res.json(resumen);
+
+    const seleccion = (item) => grupo === "todos" || item.grupo === grupo;
+    if (resumen.grupos.filter(seleccion).some((item) => versiones?.[item.grupo] !== item.version)) {
+      return res.status(409).json("Cambiaron las solicitudes. Actualizá la vista previa antes de descargar.");
+    }
+    const elegidos = grupos.filter((item) => seleccion(item) && item.filas.length);
+    if (!elegidos.length) return res.status(404).json("No hay solicitudes para ese grupo");
+    const { enviarArchivos } = require("../services/coseguro-archivos-tesoreria");
+    await enviarArchivos(res, elegidos, formato, moment().utcOffset(-180).format("YYYYMMDD_HHmm"), grupo === "todos");
+  } catch (error) {
+    if (!error.statusCode) registrarErrorRuta(error);
+    if (res.headersSent) return res.destroy();
+    res.status(error.statusCode || 500).json(error.statusCode ? error.message : "No se pudieron generar los archivos de Tesorería");
+  }
+});
+
 // POST /coseguro/exportar/confirmar — marca las solicitudes como "Exportado para liquidar"
 router.post("/coseguro/exportar/confirmar", verifyToken, async (req, res) => {
   let connection;
@@ -4859,7 +4912,7 @@ router.post("/coseguro/exportar/confirmar", verifyToken, async (req, res) => {
     const cabecera = getCabecera(req);
     if (!["auditor", "admin"].includes(cabecera.rol)) return res.status(401).json("No autorizado");
     if (!Array.isArray(req.body.ids) || req.body.ids.length === 0) return res.status(400).json("No se indicaron solicitudes");
-    const ids = normalizarListaIdsPositivos(req.body.ids);
+    const ids = normalizarListaIdsPositivos(req.body.ids, { maximoItems: MAX_SOLICITUDES_TESORERIA });
     if (!ids) return res.status(400).json("La lista de solicitudes contiene IDs inválidos");
 
     const db = mysqlConnection.promise();
@@ -4871,6 +4924,17 @@ router.post("/coseguro/exportar/confirmar", verifyToken, async (req, res) => {
        WHERE id IN (${ids.map(() => "?").join(",")}) AND eliminado = 0 AND estado_id = ? FOR UPDATE`,
       [...ids, ESTADO.APROBADA_CENTRAL]
     );
+    // Los clientes anteriores envían sólo IDs. La descarga por grupo además
+    // contrasta el lote aprobado bajo el bloqueo antes de cambiar el estado.
+    if (req.body.versiones !== undefined) {
+      const actuales = await consultarSolicitudesParaExportar(connection, cabecera, { ids }, { tesoreria: true });
+      const { resumen } = prepararTesoreria(actuales, ESTADO.APROBADA_CENTRAL);
+      if (rows.length !== ids.length || actuales.length !== ids.length || resumen.revisar.length ||
+          resumen.grupos.some((g) => g.cantidad && req.body.versiones?.[g.grupo] !== g.version)) {
+        await connection.rollback();
+        return res.status(409).json("El lote cambió después de la descarga. Volvé a exportarlo antes de confirmar.");
+      }
+    }
     if (rows.length === 0) {
       await connection.rollback();
       return res.status(400).json("Ninguna de las solicitudes está en estado 'Aprobado por servicios sociales'");
@@ -4882,6 +4946,7 @@ router.post("/coseguro/exportar/confirmar", verifyToken, async (req, res) => {
        WHERE id IN (${idsValidos.map(() => "?").join(",")})`,
       [ESTADO.EXPORTADO, cabecera.id, ...idsValidos]
     );
+    const nombres = new Map();
     for (const solicitud of rows) {
       await registrarHistorial(connection, {
         solicitud_id: solicitud.id,
@@ -4890,9 +4955,9 @@ router.post("/coseguro/exportar/confirmar", verifyToken, async (req, res) => {
         tipo_operacion: "EXPORT",
         estado_anterior_id: solicitud.estado_id,
         estado_nuevo_id: ESTADO.EXPORTADO,
-        observacion: "Exportado en CSV para Tesorería",
+        observacion: req.body.versiones ? "Exportado por grupo para Tesorería" : "Exportado en CSV para Tesorería",
       });
-      await notificarCambioEstadoAfiliado(connection, solicitud, solicitud.estado_id, ESTADO.EXPORTADO, null);
+      await notificarCambioEstadoAfiliado(connection, solicitud, solicitud.estado_id, ESTADO.EXPORTADO, null, nombres);
     }
 
     await connection.commit();
@@ -4915,7 +4980,7 @@ router.post("/coseguro/estado-masivo", verifyToken, async (req, res) => {
     const cabecera = getCabecera(req);
     if (!["admin", "admin-central", "auditor"].includes(cabecera.rol) || !tieneAreaCoseguro(cabecera)) return res.status(401).json("No autorizado");
     if (!Array.isArray(req.body.ids) || req.body.ids.length === 0) return res.status(400).json("No se indicaron solicitudes");
-    const ids = normalizarListaIdsPositivos(req.body.ids);
+    const ids = normalizarListaIdsPositivos(req.body.ids, { maximoItems: MAX_SOLICITUDES_TESORERIA });
     const estadoNuevo = normalizarIdPositivo(req.body.estado_id);
     if (!ids) return res.status(400).json("La lista de solicitudes contiene IDs inválidos");
     if (estadoNuevo !== ESTADO.PENDIENTE_ACREDITACION) return res.status(400).json("Esta acción solo permite pasar a 'Pendiente de acreditación'");
@@ -4938,6 +5003,7 @@ router.post("/coseguro/estado-masivo", verifyToken, async (req, res) => {
       `UPDATE coseguro_solicitud SET estado_id = ? WHERE id IN (${idsValidos.map(() => "?").join(",")})`,
       [ESTADO.PENDIENTE_ACREDITACION, ...idsValidos]
     );
+    const nombres = new Map();
     for (const solicitud of rows) {
       await registrarHistorial(connection, {
         solicitud_id: solicitud.id,
@@ -4947,7 +5013,7 @@ router.post("/coseguro/estado-masivo", verifyToken, async (req, res) => {
         estado_anterior_id: solicitud.estado_id,
         estado_nuevo_id: ESTADO.PENDIENTE_ACREDITACION,
       });
-      await notificarCambioEstadoAfiliado(connection, solicitud, solicitud.estado_id, ESTADO.PENDIENTE_ACREDITACION, null);
+      await notificarCambioEstadoAfiliado(connection, solicitud, solicitud.estado_id, ESTADO.PENDIENTE_ACREDITACION, null, nombres);
     }
     await connection.commit();
     res.status(200).json({ success: true, message: `${idsValidos.length} solicitudes pasaron a "Pendiente de acreditación"`, ids: idsValidos });
