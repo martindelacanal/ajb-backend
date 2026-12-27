@@ -25,6 +25,7 @@ class Nodo {
   removeChild(n) { this.childNodes.splice(this.childNodes.indexOf(n), 1); }
   setAttribute(k, v) { this[k] = String(v); }
   addEventListener(k, fn) { (this.eventos[k] ||= []).push(fn); }
+  removeEventListener(k, fn) { this.eventos[k] = (this.eventos[k] || []).filter(f => f !== fn); }
   focus() {}
   get texto() { return [this.textContent, ...this.childNodes.map(n => n.texto)].filter(Boolean).join(" "); }
   buscar(tag) { return this.childNodes.flatMap(n => n.tag === tag ? [n] : n.buscar(tag)); }

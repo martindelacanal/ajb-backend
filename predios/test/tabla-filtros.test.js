@@ -2,6 +2,7 @@
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
+const { setTimeout: esperar } = require("node:timers/promises");
 const fs = require("node:fs");
 const path = require("node:path");
 const vm = require("node:vm");
@@ -35,7 +36,7 @@ function pantalla(history) {
     addEventListener(k, fn) { (this.events[k] ||= []).push(fn); }
     removeEventListener(k, fn) { this.events[k] = (this.events[k] || []).filter(f => f !== fn); }
     dispatchEvent(ev) {
-      for (let n = this; n; n = ev.bubbles && n.parentNode) n.disparar(ev.type, this);
+      for (let n = this; n; n = ev.bubbles && n.parentNode) n.disparar(ev.type, this, ev);
     }
     contains(n) { return n === this || this.hijos.some(x => x instanceof Nodo && x.contains(n)); }
     querySelectorAll(selector) {
@@ -45,7 +46,12 @@ function pantalla(history) {
       return this.hijos.flatMap(n => n instanceof Nodo ? (coincide(n) ? [n] : []).concat(n.querySelectorAll(selector)) : []);
     }
     querySelector(s) { return this.querySelectorAll(s)[0] || null; }
-    disparar(tipo, target = this) { for (const fn of this.events[tipo] || []) fn({ target, preventDefault() {}, key: tipo === "keydown" ? "Enter" : undefined }); }
+    disparar(tipo, target = this, ev = {}) {
+      for (const fn of this.events[tipo] || []) fn({
+        target, preventDefault() {}, stopPropagation() {}, key: tipo === "keydown" ? ev.key || "Enter" : undefined,
+        data: ev.data, inputType: ev.inputType, timeStamp: ev.timeStamp, clipboardData: ev.clipboardData,
+      });
+    }
   }
   function h(nombre, attrs, ...hijos) {
     const partes = nombre.split(/(?=[.#])/);
@@ -290,7 +296,7 @@ test("Gestión y Solicitudes permiten traspasos directos sólo entre bocas asign
   assert.ok(ventana.contenido.querySelector(".check"), "Administración conserva la baja automática");
 });
 
-async function gestionConProductos(t, rol, lectura = "7791813444411") {
+async function gestionConProductos(t, rol, lectura = "7791813444411", predio = "MIRAMAR") {
   const db = crearSqlite(":memory:", { predioId: 1 });
   t.after(() => db.cerrar());
   asegurarEsquema(db);
@@ -311,8 +317,9 @@ async function gestionConProductos(t, rol, lectura = "7791813444411") {
   const { P, documento } = pantalla();
   const salidas = [];
   const s = { id, codigo, db, P, insumo: insumo.id, aperturas: [], salir: () => salidas.splice(0).forEach(fn => fn()) };
+  t.after(s.salir);
   let abrir;
-  P.estado = { sesion: { usuario: ctx.usuario } };
+  P.estado = { sesion: { usuario: ctx.usuario, predio: { codigo: predio } } };
   P.esAdmin = () => rol === "ADMIN";
   P.esSupervisor = () => rol === "SUPERVISOR";
   P.alSalir = fn => salidas.push(fn);
@@ -327,7 +334,9 @@ async function gestionConProductos(t, rol, lectura = "7791813444411") {
     const url = new URL(ruta, "http://fixture");
     return api.ejecutar({ ...ctx, query: Object.fromEntries(url.searchParams) }, "GET", url.pathname);
   };
-  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "../public/js/pantallas/gestion.js"), "utf8"), { window: { P }, document: documento });
+  vm.runInNewContext(fs.readFileSync(path.join(__dirname, "../public/js/pantallas/gestion.js"), "utf8"), {
+    window: { P }, document: documento, setTimeout, clearTimeout,
+  });
   P.formProducto = (base, guardar, eliminar, reanudar, serie, vigente) => {
     s.editar = base.id;
     s.eliminar = eliminar;
@@ -337,35 +346,48 @@ async function gestionConProductos(t, rol, lectura = "7791813444411") {
     });
   };
   const pagina = P.h("div");
+  documento.appendChild(documento.body);
   documento.body.appendChild(pagina);
   abrir(pagina);
   await resolver();
   const buscar = pagina.querySelector(".tabla-buscar").querySelector("input");
   let reloj = 0;
-  // El lector emite teclas normales. El Enter sólo llega a la fila o al
-  // buscador si el manejador del documento no interceptó la ráfaga.
-  async function teclear(texto, campo = buscar, ritmo = 8) {
+  function insertar(campo, data) {
+    campo.value += data;
+    campo.dispatchEvent({ type: "input", bubbles: true, data, inputType: "insertText", timeStamp: reloj });
+  }
+  // El terminador sólo llega al control si el documento no interceptó la ráfaga.
+  function tecla(key, campo, ritmo) {
+    reloj += ritmo;
+    let frenada = false, cancelada = false;
+    const ev = { target: campo, key, timeStamp: reloj, preventDefault() { cancelada = true; }, stopPropagation() { frenada = true; } };
+    for (const fn of documento.events.keydown || []) fn(ev);
+    if (!frenada) campo.disparar("keydown", campo, ev);
+    if (!cancelada && key.length === 1 && campo.tag === "input") insertar(campo, key);
+  }
+  async function teclear(texto, campo = buscar, ritmo = 8, terminador = "Enter") {
     documento.activeElement = campo;
     reloj += 1000;
-    for (const key of [...texto, "Enter"]) {
-      reloj += ritmo;
-      let frenada = false;
-      const ev = { target: campo, key, timeStamp: reloj, preventDefault() {}, stopPropagation() { frenada = true; } };
-      for (const fn of documento.events.keydown || []) fn(ev);
-      if (frenada) continue;
-      if (key === "Enter") campo.disparar("keydown");
-      else if (campo.tag === "input") { campo.value += key; campo.dispatchEvent(new Event("input", { bubbles: true })); }
-    }
+    for (const key of texto) tecla(key, campo, ritmo);
+    if (terminador) tecla(terminador, campo, ritmo);
     await resolver();
   }
-  return Object.assign(s, { pagina, buscar, teclear });
+  async function enBloque(texto, conEnter) {
+    documento.activeElement = buscar;
+    reloj += 1000;
+    insertar(buscar, texto);
+    if (conEnter) tecla("Enter", buscar, 8);
+    await resolver();
+  }
+  return Object.assign(s, { pagina, buscar, teclear, enBloque, documento });
 }
 
 // La búsqueda manual debe seguir ofreciendo la ficha editable desde la fila.
 async function buscarEnGestion(t, rol, lectura = "7791813444411") {
   const s = await gestionConProductos(t, rol, lectura);
   const { pagina } = s;
-  await s.teclear(lectura, s.buscar, 170);
+  await s.teclear(lectura, s.buscar, 170, null);
+  await esperar(460);
   if (pagina.querySelector(".tabla-vacia")) return s;
   const filas = pagina.querySelector("tbody").querySelectorAll("tr");
   assert.equal(filas.length, 1);
@@ -393,6 +415,82 @@ test("el lector de Gestión abre directamente la ficha editable y conserva la b�
     assert.deepEqual(s.aperturas, [s.id, s.id], "el Enter no activa la fila que tenía el foco");
     assert.equal(s.buscar.value, "Paquete");
   }
+});
+
+for (const rol of ["SUPERVISOR", "ADMIN"]) {
+  test(`Gestión de Miramar admite lectores lentos, Tab y códigos internos para ${rol}`, async t => {
+    const s = await gestionConProductos(t, rol);
+    await s.teclear("7791813444411", s.pagina, 65);
+    assert.deepEqual(s.aperturas, [s.id], "el lector lento también se reconoce sin foco en el buscador");
+    await s.teclear(s.codigo, s.buscar, 8, "Tab");
+    assert.deepEqual(s.aperturas, [s.id, s.id]);
+    await s.db.run("UPDATE predio_producto SET codigo='0073' WHERE id=?", [s.insumo]);
+    await s.teclear("0073", s.pagina);
+    assert.deepEqual(s.aperturas, [s.id, s.id, s.insumo]);
+    s.buscar.value = "";
+    await s.teclear("7791813444411", s.buscar, 170);
+    assert.deepEqual(s.aperturas, [s.id, s.id, s.insumo, s.id], "Enter confirma el código completo aunque se haya escrito despacio");
+  });
+
+  test(`Gestión abre una sola ficha por lectura sin terminador o en bloque para ${rol}`, async t => {
+    const casos = [
+      ["sin sufijo sobre el buscador", s => s.teclear(s.codigo, s.buscar, 8, null)],
+      ["sin sufijo fuera del buscador", s => s.teclear("7791813444411", s.pagina, 8, null)],
+      ["código completo en un solo input", s => s.enBloque("7791813444411", false)],
+      ["código completo en un input seguido de Enter", s => s.enBloque("7791813444411", true)],
+      ["pegado sin teclas", s => {
+        s.documento.activeElement = s.buscar;
+        s.buscar.dispatchEvent({ type: "paste", bubbles: true, clipboardData: { getData: () => "7791813444411\r\n" } });
+      }],
+      ["lector sin foco que pega el código", s => {
+        s.documento.activeElement = s.documento.body;
+        s.documento.body.dispatchEvent({ type: "paste", bubbles: true, clipboardData: { getData: () => "7791813444411" } });
+      }],
+      ["eventos input individuales sin keydown", s => {
+        s.documento.activeElement = s.buscar;
+        for (const data of "7791813444411") {
+          s.buscar.value += data;
+          s.buscar.dispatchEvent({ type: "input", bubbles: true, data, inputType: "insertText" });
+        }
+      }],
+      ["lector que sólo actualiza el valor del buscador", s => {
+        s.documento.activeElement = s.buscar;
+        s.buscar.value = "7791813444411";
+        s.buscar.dispatchEvent(new Event("input", { bubbles: true }));
+      }],
+    ];
+    await Promise.all(casos.map(async ([nombre, leer]) => {
+      const s = await gestionConProductos(t, rol);
+      await leer(s);
+      await esperar(460);
+      assert.deepEqual(s.aperturas, [s.id], nombre);
+    }));
+  });
+}
+
+test("la lectura sin terminador de Gestión se limita a Miramar", async t => {
+  const s = await gestionConProductos(t, "ADMIN", "7791813444411", "PARADOR");
+  await s.teclear(s.codigo, s.buscar, 8, null);
+  await esperar(460);
+  assert.deepEqual(s.aperturas, []);
+  assert.equal(s.buscar.value, s.codigo);
+  await s.teclear(s.codigo, s.pagina);
+  assert.deepEqual(s.aperturas, [s.id]);
+});
+
+test("Gestión cancela una ráfaga sin sufijo si hay otra interacción o se abandona la pantalla", async t => {
+  const casos = [
+    ["clic", s => s.pagina.dispatchEvent({ type: "click", bubbles: true })],
+    ["navegación por teclado", s => s.teclear("", s.buscar, 8, "ArrowLeft")],
+    ["salir de Gestión", s => s.salir()],
+  ];
+  await Promise.all(casos.map(async ([nombre, cancelar]) => {
+    const s = await gestionConProductos(t, "SUPERVISOR");
+    await s.teclear(s.codigo, s.buscar, 8, null);
+    await cancelar(s);
+    await esperar(460);
+    assert.deepEqual(s.aperturas, [], nombre);
+  }));
 });
 
 test("el lector de Gestión deja en la tabla las lecturas dudosas, inexistentes, repetidas o dadas de baja", async t => {

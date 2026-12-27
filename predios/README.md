@@ -243,12 +243,14 @@ Comprobar el acuse de la orden y comparar cantidades y huellas con la réplica.
 
 ## Lectores de códigos y stock en ventas
 
-- En **Gestión → Productos y stock general**, escaneá con un lector que envíe Enter.
-  Si hay una única coincidencia exacta y activa, se abre la ficha aunque el cursor
-  esté fuera del buscador. La búsqueda manual y los códigos dudosos muestran el listado.
-  En Miramar también se puede escanear desde las otras solapas de Gestión con el
-  cursor fuera de sus campos de búsqueda. En la ficha, **Compras** muestra el historial
-  de ese artículo.
+- En **Gestión → Productos y stock general**, al escanear con un lector que envía Enter
+  se abre la ficha si hay una única coincidencia exacta y activa.
+  En Miramar también se reconocen lecturas numéricas con Tab o sin tecla final,
+  incluso con el cursor fuera del buscador. También podés pegar el código en el
+  buscador o escribirlo y pulsar Enter. Para filtrar a mano, escribí sin pulsar Enter.
+  Los códigos dudosos quedan en el listado para revisarlos.
+  En las otras solapas de Gestión de Miramar, escaneá con el cursor fuera de sus
+  campos de búsqueda. En la ficha, **Compras** muestra el historial de ese artículo.
   Cerrá la ficha para leer otro artículo. Dentro de la ficha se puede escanear en
   **Código de barras** y en **Insumo base**.
 - En **Gestión → Productos y stock general**, Administración y Supervisión pueden

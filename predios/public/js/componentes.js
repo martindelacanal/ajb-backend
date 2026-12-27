@@ -252,8 +252,10 @@
   //   a propósito (en un importe o una cantidad, no). lectura.deshacer(): el campo vuelve a lo que tenía.
   // Devuelve la función para dejar de escuchar.
   var LECTOR = { minimo: 5, pausa: 100, promedio: 50, silencio: 600 };
-  P.lectorCodigos = function (alLeer) {
+  var LECTOR_GESTION = { pausa: 200, promedio: 110, fin: 350 };
+  P.lectorCodigos = function (alLeer, gestion) {
     var codigo = "", valido = false, desde = 0, ultima = -Infinity, lectura = null;
+    var espera, bloque = false, restaurando = false;
     function empezar() {
       var campo = document.activeElement;
       var antes = !campo ? null : campo.capturarCombo ? campo.capturarCombo() : typeof campo.value === "string" ? campo.value : null;
@@ -266,23 +268,73 @@
           if (campo.deshacerCombo) campo.deshacerCombo(antes);
           else if (campo.value !== antes) {
             campo.value = antes;
-            campo.dispatchEvent(new Event("input", { bubbles: true }));
+            restaurando = true;
+            try { campo.dispatchEvent(new Event("input", { bubbles: true })); }
+            finally { restaurando = false; }
           }
         },
       };
     }
+    // En Gestión, algunos lectores envían Tab, otros no agregan ninguna tecla
+    // y otros insertan el código en un solo evento. Caja mantiene su criterio.
+    function cancelar() {
+      if (espera) clearTimeout(espera);
+      codigo = ""; valido = bloque = false; ultima = -Infinity; lectura = null;
+    }
+    function entregar(ev) {
+      var leido = codigo.trim(), origen = lectura;
+      cancelar();
+      if (alLeer(leido, origen) === true && ev) { ev.preventDefault(); ev.stopPropagation(); }
+    }
+    function rafagaNumerica() {
+      return valido && /^\d{2,}$/.test(codigo) &&
+        (ultima - desde) / (codigo.length - 1) <= (codigo.length < LECTOR.minimo ? LECTOR.promedio : LECTOR_GESTION.promedio);
+    }
+    function esperarFin() {
+      clearTimeout(espera);
+      espera = setTimeout(function () {
+        if (!P.hayVentana() && document.activeElement === lectura.campo) entregar();
+        else cancelar();
+      }, LECTOR_GESTION.fin);
+    }
+    function recibirBloque(texto) {
+      cancelar();
+      if (!/^\d{2,60}$/.test(texto)) return false;
+      codigo = texto; bloque = true; lectura = empezar();
+      esperarFin();
+      return true;
+    }
+    function pegar(ev) {
+      if (P.hayVentana() || !ev.clipboardData || (ev.target !== document.body && !gestion.esBuscador(ev.target))) return;
+      if (recibirBloque(ev.clipboardData.getData("text/plain").trim())) ev.preventDefault();
+    }
+    function entrada(ev) {
+      if (restaurando || P.hayVentana() || !gestion.esBuscador(ev.target) || ev.isComposing) return;
+      if (ev.inputType && !ev.inputType.startsWith("insert")) { cancelar(); return; }
+      // Algunos lectores sólo generan eventos input. Si ya seguimos las teclas,
+      // no contar la misma lectura dos veces ni perder el texto anterior.
+      var insercion = ev.data && ev.data.length > 1;
+      if (!insercion && lectura && !bloque && codigo) return;
+      recibirBloque(String(insercion ? ev.data : ev.target.value).trim());
+    }
     function tecla(ev) {
       if (!ev.key || ev.key === "Shift") return; // Shift: mayúsculas dentro del código.
       var ahora = Number(ev.timeStamp);
-      var seguida = ahora - ultima <= LECTOR.pausa;
+      var flexible = gestion && !P.hayVentana();
+      var seguida = ahora - ultima <= (flexible ? LECTOR_GESTION.pausa : LECTOR.pausa);
       var simple = !ev.repeat && !ev.ctrlKey && !ev.altKey && !ev.metaKey;
-      if (ev.key === "Enter") {
+      if (gestion) clearTimeout(espera);
+      if (ev.key === "Enter" || (flexible && ev.key === "Tab")) {
         var leido = codigo.trim();
-        var esLector = seguida && simple && valido && leido.length >= LECTOR.minimo && (ahora - desde) / codigo.length <= LECTOR.promedio;
-        ultima = -Infinity;
-        if (esLector && alLeer(leido, lectura) === true) { ev.preventDefault(); ev.stopPropagation(); }
+        var esLector = seguida && valido && leido.length >= LECTOR.minimo && (ahora - desde) / codigo.length <= LECTOR.promedio;
+        if (simple && (esLector || (flexible && (bloque || (seguida && rafagaNumerica()))))) entregar(ev);
+        else if (flexible && simple && ev.key === "Enter" && gestion.esBuscador(ev.target) && /^\d{1,60}$/.test(ev.target.value.trim())) {
+          // En el buscador se puede confirmar también una lectura lenta o un código escrito a mano.
+          codigo = ev.target.value.trim(); lectura = empezar(); entregar(ev);
+        } else cancelar();
         return;
       }
+      if (bloque) cancelar();
       if (!seguida) {
         // Si hace un instante venía otra ráfaga, es un código que llegó cortado: no se toma la mitad.
         valido = !(codigo.length >= 3 && (ultima - desde) / (codigo.length - 1) <= LECTOR.promedio && ahora - ultima < LECTOR.silencio);
@@ -291,14 +343,28 @@
       ultima = ahora;
       if (simple && ev.key.length === 1) codigo += ev.key;
       else valido = false;
+      if (flexible && rafagaNumerica()) esperarFin();
     }
     document.addEventListener("keydown", tecla, true);
-    return function () { document.removeEventListener("keydown", tecla, true); };
+    if (gestion) {
+      document.addEventListener("paste", pegar);
+      gestion.zona.addEventListener("input", entrada);
+      document.addEventListener("click", cancelar, true);
+    }
+    return function () {
+      cancelar();
+      document.removeEventListener("keydown", tecla, true);
+      if (gestion) {
+        document.removeEventListener("paste", pegar);
+        gestion.zona.removeEventListener("input", entrada);
+        document.removeEventListener("click", cancelar, true);
+      }
+    };
   };
 
   // Gestión y Compras usan la misma resolución de códigos literales, importados y de balanza.
   // Una segunda lectura, una interacción manual o salir de la página invalida la respuesta anterior.
-  P.lectorProductosListado = function (zona, admitir, resolver) {
+  P.lectorProductosListado = function (zona, admitir, resolver, gestion) {
     var pedido = 0;
     function descartar() { pedido++; }
     function siguiente() {
@@ -326,7 +392,7 @@
         if (vigente()) resolver(filas.filter(function (p) { return p.exacto === true; }), leido);
       }).catch(function (e) { if (vigente()) P.error(e); });
       return true;
-    });
+    }, gestion);
     P.alSalir(function () { descartar(); dejarDeLeer(); });
     return siguiente;
   };

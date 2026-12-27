@@ -542,6 +542,7 @@
 
   function prepararLectorGestion(c, tabla) {
     function recargar() { if (tabla) tabla.recargar(); }
+    var miramar = (P.predioCodigo || P.estado.sesion?.predio?.codigo) === "MIRAMAR";
     var siguiente = P.lectorProductosListado(c, function (lectura) {
       // Las búsquedas de DNI, proveedor o boca conservan lo que recibe su propio campo.
       return !!tabla || !lectura.admiteTexto;
@@ -553,6 +554,10 @@
       if (tabla) tabla.fijarBusqueda(leido);
       else P.aviso("No hay una coincidencia única. Revisá el código en Productos y stock general.", "info");
       if (tabla && exactas.length > 1) P.aviso("Varios productos tienen ese código. Elegí la ficha de la lista.", "info");
+      if (tabla && miramar && !exactas.length) P.aviso("No se pudo identificar un producto activo con certeza. Revisá el código y la lista.", "info");
+    }, miramar && {
+      zona: c,
+      esBuscador: function (campo) { return !!tabla && campo && campo.type === "search" && tabla.el.contains(campo); },
     });
     function abrirProducto(base, escaneo) {
       var vigente = siguiente();
