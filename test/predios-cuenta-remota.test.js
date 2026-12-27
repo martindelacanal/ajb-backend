@@ -92,7 +92,7 @@ test("Seguridad inicia sesión con alcance de predio y no puede ejecutar ni enco
   }
 });
 
-test("Supervisión de Miramar sólo puede encolar traspasos entre bocas asignadas y sin baja automática", async t => {
+test("Supervisión de Miramar sólo puede encolar traspasos entre bocas asignadas, también con baja automática", async t => {
   const s = await escenario(t);
   await s.db.run("UPDATE predio_usuario SET rol='SUPERVISOR' WHERE predio_id=1 AND id=7");
   await s.db.run("INSERT INTO predio_boca(predio_id,id,nombre,activo,es_destino) VALUES(1,2,'Destino',1,1)");
@@ -103,16 +103,41 @@ test("Supervisión de Miramar sólo puede encolar traspasos entre bocas asignada
   });
   assert.equal((await enviar()).status, 403);
   assert.equal((await enviar({ boca_origen_id: 2, boca_destino_id: 1 })).status, 403);
-  await s.db.run("INSERT INTO predio_usuario_boca(predio_id,id,usuario_id,boca_id) VALUES(1,2,7,2)");
   assert.equal((await enviar({ baja_automatica: true })).status, 403);
   assert.equal((await s.db.get("SELECT COUNT(*) n FROM predio_comando")).n, 0);
+  await s.db.run("INSERT INTO predio_usuario_boca(predio_id,id,usuario_id,boca_id) VALUES(1,2,7,2)");
   assert.equal((await enviar()).status, 202);
   const orden = await s.db.get("SELECT ruta, actor FROM predio_comando");
   assert.equal(orden.ruta, "/traspasos");
   assert.equal(JSON.parse(orden.actor).predio_usuario_id, 7);
+  assert.equal((await enviar({ baja_automatica: true })).status, 202);
+  const baja = await s.db.get("SELECT actor, cuerpo FROM predio_comando ORDER BY id DESC LIMIT 1");
+  assert.equal(JSON.parse(baja.actor).capacidad, "envios-lote-v1");
+  assert.equal(JSON.parse(baja.cuerpo).baja_automatica, true);
   await s.db.run("DELETE FROM predio_usuario_boca WHERE predio_id=1 AND usuario_id=7 AND boca_id=1");
   assert.equal((await enviar()).status, 403);
-  assert.equal((await s.db.get("SELECT COUNT(*) n FROM predio_comando")).n, 1);
+  assert.equal((await s.db.get("SELECT COUNT(*) n FROM predio_comando")).n, 2);
+});
+
+test("el origen cancela y el destino recibe según las bocas de la réplica, aunque se altere el cuerpo", async t => {
+  const s = await escenario(t);
+  s.db.exec(`UPDATE predio_usuario SET rol='SUPERVISOR' WHERE predio_id=1 AND id=7;
+    INSERT INTO predio_boca(predio_id,id,nombre,activo,es_destino) VALUES(1,2,'Destino',1,1);
+    INSERT INTO predio_usuario_boca(predio_id,id,usuario_id,boca_id) VALUES(1,1,7,1);
+    INSERT INTO predio_solicitud(predio_id,id,lote,producto_id,cantidad,boca_origen_id,boca_destino_id,estado,fecha_solicitud)
+      VALUES(1,10,10,3,1,1,2,'DESPACHADA','2026-12-20 12:00:00')`);
+  const { token } = await ingresar(s);
+  const enviar = accion => pedir(s, token, "/app/MIRAMAR/api/envios/10/" + accion, {
+    confirmar: true, motivo: "Revisión", lineas: [{ id: 10, boca_origen_id: 2, boca_destino_id: 1 }],
+  });
+  assert.equal((await enviar("recibir")).status, 403);
+  assert.equal((await enviar("cancelar")).status, 202);
+  await s.db.run("UPDATE predio_usuario_boca SET boca_id=2 WHERE predio_id=1 AND usuario_id=7");
+  assert.equal((await enviar("cancelar")).status, 403);
+  assert.equal((await enviar("recibir")).status, 202);
+  const ordenes = await s.db.all("SELECT ruta, actor FROM predio_comando ORDER BY id");
+  assert.deepEqual(ordenes.map(o => o.ruta), ["/envios/10/cancelar", "/envios/10/recibir"]);
+  assert.ok(ordenes.every(o => JSON.parse(o.actor).capacidad === "envios-lote-v1"));
 });
 
 test("Supervisión remota conserva su rol y las órdenes esperan un agente compatible", async t => {
@@ -223,6 +248,10 @@ test("los comandos de anulación, caja y liquidación esperan una notebook con l
     ["/caja/cierres/12/anular", { modo: "CONTAR", motivo: "Contó mal", efectivo_contado: 100, revision: "abc" }, "cierre-anular-v1"],
     ["/caja/cierres/12/definitivo", { recibido_ventas: 100 }, "caja-temporal-v1"],
     ["/envios", {}, "envios-almacen-v1"],
+    ["/envios", { baja_automatica: true }, "envios-lote-v1"],
+    ["/traspasos", { lineas: [{ baja_automatica: false }] }, "envios-lote-v1"],
+    ["/envios/10/recibir", {}, "envios-lote-v1"],
+    ["/envios/10/cancelar", {}, "envios-lote-v1"],
     ["/usuarios", { rol: "CAJERO", puede_enviar_mercaderia: true }, "envios-almacen-v1"],
     ["/usuarios", { rol: "CAJERO", puede_enviar_mercaderia: false }, "envios-almacen-v1"],
     // Sin esos datos, la misma pantalla no espera a la versión nueva.
@@ -304,6 +333,7 @@ test("el paquete de pendrive nunca lleva actores PREDIO, incluso si incluye una 
   s.db.conexion.prepare("INSERT INTO predio_comando(predio_id,tipo,metodo,ruta,actor) VALUES(1,'API','POST','/ventas/1/nota',?)").run(JSON.stringify({ general_id: 7, capacidad: "recepcion-boca-v1" }));
   s.db.conexion.prepare("INSERT INTO predio_comando(predio_id,tipo,metodo,ruta,actor) VALUES(1,'API','POST','/caja/cierres/12/anular',?)").run(JSON.stringify({ general_id: 7, capacidad: "cierre-anular-v1" }));
   s.db.conexion.prepare("INSERT INTO predio_comando(predio_id,tipo,metodo,ruta,actor) VALUES(1,'API','PUT','/usuarios/3',?)").run(JSON.stringify({ general_id: 7, capacidad: "envios-almacen-v1" }));
+  s.db.conexion.prepare("INSERT INTO predio_comando(predio_id,tipo,metodo,ruta,actor) VALUES(1,'API','POST','/envios/5/recibir',?)").run(JSON.stringify({ general_id: 7, capacidad: "envios-lote-v1" }));
   t.mock.method(C, "armarMaestros", async (_db, _predio, opciones) => {
     assert.equal(opciones.admiteSalidas, false);
     return {};
@@ -323,6 +353,7 @@ test("el paquete de pendrive nunca lleva actores PREDIO, incluso si incluye una 
     assert.deepEqual(paquete.comandos_recepcion_boca.map(c => c.ruta), ["/ventas/1/nota"]);
     assert.deepEqual(paquete.comandos_cierre_anular.map(c => c.ruta), ["/caja/cierres/12/anular"]);
     assert.deepEqual(paquete.comandos_envios.map(c => c.ruta), ["/usuarios/3"]);
+    assert.deepEqual(paquete.comandos_envios_lote.map(c => c.ruta), ["/envios/5/recibir"]);
     assert.equal(paquete.comandos.length, 1); assert.equal(paquete.comandos[0].actor.general_id, 7);
     assert.equal(paquete.comandos.some(c => c.actor.tipo === "PREDIO"), false);
     assert.equal(!!paquete.codigo, conCodigo === "1");

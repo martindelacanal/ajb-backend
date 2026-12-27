@@ -97,6 +97,7 @@ async function pantalla(t, { nuevo = false, producto = {}, fechas, base = {}, en
   const numero = new Intl.NumberFormat("es-AR", { maximumFractionDigits: 3 });
   const P = {
     h,
+    puedeVerComprasPorProducto: () => true,
     ruta: { registrar() {} },
     f: {
       costo: nucleo.f.costo,

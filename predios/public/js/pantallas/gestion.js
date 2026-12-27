@@ -37,6 +37,9 @@
     c.appendChild(h("nav.solapas", { "aria-label": "Secciones de gestión" }, solapas.map(function (s) {
       return h("a.solapa", { href: "#" + s.ruta, "aria-current": actual === s.ruta ? "page" : null }, s.texto);
     })));
+    if (actual !== "/gestion/productos" && (P.predioCodigo || P.estado.sesion?.predio?.codigo) === "MIRAMAR") {
+      prepararLectorGestion(c);
+    }
   };
 
   P.ruta.registrar(/^\/gestion$/, function () { P.ruta.ir("/gestion/productos"); }, { cajas: true });
@@ -387,6 +390,14 @@
         stockLista.hidden = v !== "stock";
         precios.hidden = v !== "precios";
         panelBocas.hidden = v !== "bocas";
+        if (compras) {
+          compras.hidden = v !== "compras";
+          if (!compras.hidden && !compras.firstChild) {
+            compras.appendChild(h("p.texto-3", { style: { marginTop: 0 } }, P.esAdmin() ? "Compras confirmadas" :
+              "Compras confirmadas. Podés abrir los comprobantes de las bocas que atendés."));
+            compras.appendChild(P.comprasDelProducto(p).el);
+          }
+        }
         solapa.fijar(v);
       }
       if (detalle) {
@@ -402,14 +413,20 @@
           return h("li", h("div", h("strong", P.f.fechaHora(x.fecha)), h("div.texto-3.chico", origen + (x.boca ? " · " + x.boca : " · General") + (actor ? " · " + actor : ""))),
             h("div", { style: { textAlign: "right" } }, h("div", "Compra " + P.f.costo(x.precio_compra) + " · " + P.f.pct(x.margen)), h("strong", "Venta " + P.f.pesos(x.precio_venta))));
         }));
-        var solapa = P.segmentado([{ valor: "datos", texto: "Datos" }, { valor: "stock", texto: "Stock por boca" },
-          { valor: "bocas", texto: "Precios por boca" }, { valor: "precios", texto: "Historial de precios" }], "datos", mostrarPanel);
+        var paneles = [{ valor: "datos", texto: "Datos" }, { valor: "stock", texto: "Stock por boca" },
+          { valor: "bocas", texto: "Precios por boca" }, { valor: "precios", texto: "Historial de precios" }];
+        var compras = null;
+        if (P.puedeVerComprasPorProducto()) {
+          paneles.push({ valor: "compras", texto: "Compras" });
+          compras = h("div", { hidden: true });
+        }
+        var solapa = P.segmentado(paneles, "datos", mostrarPanel);
         stockLista.hidden = true;
         precios.hidden = true;
         panelBocas.hidden = true;
         var creacion = P.f.fechaHora(p.fecha_creacion);
         var modificacion = P.f.fechaHora(p.fecha_modificacion);
-        contenido = h("div.columna", solapa, formulario, stockLista, panelBocas, precios,
+        contenido = h("div.columna", solapa, formulario, stockLista, panelBocas, precios, compras,
           h("p.texto-3.chico", { style: { margin: 0 } }, "Creado el " + (creacion || "—") + (modificacion && modificacion !== creacion ? " · Modificado el " + modificacion : "")));
       } else {
         desplegableBocas = h("details.precios-nuevo", h("summary", "Precios por boca"), panelBocas);
@@ -523,23 +540,38 @@
   function stockAlmacenDe(detalle) { var fila = almacenDe(detalle); return fila ? Number(fila.cantidad) : 0; }
   function nombreAlmacenDe(detalle) { var fila = almacenDe(detalle); return fila ? fila.boca : "la boca que recibe las compras"; }
 
-  P.ruta.registrar(/^\/gestion\/productos$/, function (c) {
-    P.solapasGestion(c, "/gestion/productos");
-    function recargar() { tabla.recargar(); }
-    var pedido = 0;
-    function descartarLectura() { pedido++; }
+  function prepararLectorGestion(c, tabla) {
+    function recargar() { if (tabla) tabla.recargar(); }
+    var siguiente = P.lectorProductosListado(c, function (lectura) {
+      // Las búsquedas de DNI, proveedor o boca conservan lo que recibe su propio campo.
+      return !!tabla || !lectura.admiteTexto;
+    }, function (exactas, leido) {
+      if (exactas.length === 1) {
+        abrirProducto({ id: exactas[0].id }, { leido: leido, codigo: exactas[0].codigo });
+        return;
+      }
+      if (tabla) tabla.fijarBusqueda(leido);
+      else P.aviso("No hay una coincidencia única. Revisá el código en Productos y stock general.", "info");
+      if (tabla && exactas.length > 1) P.aviso("Varios productos tienen ese código. Elegí la ficha de la lista.", "info");
+    });
     function abrirProducto(base, escaneo) {
-      var actual = ++pedido;
+      var vigente = siguiente();
       return P.formProducto(base, recargar, base.id && P.esAdmin() ? recargar : null, { id: "gestion-producto", datos: base }, true, function (datos) {
-        if (actual !== pedido || P.hayVentana()) return false;
+        if (!vigente()) return false;
         if (escaneo && (datos.producto.codigo !== escaneo.codigo || !Number(datos.producto.activo))) {
-          tabla.fijarBusqueda(escaneo.leido);
+          if (tabla) tabla.fijarBusqueda(escaneo.leido);
           P.aviso("La ficha cambió. Revisá el código antes de editar el producto.", "info");
           return false;
         }
         return true;
       });
     }
+    P.continuidad.registrarVentana("gestion-producto", abrirProducto);
+    return abrirProducto;
+  }
+
+  P.ruta.registrar(/^\/gestion\/productos$/, function (c) {
+    P.solapasGestion(c, "/gestion/productos");
     var tabla = P.tabla({
       listado: "productos",
       alClickFila: function (f) { abrirProducto({ id: f.id }); },
@@ -551,7 +583,7 @@
             h("br"), "El último dígito leído no coincide con el de control. Revisá el envase antes de cambiar la ficha."),
           P.btn("Revisar producto", { tipo: "secundario", icono: "buscar", onclick: function () { abrirProducto({ id: p.id }); } }));
       },
-      placeholderBuscar: "Nombre o código",
+      placeholderBuscar: "Escaneá para abrir la ficha o buscá por nombre o código",
       seleccion: P.esAdmin() ? seleccionEliminar("productos") : null,
       celdas: {
         nombre: P.esAdmin() ? null : function (nombre, f) {
@@ -586,38 +618,7 @@
       } })),
       h("div.gestion-accion-nueva", P.btn("Nuevo producto", { tipo: "primario", icono: "mas", onclick: function () { abrirProducto({}); } }))));
     c.appendChild(tabla.el);
-    // La lectura es independiente de la página, los filtros y el texto previo.
-    // Sólo el servidor sabe si es un código literal, importado o de balanza.
-    tabla.el.addEventListener("input", descartarLectura);
-    tabla.el.addEventListener("click", descartarLectura, true);
-    var dejarDeLeer = P.lectorCodigos(function (leido, lectura) {
-      if (P.hayVentana()) {
-        var abierta = P.ventanasAbiertas().pop();
-        if (!abierta.admiteCodigoProducto || abierta.admiteCodigoProducto(lectura.campo)) return false;
-        lectura.deshacer();
-        P.aviso("Cerrá la ficha antes de escanear otro producto.", "info");
-        return true;
-      }
-      lectura.deshacer();
-      var actual = ++pedido;
-      if (leido.length > 60) {
-        P.aviso("El código leído es demasiado largo. Volvé a escanearlo.", "error");
-        return true;
-      }
-      P.get("/productos/buscar" + P.qs({ q: leido })).then(function (filas) {
-        if (actual !== pedido || P.hayVentana()) return;
-        var exactas = filas.filter(function (p) { return p.exacto === true; });
-        if (exactas.length === 1) {
-          abrirProducto({ id: exactas[0].id }, { leido: leido, codigo: exactas[0].codigo });
-          return;
-        }
-        tabla.fijarBusqueda(leido);
-        if (exactas.length > 1) P.aviso("Varios productos tienen ese código. Elegí la ficha de la lista.", "info");
-      }).catch(function (e) { if (actual === pedido) P.error(e); });
-      return true;
-    });
-    P.alSalir(function () { descartarLectura(); dejarDeLeer(); });
-    P.continuidad.registrarVentana("gestion-producto", abrirProducto);
+    var abrirProducto = prepararLectorGestion(c, tabla);
   }, { cajas: true, titulo: "Productos y stock" });
 
   function subpagina(c, titulo, subtitulo, acciones) {

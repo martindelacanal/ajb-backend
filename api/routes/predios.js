@@ -27,8 +27,8 @@ const U = require("../../predios/lib/util");
 const clavesUsuario = require("../../predios/lib/claves-usuario");
 const apiPredio = require("../../predios/lib/api");
 const sesionPredio = require("../../predios/lib/api/sesion");
-const { exigirTraspasoDirecto } = require("../../predios/lib/api/stock");
-const { puedeGestionarReservas } = require("../../predios/lib/api/comun");
+const { exigirTraspasoDirecto, exigirAccionEnvio } = require("../../predios/lib/api/stock");
+const { puedeGestionarReservas, exigirBoca } = require("../../predios/lib/api/comun");
 const { crearMysql } = require("../../predios/lib/db-mysql");
 const { TIPOS_PERMISO, textoDe } = require("../../predios/lib/listados");
 const { autenticarCuentaPredio, cerrarSesionPredio, esTokenPredio } = require("../security/predios-acceso");
@@ -162,8 +162,14 @@ function prepararOrden(actor, ruta, cuerpo, cuenta) {
   // las cuentas de Supervisión, así que alcanza con esta capacidad.
   if (/^\/caja\/cierres\/\d+\/anular$/.test(ruta)) actor.capacidad = "cierre-anular-v1";
   // Una notebook anterior ignoraría la casilla, incluso al revocar el permiso.
-  if (ruta === "/envios" || (/^\/usuarios(?:\/\d+)?\/?$/.test(ruta) && datos.puede_enviar_mercaderia !== undefined)) {
+  if (/^\/envios\/?$/.test(ruta) || (/^\/usuarios(?:\/\d+)?\/?$/.test(ruta) && datos.puede_enviar_mercaderia !== undefined)) {
     actor.capacidad = "envios-almacen-v1";
+  }
+  // Una notebook anterior omitiría la baja por renglón o la aplicaría a todo el envío.
+  if (/^\/envios\/[^/]+\/(recibir|cancelar)\/?$/.test(ruta) ||
+      (/^\/(envios|traspasos)\/?$/.test(ruta) && (datos.baja_automatica !== undefined ||
+        (Array.isArray(datos.lineas) && datos.lineas.some(l => l?.baja_automatica !== undefined))))) {
+    actor.capacidad = "envios-lote-v1";
   }
   for (const secreto of ["clave", "admin_usuario", "admin_password"]) delete datos[secreto];
   if (ruta === "/sesion/clave") {
@@ -290,10 +296,21 @@ async function ejecutarComoCuentaPredio(res, predio, cuenta, token, { metodo, ru
       await conexion.query("UPDATE predio SET ultima_escritura_central = NOW() WHERE id = ?", [p.id]);
       salida = { resultado, predio: p };
     } else {
-      if (encontrada.ruta.p === "/traspasos" && usuario.rol === "SUPERVISOR") {
+      const operacion = encontrada.ruta.p;
+      if (usuario.rol === "SUPERVISOR" && (operacion === "/traspasos" || operacion.startsWith("/envios"))) {
         const db = crearMysql(conexion, { predioId: p.id });
         const bocas = await sesionPredio.bocasUsuario(db, { pid: p.id }, usuario);
-        exigirTraspasoDirecto({ codigoPredio: p.codigo, usuario: { rol: usuario.rol, bocas } }, cuerpo || {});
+        const ctx = { codigoPredio: p.codigo, usuario: { rol: usuario.rol, bocas } };
+        if (operacion === "/traspasos") exigirTraspasoDirecto(ctx, cuerpo || {});
+        else if (operacion === "/envios") exigirBoca(ctx, cuerpo?.boca_origen_id);
+        else {
+          // La autorización se comprueba con la réplica, nunca con las bocas declaradas
+          // en la selección del cliente. El escritor vuelve a validarla al aplicar la orden.
+          const solicitud = await db.get("SELECT boca_origen_id, boca_destino_id FROM predio_solicitud WHERE predio_id = ? AND id = ?",
+            [p.id, U.id(encontrada.params.id)]);
+          if (!solicitud) throw U.error("No encontramos el envío", 404);
+          exigirAccionEnvio(ctx, solicitud, operacion.endsWith("/cancelar") ? "cancelar" : "recibir");
+        }
       }
       const [revisiones] = await conexion.query("SELECT id FROM predio_auditoria WHERE predio_id = ? AND entidad = 'usuario' AND entidad_id = ? ORDER BY id DESC LIMIT 1 FOR UPDATE", [p.id, usuario.id]);
       const actor = { tipo: "PREDIO", predio_id: Number(p.id), predio_usuario_id: Number(usuario.id), credencial_sha256: U.sha256(usuario.password_hash), cuenta_revision: Number(revisiones[0]?.id || 0) };
@@ -518,6 +535,7 @@ function crearRouterAdmin() {
         comandos_recepcion_boca: serializadas.filter(c => c.actor?.capacidad === "recepcion-boca-v1"),
         comandos_cierre_anular: serializadas.filter(c => c.actor?.capacidad === "cierre-anular-v1"),
         comandos_envios: serializadas.filter(c => c.actor?.capacidad === "envios-almacen-v1"),
+        comandos_envios_lote: serializadas.filter(c => c.actor?.capacidad === "envios-lote-v1"),
       };
       if (req.query.codigo === "1") {
         const paquete = C.paqueteCodigo();
@@ -750,6 +768,7 @@ function crearRouterSync() {
              AND (? = 1 OR COALESCE(JSON_UNQUOTE(JSON_EXTRACT(actor, '$.capacidad')), '') <> 'recepcion-boca-v1')
              AND (? = 1 OR COALESCE(JSON_UNQUOTE(JSON_EXTRACT(actor, '$.capacidad')), '') <> 'cierre-anular-v1')
              AND (? = 1 OR COALESCE(JSON_UNQUOTE(JSON_EXTRACT(actor, '$.capacidad')), '') <> 'envios-almacen-v1')
+             AND (? = 1 OR COALESCE(JSON_UNQUOTE(JSON_EXTRACT(actor, '$.capacidad')), '') <> 'envios-lote-v1')
            ORDER BY id LIMIT 20`, [p.id, capacidades.includes("cuentas-predio-v1") ? 1 : 0,
              capacidades.includes("precios-boca-v1") ? 1 : 0, capacidades.includes("stock-predio-v2") ? 1 : 0,
              capacidades.includes("operacion-predio-v2") ? 1 : 0, capacidades.includes("recepcion-alquileres-v1") ? 1 : 0,
@@ -758,7 +777,8 @@ function crearRouterSync() {
              capacidades.includes("contable-v1") ? 1 : 0,
              capacidades.includes("caja-temporal-v1") ? 1 : 0, capacidades.includes("supervisor-predio-v1") ? 1 : 0,
              capacidades.includes("conteo-balanza-v1") ? 1 : 0, capacidades.includes("recepcion-boca-v1") ? 1 : 0,
-             capacidades.includes("cierre-anular-v1") ? 1 : 0, capacidades.includes("envios-almacen-v1") ? 1 : 0]);
+             capacidades.includes("cierre-anular-v1") ? 1 : 0, capacidades.includes("envios-almacen-v1") ? 1 : 0,
+             capacidades.includes("envios-lote-v1") ? 1 : 0]);
         if (filas.length) {
           await conexion.query(`UPDATE predio_comando SET estado = 'ENTREGADO', entregado_en = NOW(), intentos = intentos + 1 WHERE id IN (?)`, [filas.map(c => c.id)]);
         }

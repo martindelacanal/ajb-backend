@@ -208,6 +208,11 @@ test("Solicitudes y Compras permiten enviar sin autorización sólo con permiso 
     usuario.rol = rol;
     assert.ok(P.botonEnviarMercaderia());
   }
+  P.modo = "remoto";
+  P.estado.sesion.puestos = [];
+  assert.equal(P.botonEnviarMercaderia(), null);
+  usuario.rol = "ADMIN";
+  assert.ok(P.botonEnviarMercaderia());
 });
 
 test("Gestión y Solicitudes permiten traspasos directos sólo entre bocas asignadas a Supervisión de Miramar", async () => {
@@ -254,7 +259,7 @@ test("Gestión y Solicitudes permiten traspasos directos sólo entre bocas asign
   c.querySelectorAll("button").find(b => b.hijos.includes("Traspaso directo")).disparar("click");
   await resolver();
   assert.equal(ventana.titulo, "Traspaso entre bocas");
-  assert.equal(ventana.contenido.querySelector(".check"), null, "no puede dar de baja el stock al recibir");
+  assert.equal(ventana.contenido.querySelector(".check").input.checked, false, "la baja al recibir es opcional para Supervisión");
   const [origen, destino] = ventana.contenido.querySelectorAll("select");
   assert.deepEqual(origen.options.map(o => o.value), [1, 2]);
   assert.deepEqual(destino.options.filter(o => o.value && !o.disabled).map(o => o.value), [2, 3]);

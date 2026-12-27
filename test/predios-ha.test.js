@@ -256,6 +256,7 @@ test("HTTP: sólo nodos con capacidad exacta reciben actores PREDIO; el filtro p
   insertar.run(26, JSON.stringify({ general_id: 1, capacidad: "recepcion-boca-v1" }));
   insertar.run(27, JSON.stringify({ general_id: 1, capacidad: "cierre-anular-v1" }));
   insertar.run(28, JSON.stringify({ general_id: 1, capacidad: "envios-almacen-v1" }));
+  insertar.run(29, JSON.stringify({ general_id: 1, capacidad: "envios-lote-v1" }));
   const headers = { Authorization: `Bearer ${TOKEN}`, "X-Predio-Instancia": INSTANCIA, "X-Predio-Equipo": B, "X-Predio-HA": cabecera, "X-Predio-Capacidades": "cuentas-predio-v10" };
   const viejo = await fetch(url + "/comandos", { headers }); assert.equal(viejo.status, 200);
   assert.deepEqual((await viejo.json()).comandos.map(c => c.id), [77]);
@@ -282,4 +283,7 @@ test("HTTP: sólo nodos con capacidad exacta reciben actores PREDIO; el filtro p
   assert.equal(s.db.prepare("SELECT estado FROM predio_comando WHERE id=28").get().estado, "PENDIENTE");
   const conEnvios = await fetch(url + "/comandos", { headers: { ...headers, "X-Predio-Capacidades": "envios-almacen-v1" } });
   assert.deepEqual((await conEnvios.json()).comandos.map(c => c.id), [28]);
+  assert.equal(s.db.prepare("SELECT estado FROM predio_comando WHERE id=29").get().estado, "PENDIENTE");
+  const conLotes = await fetch(url + "/comandos", { headers: { ...headers, "X-Predio-Capacidades": "envios-almacen-v1,envios-lote-v1" } });
+  assert.deepEqual((await conLotes.json()).comandos.map(c => c.id), [29]);
 });

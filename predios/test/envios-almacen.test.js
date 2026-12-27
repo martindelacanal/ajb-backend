@@ -17,6 +17,7 @@ async function escenario(t) {
   const supervisor = { id: 91, rol: "SUPERVISOR", nombre: "Depósito", bocas: [1] };
   const boca = { id: 92, rol: "CAJERO", nombre: "Comedor", bocas: [2] };
   const post = (usuario, ruta, body) => api.ejecutar({ ...ctx, usuario, body }, "POST", ruta);
+  const verEnvio = (usuario, id) => api.ejecutar({ ...ctx, usuario }, "GET", "/envios/" + id);
   const lista = (usuario, query) => api.ejecutar({ ...ctx, usuario, query }, "GET", "/listados/solicitudes");
   const saldo = (b, p) => N.stockActual(db, ctx, b, p);
   await db.tx(async tx => {
@@ -28,7 +29,7 @@ async function escenario(t) {
   });
   const envio = { boca_origen_id: 1, boca_destino_id: 2, observaciones: "Pedido N° 7342",
     lineas: [{ producto_id: 1, cantidad: 2 }, { producto_id: 1, cantidad: 1 }, { producto_id: 2, cantidad: 0.325 }] };
-  return { db, ctx, admin, supervisor, boca, envio, post, lista, saldo };
+  return { db, ctx, admin, supervisor, boca, envio, post, verEnvio, lista, saldo };
 }
 
 test("Administración edita la cuenta existente y al ingresar conserva la contraseña y accede a envíos", async t => {
@@ -100,7 +101,7 @@ test("el envío sin saldo orienta a vender el plato en Comedor sin inventar una 
 
 test("un envío descuenta sólo Almacén y cada renglón lo recibe una sola vez el destino", async t => {
   const { db, supervisor, boca, envio, post, lista, saldo } = await escenario(t);
-  const r = await post(supervisor, "/envios", { ...envio, baja_automatica: true, directo: true });
+  const r = await post(supervisor, "/envios", { ...envio, directo: true });
   assert.equal(r.ids.length, 2);
   const pendientes = await db.all("SELECT * FROM predio_solicitud ORDER BY id");
   assert.ok(pendientes.every(f => f.estado === "DESPACHADA" && f.lote === r.lote && !f.baja_automatica &&
@@ -119,6 +120,120 @@ test("un envío descuenta sólo Almacén y cada renglón lo recibe una sola vez 
   assert.equal((await lista(boca, tarea)).total, 1);
   assert.deepEqual(await Promise.all([saldo(1, 1), saldo(2, 1), saldo(2, 2)]), [7, 3, 0]);
   assert.equal((await db.get("SELECT COUNT(*) n FROM predio_movimiento WHERE tipo='TRASPASO_ENTRADA'")).n, 1);
+});
+
+test("el origen cancela todo el envío una sola vez, repone stock y deja motivo, movimientos y auditoría", async t => {
+  const { db, admin, supervisor, boca, envio, post, verEnvio, lista, saldo } = await escenario(t);
+  const { ids, lote } = await post(admin, "/envios", { ...envio, baja_automatica: true });
+  const { lineas } = await verEnvio(supervisor, ids[1]);
+  assert.deepEqual(lineas.map(l => [l.id, l.lote, l.baja_automatica]), ids.map(id => [id, lote, 1]));
+  const motivo = "Se eligió otra boca";
+  const cancelar = (usuario, extra) => post(usuario, "/envios/" + ids[1] + "/cancelar", { lineas, confirmar: true, motivo, ...extra });
+  await assert.rejects(cancelar({ ...supervisor, bocas: [2] }), { status: 403 });
+  await assert.rejects(cancelar({ ...boca, bocas: [1, 2] }), { status: 403 });
+  await assert.rejects(cancelar(supervisor, { motivo: "  " }), { status: 400 });
+  await assert.rejects(cancelar(supervisor, { confirmar: false }), { status: 400 });
+  await assert.rejects(cancelar(supervisor, { lineas: lineas.slice(0, 1) }), { status: 409 });
+  await db.run(`CREATE TRIGGER error_reintegro BEFORE INSERT ON predio_movimiento
+    WHEN NEW.tipo='ANULACION_ENVIO' AND NEW.producto_id=2 BEGIN SELECT RAISE(ABORT,'Fallo al devolver'); END`);
+  await assert.rejects(cancelar(supervisor), /Fallo al devolver/);
+  assert.equal((await verEnvio(admin, lote)).lineas.length, 2);
+  assert.deepEqual(await Promise.all([saldo(1, 1), saldo(1, 2)]), [7, 9.675]);
+  await db.run("DROP TRIGGER error_reintegro");
+  assert.deepEqual((await cancelar(supervisor)).ids, ids);
+  await assert.rejects(cancelar(admin), { status: 409 });
+  await assert.rejects(post(admin, "/envios/" + lote + "/recibir", { confirmar: true, lineas }), { status: 409 });
+  await assert.rejects(post(boca, "/solicitudes/" + ids[1] + "/recibir", {}), { status: 409 });
+  assert.deepEqual(await Promise.all([saldo(1, 1), saldo(1, 2), saldo(2, 1), saldo(2, 2)]), [10, 10, 0, 0]);
+  const anuladas = await lista(supervisor, { f_estado: "ANULADA" });
+  assert.equal(anuladas.total, 2);
+  assert.ok(anuladas.filas.every(f => f.fecha_anulacion && f.usuario_anulacion === supervisor.nombre && f.motivo_anulacion === motivo && !f.fecha_recepcion));
+  const reintegros = await db.all("SELECT * FROM predio_movimiento WHERE tipo='ANULACION_ENVIO' ORDER BY id");
+  assert.deepEqual(reintegros.map(m => [m.boca_id, m.referencia_id, m.cantidad, m.usuario_id]), [[1, ids[0], 3, supervisor.id], [1, ids[1], 0.325, supervisor.id]]);
+  assert.equal((await db.get("SELECT COUNT(*) n FROM predio_baja")).n, 0);
+  const auditoria = await db.all("SELECT * FROM predio_auditoria WHERE accion='Envío cancelado' ORDER BY id");
+  assert.deepEqual(auditoria.map(a => [a.entidad_id, a.usuario_id, JSON.parse(a.detalle).motivo]), ids.map(id => [id, supervisor.id, motivo]));
+});
+
+test("recibir envío usa todos los renglones revisados de ese lote y consume sólo los marcados al llegar", async t => {
+  const { db, ctx, admin, supervisor, boca, envio, post, verEnvio, saldo } = await escenario(t);
+  const destino = { ...supervisor, id: 93, bocas: [2] };
+  await db.tx(tx => N.moverStock(tx, ctx, { bocaId: 2, productoId: 2, cantidad: -0.125, tipo: "VENTA" }));
+  const { ids, lote } = await post(supervisor, "/envios", { ...envio, lineas: [
+    { producto_id: 1, cantidad: 2 }, { producto_id: 2, cantidad: 0.325, baja_automatica: true },
+  ] });
+  const otro = await post(supervisor, "/envios", envio);
+  const { lineas } = await verEnvio(destino, ids[1]);
+  assert.deepEqual(lineas.map(f => [f.id, f.producto, f.cantidad, f.baja_automatica]), [[ids[0], "Agua", 2, 0], [ids[1], "Queso", 0.325, 1]]);
+  assert.deepEqual(await Promise.all([saldo(2, 1), saldo(2, 2)]), [0, -0.125]);
+  assert.equal((await db.get("SELECT COUNT(*) n FROM predio_baja")).n, 0);
+  const recibir = (usuario, extra) => post(usuario, "/envios/" + lote + "/recibir", { lineas, confirmar: true, ...extra });
+  await assert.rejects(verEnvio({ ...supervisor, bocas: [3] }, ids[0]), { status: 403 });
+  await assert.rejects(verEnvio(boca, lote), { status: 403 });
+  await assert.rejects(api.ejecutar({ ...ctx, usuario: destino, codigoPredio: "PARADOR" }, "GET", "/envios/" + lote), { status: 403 });
+  await assert.rejects(recibir(boca), { status: 403 });
+  await assert.rejects(recibir(supervisor), { status: 403 });
+  await assert.rejects(recibir(destino, { confirmar: false }), { status: 400 });
+  await assert.rejects(recibir(destino, { lineas: [lineas[1], lineas[1]] }), { status: 400 });
+  for (const cambio of [{ id: otro.ids[1] }, { cantidad: 2 }, { producto: "Otro" }, { unidad: "U" }, { boca_destino_id: 3 }, { baja_automatica: 0 }]) {
+    await assert.rejects(recibir(destino, { lineas: [lineas[0], { ...lineas[1], ...cambio }] }), { status: 409 });
+  }
+  assert.deepEqual((await recibir(destino)).ids, ids);
+  await assert.rejects(recibir(admin), { status: 409 });
+  assert.deepEqual(await Promise.all([saldo(2, 1), saldo(2, 2)]), [2, -0.125]);
+  const bajas = await db.all("SELECT * FROM predio_baja");
+  assert.deepEqual(bajas.map(b => [b.solicitud_id, b.cantidad, b.motivo, b.usuario_id]), [[ids[1], 0.325, "CONSUMO_DESTINO", destino.id]]);
+  assert.deepEqual((await verEnvio(admin, otro.lote)).lineas.map(f => f.id), otro.ids);
+});
+
+test("una recepción parcial invalida la revisión previa y sólo se puede cancelar lo que sigue en camino", async t => {
+  const { admin, supervisor, boca, envio, post, verEnvio, saldo } = await escenario(t);
+  const { ids, lote } = await post(supervisor, "/envios", envio);
+  const ruta = "/envios/" + lote;
+  const previa = await verEnvio(admin, lote);
+  const cancelar = ({ lineas }) => post(admin, ruta + "/cancelar", { confirmar: true, motivo: "Sobrante", lineas });
+  await post(boca, "/solicitudes/" + ids[0] + "/recibir", {});
+  await assert.rejects(cancelar(previa), { status: 409 });
+  await assert.rejects(post(admin, ruta + "/recibir", { confirmar: true, lineas: previa.lineas }), { status: 409 });
+  assert.deepEqual((await cancelar(await verEnvio(admin, ids[1]))).ids, [ids[1]]);
+  assert.deepEqual(await Promise.all([saldo(1, 1), saldo(1, 2), saldo(2, 1), saldo(2, 2)]), [7, 10, 3, 0]);
+});
+
+test("recibir por lote no adelanta pedidos sin despachar ni mezcla solicitudes antiguas sin lote", async t => {
+  const { db, admin, envio, post, verEnvio, saldo } = await escenario(t);
+  const { ids, lote } = await post(admin, "/solicitudes", envio);
+  await assert.rejects(verEnvio(admin, lote), { status: 409 });
+  await post(admin, "/solicitudes/" + ids[0] + "/despachar", {});
+  const previa = await verEnvio(admin, lote);
+  assert.deepEqual(previa.lineas.map(f => f.id), [ids[0]]);
+  await post(admin, "/solicitudes/" + ids[1] + "/despachar", {});
+  const recibir = ({ lineas }) => post(admin, "/envios/" + lote + "/recibir", { confirmar: true, lineas });
+  await assert.rejects(recibir(previa), { status: 409 });
+  await db.run("UPDATE predio_solicitud SET lote=NULL");
+  assert.deepEqual((await recibir(await verEnvio(admin, lote))).ids, [ids[0]]);
+  assert.deepEqual(await Promise.all([saldo(2, 1), saldo(2, 2)]), [3, 0]);
+  assert.equal((await verEnvio(admin, ids[1])).lote, ids[1]);
+});
+
+test("el mismo insumo para stock y para consumo se controla junto al salir y separado al llegar", async t => {
+  const { db, ctx, admin, supervisor, envio, post, saldo } = await escenario(t);
+  const responsable = { ...supervisor, bocas: [1, 2] };
+  const porcion = await post(admin, "/productos", { nombre: "Vaso de agua", destino: "VENTA_COMPUESTA",
+    precio_venta_manual: 1500, receta: { insumo_id: 1, rendimiento: 10 } });
+  const pedido = { ...envio, baja_automatica: true, lineas: [
+    { producto_id: porcion.id, cantidad: 5, porciones: true },
+    { producto_id: 1, cantidad: 10, baja_automatica: false },
+  ] };
+  await assert.rejects(post(supervisor, "/envios", pedido), { codigo: "SIN_STOCK" });
+  await assert.rejects(post(responsable, "/traspasos", pedido), { codigo: "STOCK_INSUFICIENTE" });
+  assert.equal(await saldo(1, 1), 10);
+  await db.tx(tx => N.moverStock(tx, ctx, { bocaId: 2, productoId: 1, cantidad: -0.125, tipo: "VENTA" }));
+  pedido.lineas[1].cantidad = 3;
+  const { ids } = await post(responsable, "/traspasos", pedido);
+  const filas = await db.all("SELECT * FROM predio_solicitud ORDER BY id");
+  assert.deepEqual(filas.map(s => [s.id, s.producto_id, s.cantidad, s.baja_automatica, s.estado]),
+    [[ids[0], 1, 0.5, 1, "RECIBIDA"], [ids[1], 1, 3, 0, "RECIBIDA"]]);
+  assert.deepEqual(await Promise.all([saldo(1, 1), saldo(2, 1)]), [6.5, 2.875]);
 });
 
 test("la boca recibe juntos los renglones revisados, con una entrada y una auditoría por solicitud", async t => {
@@ -164,6 +279,8 @@ test("no se mezclan destinos ni se reciben filas duplicadas, distintas o ya reci
 
 test("si falla una baja automática se revierte la recepción entera y se puede volver a intentar", async t => {
   const { db, ctx, admin, supervisor, boca, envio, post, lista, saldo } = await escenario(t);
+  // El saldo negativo sólo está habilitado para compuestos y sus insumos.
+  await db.run("UPDATE predio_producto SET destino='VENTA_DIRECTA' WHERE id=2");
   const pedido = await post(admin, "/solicitudes", { ...envio, baja_automatica: true });
   for (const id of pedido.ids) await post(supervisor, "/solicitudes/" + id + "/despachar", {});
   const pendientes = () => lista(boca, { tarea: "recibir", f_estado: "DESPACHADA" });
@@ -295,7 +412,7 @@ test("Supervisión de Miramar traspasa entre dos bocas propias y deja la recepci
   assert.deepEqual([detalle.origen, detalle.destino], [2, 3]);
 });
 
-test("el traspaso de Supervisión exige Miramar y ambas bocas asignadas, y la baja automática queda en Administración", async t => {
+test("el traspaso de Supervisión, aun con baja automática, exige Miramar y ambas bocas asignadas", async t => {
   const { db, ctx, admin, supervisor, boca, envio, post, saldo } = await escenario(t);
   const responsable = { ...supervisor, bocas: [1, 2] };
   const conBaja = { ...envio, baja_automatica: true };
@@ -303,7 +420,7 @@ test("el traspaso de Supervisión exige Miramar y ambas bocas asignadas, y la ba
     await assert.rejects(post(usuario, "/traspasos", envio), { status: 403 });
   }
   await assert.rejects(api.ejecutar({ ...ctx, codigoPredio: "PARADOR", usuario: responsable, body: envio }, "POST", "/traspasos"), { status: 403 });
-  await assert.rejects(post(responsable, "/traspasos", conBaja), { status: 403 });
+  await assert.rejects(post(supervisor, "/traspasos", conBaja), { status: 403 });
   await db.run("UPDATE predio_boca SET activo=0 WHERE id=2");
   await assert.rejects(post(responsable, "/traspasos", envio), /inactiva/);
   await db.run("UPDATE predio_boca SET activo=1 WHERE id=2");
@@ -322,6 +439,9 @@ test("el traspaso de Supervisión exige Miramar y ambas bocas asignadas, y la ba
   await post(admin, "/traspasos", conBaja);
   assert.equal((await db.get("SELECT COUNT(*) n FROM predio_baja")).n, 2);
   assert.deepEqual(await Promise.all([saldo(1, 1), saldo(2, 1)]), [7, 0]);
+  await post(responsable, "/traspasos", conBaja);
+  assert.equal((await db.get("SELECT COUNT(*) n FROM predio_baja WHERE usuario_id=?", [responsable.id])).n, 2);
+  assert.deepEqual(await Promise.all([saldo(1, 1), saldo(2, 1)]), [4, 0]);
 });
 
 test("enviar exige autorización del origen, boca habilitada y stock para el lote completo", async t => {

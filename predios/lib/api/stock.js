@@ -30,7 +30,7 @@ async function validarBocas(t, ctx, origenId, destinoId) {
 // Cada línea es un producto y una cantidad, que puede ser una parte (0,5 = la mitad; en los
 // pesables, kilos con gramos). `porciones: true` sólo tiene sentido en un compuesto que sale
 // de un insumo: la cantidad son porciones en lugar de unidades (o kilos) del insumo.
-function leerLineas(body) {
+function leerLineas(body, { bajaPorLinea = false } = {}) {
   const crudas = Array.isArray(body.lineas) && body.lineas.length
     ? body.lineas
     : [{ producto_id: body.producto_id, cantidad: body.cantidad }];
@@ -39,9 +39,12 @@ function leerLineas(body) {
     const productoId = U.id(l.producto_id, "El producto");
     const cantidad = U.numero(l.cantidad, { min: 0.001, max: 9999999, decimales: 3, campo: "La cantidad" });
     const porciones = l.porciones === true;
-    const clave = `${productoId}:${porciones ? 1 : 0}`;
+    const baja = bajaPorLinea ? U.bool(l.baja_automatica ?? body.baja_automatica) : 0;
+    const clave = `${productoId}:${porciones ? 1 : 0}:${baja}`;
     const previa = agrupadas.get(clave);
-    agrupadas.set(clave, { producto_id: productoId, cantidad: U.redondear((previa?.cantidad || 0) + cantidad, 3), porciones });
+    const linea = { producto_id: productoId, cantidad: U.redondear((previa?.cantidad || 0) + cantidad, 3), porciones };
+    if (bajaPorLinea) linea.baja_automatica = baja;
+    agrupadas.set(clave, linea);
   }
   if (!agrupadas.size) throw U.error("Agregá al menos un producto");
   if (agrupadas.size > 100) throw U.error("Podés pedir hasta 100 productos por vez");
@@ -68,9 +71,14 @@ async function lineasFisicas(t, ctx, lineas, { soloActivos = false } = {}) {
       if (l.porciones) cantidad = Math.ceil(U.redondear(l.cantidad * 1000 / Number(receta.rendimiento), 6)) / 1000;
       conversiones.push({ producto_id: l.producto_id, producto: p.nombre, porciones: l.porciones ? l.cantidad : null, insumo_id: productoId, insumo: receta.nombre, cantidad });
     }
-    porProducto.set(productoId, U.redondear((porProducto.get(productoId) || 0) + cantidad, 3));
+    // Si se manda parte del mismo insumo para consumo y parte para stock,
+    // cada parte necesita su propia solicitud y su propia recepción.
+    const clave = `${productoId}:${l.baja_automatica || 0}`;
+    const fisica = porProducto.get(clave) || { producto_id: productoId, cantidad: 0, baja_automatica: l.baja_automatica };
+    fisica.cantidad = U.redondear(fisica.cantidad + cantidad, 3);
+    porProducto.set(clave, fisica);
   }
-  return { lineas: [...porProducto].map(([producto_id, cantidad]) => ({ producto_id, cantidad })), porciones: conversiones };
+  return { lineas: [...porProducto.values()], porciones: conversiones };
 }
 
 function notaPorciones(observaciones, porciones) {
@@ -83,12 +91,20 @@ function notaPorciones(observaciones, porciones) {
 
 async function verificarDisponibles(t, ctx, bocaId, lineas, { mover = false, soloActivos = false } = {}) {
   const faltantes = [];
-  for (const l of [...lineas].sort((a, b) => a.producto_id - b.producto_id)) {
-    const p = await N.exigir(t, ctx, "predio_producto", l.producto_id, "Uno de los productos no existe");
+  // El origen debe tener el total, aunque se hayan separado consumo y stock.
+  const porProducto = new Map();
+  for (const l of lineas) {
+    if (!porProducto.has(l.producto_id)) porProducto.set(l.producto_id, []);
+    porProducto.get(l.producto_id).push(l);
+  }
+  for (const id of [...porProducto.keys()].sort((a, b) => a - b)) {
+    const p = await N.exigir(t, ctx, "predio_producto", id, "Uno de los productos no existe");
     if (soloActivos && !Number(p.activo)) throw U.error(`«${p.nombre}» está dado de baja`, 409);
-    const disponible = mover ? await N.bloquearSaldoStock(t, ctx, bocaId, l.producto_id) : await N.stockActual(t, ctx, bocaId, l.producto_id);
-    l.nombre = p.nombre;
-    if (l.cantidad > disponible) faltantes.push({ producto_id: l.producto_id, producto: p.nombre, destino: p.destino, unidad: p.unidad || null, pedido: l.cantidad, disponible });
+    const disponible = mover ? await N.bloquearSaldoStock(t, ctx, bocaId, id) : await N.stockActual(t, ctx, bocaId, id);
+    const grupo = porProducto.get(id);
+    for (const l of grupo) l.nombre = p.nombre;
+    const pedido = U.redondear(grupo.reduce((n, l) => n + l.cantidad, 0), 3);
+    if (pedido > disponible) faltantes.push({ producto_id: id, producto: p.nombre, destino: p.destino, unidad: p.unidad || null, pedido, disponible });
   }
   return faltantes;
 }
@@ -208,7 +224,14 @@ async function recibirInterno(t, ctx, s, { permitirCualquiera = false } = {}) {
     referenciaTipo: "solicitud", referenciaId: s.id, detalle: `Solicitud N° ${s.id}`,
   });
   if (Number(s.baja_automatica)) {
-    if (recibido < cantidad) throw U.error("El consumo automático dejaría stock negativo en la boca de destino. Revisá sus existencias.", 409, { codigo: "SIN_STOCK" });
+    // En Miramar la venta de compuestos puede haber dejado negativo el saldo
+    // del producto o de su insumo. Entrada y consumo conservan ese saldo.
+    if (recibido < cantidad) {
+      const p = await N.exigir(t, ctx, "predio_producto", s.producto_id);
+      if (!OpcionesBoca.admiteStockNegativo(ctx, p) && !(ctx.codigoPredio === "MIRAMAR" && await Porciones.esInsumo(t, ctx, p.id))) {
+        throw U.error("El consumo automático dejaría stock negativo en la boca de destino. Revisá sus existencias.", 409, { codigo: "SIN_STOCK" });
+      }
+    }
     await N.insertar(t, ctx, "predio_baja", {
       fecha: U.fechaHora(), boca_id: s.boca_destino_id, producto_id: s.producto_id, cantidad, motivo: "CONSUMO_DESTINO",
       observaciones: `Baja automática al recibir la solicitud N° ${s.id}`, usuario_id: ctx.usuario?.id || null,
@@ -241,16 +264,26 @@ async function recibir(ctx) {
   });
 }
 
-// Sólo se acreditan los renglones que el destino revisó. Una página puede reunir varios envíos.
-async function recibirSeleccion(ctx) {
-  const { confirmar, lineas } = ctx.body;
+function seleccionConfirmada({ confirmar, lineas }) {
   if (confirmar !== true || !Array.isArray(lineas) || !lineas.length || lineas.length > 200) {
     throw U.error("Revisá y confirmá entre 1 y 200 renglones de una misma boca");
   }
-  const destino = U.id(ctx.body.boca_destino_id, "La boca de destino");
-  exigirBoca(ctx, destino);
   const elegidas = new Map(lineas.map(f => [U.id(f?.id, "La solicitud"), f]));
   if (elegidas.size !== lineas.length) throw U.error("Hay solicitudes repetidas en la selección");
+  return elegidas;
+}
+
+function coincideRenglon(s, f) {
+  return f && f.producto_id === Number(s.producto_id) && f.producto === s.producto &&
+    f.unidad === s.unidad && f.cantidad === Number(s.cantidad) && f.boca_origen_id === Number(s.boca_origen_id) &&
+    f.baja_automatica === Number(s.baja_automatica);
+}
+
+// Sólo se acreditan los renglones que el destino revisó. Una página puede reunir varios envíos.
+async function recibirSeleccion(ctx) {
+  const destino = U.id(ctx.body.boca_destino_id, "La boca de destino");
+  exigirBoca(ctx, destino);
+  const elegidas = seleccionConfirmada(ctx.body);
   return ctx.db.tx(async t => {
     const filas = await t.all(`SELECT s.*, p.nombre AS producto, p.unidad FROM predio_solicitud s
       JOIN predio_producto p ON p.predio_id = s.predio_id AND p.id = s.producto_id
@@ -261,9 +294,7 @@ async function recibirSeleccion(ctx) {
       const f = elegidas.get(Number(s.id));
       exigirBoca(ctx, s.boca_destino_id);
       if (Number(s.boca_destino_id) !== destino) throw U.error("Elegí una sola boca de destino");
-      if (s.estado !== "DESPACHADA" || f.producto_id !== Number(s.producto_id) || f.producto !== s.producto ||
-          f.unidad !== s.unidad || f.cantidad !== Number(s.cantidad) || f.boca_origen_id !== Number(s.boca_origen_id) ||
-          f.baja_automatica !== Number(s.baja_automatica)) {
+      if (s.estado !== "DESPACHADA" || !coincideRenglon(s, f)) {
         throw U.error(`La solicitud N° ${s.id} cambió o ya fue recibida. Revisá la selección. No se registró esta recepción.`, 409);
       }
     }
@@ -271,6 +302,77 @@ async function recibirSeleccion(ctx) {
     const seleccion = { primera_solicitud: ids[0], renglones: ids.length };
     for (const s of filas) await confirmarRecepcion(t, ctx, s, s.producto, seleccion);
     return { ids, mensaje: ids.length === 1 ? "Recibiste un renglón" : `Recibiste ${ids.length} renglones` };
+  });
+}
+
+function exigirAccionEnvio(ctx, solicitud, accion) {
+  if (!puedeGestionarEnvio(ctx)) throw U.error("Tu cuenta no puede gestionar envíos en este predio.", 403);
+  const origen = Number(solicitud.boca_origen_id), destino = Number(solicitud.boca_destino_id);
+  if (accion === "cancelar") exigirBoca(ctx, origen, "Sólo el origen puede cancelar el envío.");
+  else if (accion === "recibir") exigirBoca(ctx, destino, "Sólo el destino puede recibir el envío.");
+  else if (!esAdmin(ctx) && !bocasDe(ctx).includes(origen) && !bocasDe(ctx).includes(destino)) {
+    throw U.error("No tenés acceso a este envío", 403);
+  }
+}
+
+// A partir de cualquier renglón se revisa el lote, sin depender de la página
+// ni de los filtros de la tabla. Un despacho antiguo sin lote se trata solo.
+async function leerEnvio(t, ctx, accion) {
+  const ref = await N.exigir(t, ctx, "predio_solicitud", U.id(ctx.params.id), "No encontramos el envío");
+  exigirAccionEnvio(ctx, ref, accion);
+  const boca_origen_id = Number(ref.boca_origen_id), boca_destino_id = Number(ref.boca_destino_id);
+  const lote = Number(ref.lote || ref.id);
+  const filas = await t.all(`SELECT s.id, s.estado, s.producto_id, p.nombre AS producto, p.unidad, s.cantidad,
+      s.baja_automatica, bo.nombre AS origen, bd.nombre AS destino
+    FROM predio_solicitud s
+    JOIN predio_producto p ON p.predio_id = s.predio_id AND p.id = s.producto_id
+    JOIN predio_boca bo ON bo.predio_id = s.predio_id AND bo.id = s.boca_origen_id
+    JOIN predio_boca bd ON bd.predio_id = s.predio_id AND bd.id = s.boca_destino_id
+    WHERE s.predio_id = ? AND s.${ref.lote ? "lote" : "id"} = ? AND s.estado = 'DESPACHADA'
+      AND s.boca_origen_id = ? AND s.boca_destino_id = ? ORDER BY s.id${accion ? t.forUpdate : ""}`,
+  [ctx.pid, lote, boca_origen_id, boca_destino_id]);
+  if (!filas.length) throw U.error("Este envío ya no tiene productos en camino. Actualizá la lista.", 409);
+  const { origen, destino } = filas[0];
+  const lineas = filas.map(f => ({
+    id: Number(f.id), estado: f.estado, lote, boca_origen_id, boca_destino_id, origen, destino,
+    producto_id: Number(f.producto_id), producto: f.producto, unidad: f.unidad,
+    cantidad: Number(f.cantidad), baja_automatica: Number(f.baja_automatica),
+  }));
+  return { lote, boca_origen_id, boca_destino_id, origen, destino, lineas };
+}
+
+async function confirmarEnvio(ctx, accion) {
+  const elegidas = seleccionConfirmada(ctx.body);
+  const motivo = accion === "cancelar" ? U.texto(ctx.body.motivo, { requerido: true, max: 255, campo: "El motivo" }) : null;
+  return ctx.db.tx(async t => {
+    const { lote, lineas } = await leerEnvio(t, ctx, accion);
+    // La revisión se vuelve a comparar bajo bloqueo, incluso si el comando
+    // vino encolado desde la central y la boca ya recibió parte del envío.
+    if (lineas.length !== elegidas.size || lineas.some(s => {
+      const f = elegidas.get(s.id);
+      return !coincideRenglon(s, f) || f.lote !== lote || f.boca_destino_id !== s.boca_destino_id ||
+        f.origen !== s.origen || f.destino !== s.destino;
+    })) throw U.error("Cambió el envío. Volvé a revisar los productos en camino.", 409);
+    const ids = lineas.map(s => s.id);
+    const seleccion = { lote, primera_solicitud: ids[0], renglones: ids.length };
+    if (accion === "recibir") {
+      for (const s of lineas) await confirmarRecepcion(t, ctx, s, s.producto, seleccion);
+      return { ids, lote, mensaje: `Recibiste el envío N° ${lote}` };
+    }
+    const ahora = U.fechaHora();
+    for (const s of lineas) {
+      await N.moverStock(t, ctx, {
+        bocaId: s.boca_origen_id, productoId: s.producto_id, cantidad: s.cantidad, tipo: "ANULACION_ENVIO",
+        referenciaTipo: "solicitud", referenciaId: s.id, detalle: `Envío N° ${lote} cancelado · ${motivo}`,
+      });
+      await N.actualizar(t, ctx, "predio_solicitud", s.id, {
+        estado: "ANULADA", fecha_anulacion: ahora, usuario_anulacion: N.nombreActor(ctx), motivo_anulacion: motivo,
+      });
+      await N.auditar(t, ctx, "Envío cancelado", "solicitud", s.id, {
+        producto: s.producto, cantidad: s.cantidad, origen: s.boca_origen_id, destino: s.boca_destino_id, motivo, seleccion,
+      });
+    }
+    return { ids, lote, mensaje: `Envío N° ${lote} cancelado. El stock volvió a ${lineas[0].origen}.` };
   });
 }
 
@@ -294,14 +396,16 @@ async function rechazarOAnular(ctx, accion) {
   });
 }
 
+function puedeGestionarEnvio(ctx) {
+  return esAdmin(ctx) || (esSupervisor(ctx) && ctx.codigoPredio === "MIRAMAR");
+}
+
 // Un traspaso directo equivale a despachar y recibir en un solo paso.
 // Se comprueban las dos asignaciones al encolar y de nuevo al aplicar la orden.
 function exigirTraspasoDirecto(ctx, body) {
-  if (esAdmin(ctx)) return;
-  if (!esSupervisor(ctx) || ctx.codigoPredio !== "MIRAMAR") throw U.error("Tu cuenta no puede realizar traspasos directos en este predio.", 403);
+  if (!puedeGestionarEnvio(ctx)) throw U.error("Tu cuenta no puede realizar traspasos directos en este predio.", 403);
   exigirBoca(ctx, body.boca_origen_id, "No tenés asignada la boca de origen.");
   exigirBoca(ctx, body.boca_destino_id, "No tenés asignada la boca de destino.");
-  if (U.bool(body.baja_automatica)) throw U.error("Sólo Administración puede dar de baja el stock al recibirlo.", 403);
 }
 
 // El envío desde Almacén sólo acredita el destino cuando éste confirma la recepción.
@@ -311,8 +415,7 @@ async function traspaso(ctx, directo) {
   const origenId = U.id(b.boca_origen_id, "La boca de origen");
   const destinoId = U.id(b.boca_destino_id, "La boca de destino");
   if (!directo) exigirBoca(ctx, origenId, "Necesitás tener asignado el Almacén para enviar mercadería");
-  const pedidas = leerLineas(b);
-  const bajaAutomatica = directo ? U.bool(b.baja_automatica) : 0;
+  const pedidas = leerLineas(b, { bajaPorLinea: puedeGestionarEnvio(ctx) });
   let observaciones = U.texto(b.observaciones, { max: 255 });
   return ctx.db.tx(async (t) => {
     if (!directo && ctx.usuario.rol === "CAJERO" && !await puedeEnviar(t, ctx, ctx.usuario)) {
@@ -343,7 +446,7 @@ async function traspaso(ctx, directo) {
     for (const l of lineas) {
       const id = await N.insertar(t, ctx, "predio_solicitud", {
         lote, producto_id: l.producto_id, cantidad: l.cantidad, boca_origen_id: origenId, boca_destino_id: destinoId,
-        estado: "DESPACHADA", baja_automatica: bajaAutomatica, observaciones: observaciones || (directo ? "Traspaso directo entre bocas" : null),
+        estado: "DESPACHADA", baja_automatica: l.baja_automatica || 0, observaciones: observaciones || (directo ? "Traspaso directo entre bocas" : null),
         fecha_solicitud: ahora, usuario_solicitud_id: ctx.usuario.id, usuario_solicitud: N.nombreActor(ctx),
         fecha_despacho: ahora, usuario_despacho_id: ctx.usuario.id, usuario_despacho: N.nombreActor(ctx), autorizacion: ctx.usuario.rol,
       });
@@ -361,7 +464,7 @@ async function traspaso(ctx, directo) {
       }
       ids.push(id);
     }
-    await N.auditar(t, ctx, directo ? "Traspaso directo entre bocas" : "Envío desde Almacén", "solicitud", lote, { origen: origenId, destino: destinoId, lineas, baja_automatica: bajaAutomatica,
+    await N.auditar(t, ctx, directo ? "Traspaso directo entre bocas" : "Envío desde Almacén", "solicitud", lote, { origen: origenId, destino: destinoId, lineas, baja_automatica: lineas.every(l => l.baja_automatica) ? 1 : 0,
       sin_stock: faltantes.length ? faltantes : undefined, porciones: porciones.length ? porciones : undefined });
     if (!directo) return { ids, lote, mensaje: `Envío N° ${lote} despachado. Falta que ${destino.nombre} confirme la recepción.` };
     return { ids, lote, mensaje: `Traspaso registrado (${ids.length} producto${ids.length === 1 ? "" : "s"})` };
@@ -443,7 +546,7 @@ async function detalleSolicitud(ctx) {
 }
 
 module.exports = {
-  exigirTraspasoDirecto,
+  exigirTraspasoDirecto, exigirAccionEnvio,
   rutas: [
     { m: "GET", p: "/stock/disponible", h: disponible },
     { m: "POST", p: "/solicitudes", h: crearSolicitud, escritura: true },
@@ -454,6 +557,9 @@ module.exports = {
     { m: "POST", p: "/solicitudes/:id/rechazar", h: (ctx) => rechazarOAnular(ctx, "RECHAZADA"), escritura: true },
     { m: "POST", p: "/solicitudes/:id/anular", h: (ctx) => rechazarOAnular(ctx, "ANULADA"), escritura: true },
     { m: "POST", p: "/envios", h: ctx => traspaso(ctx, false), escritura: true, roles: [...ROLES_GESTION_CAJA, "CAJERO"] },
+    { m: "GET", p: "/envios/:id", h: ctx => leerEnvio(ctx.db, ctx), roles: ROLES_GESTION_CAJA },
+    { m: "POST", p: "/envios/:id/recibir", h: ctx => confirmarEnvio(ctx, "recibir"), escritura: true, roles: ROLES_GESTION_CAJA },
+    { m: "POST", p: "/envios/:id/cancelar", h: ctx => confirmarEnvio(ctx, "cancelar"), escritura: true, roles: ROLES_GESTION_CAJA },
     { m: "POST", p: "/traspasos", h: ctx => traspaso(ctx, true), escritura: true, roles: ROLES_GESTION_CAJA },
     { m: "POST", p: "/bajas", h: bajar, escritura: true, roles: ["ADMIN"] },
     { m: "POST", p: "/altas", h: registrarAlta, escritura: true, roles: ["ADMIN"] },

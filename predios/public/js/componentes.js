@@ -296,6 +296,41 @@
     return function () { document.removeEventListener("keydown", tecla, true); };
   };
 
+  // Gestión y Compras usan la misma resolución de códigos literales, importados y de balanza.
+  // Una segunda lectura, una interacción manual o salir de la página invalida la respuesta anterior.
+  P.lectorProductosListado = function (zona, admitir, resolver) {
+    var pedido = 0;
+    function descartar() { pedido++; }
+    function siguiente() {
+      var actual = ++pedido;
+      return function () { return actual === pedido && !P.hayVentana(); };
+    }
+    zona.addEventListener("input", descartar);
+    zona.addEventListener("click", descartar, true);
+    var dejarDeLeer = P.lectorCodigos(function (leido, lectura) {
+      if (P.hayVentana()) {
+        var abierta = P.ventanasAbiertas().pop();
+        if (!abierta.admiteCodigoProducto || abierta.admiteCodigoProducto(lectura.campo)) return false;
+        lectura.deshacer();
+        P.aviso("Cerrá la ficha antes de escanear otro producto.", "info");
+        return true;
+      }
+      if (!admitir(lectura)) return false;
+      lectura.deshacer();
+      var vigente = siguiente();
+      if (leido.length > 60) {
+        P.aviso("El código leído es demasiado largo. Volvé a escanearlo.", "error");
+        return true;
+      }
+      P.get("/productos/buscar" + P.qs({ q: leido })).then(function (filas) {
+        if (vigente()) resolver(filas.filter(function (p) { return p.exacto === true; }), leido);
+      }).catch(function (e) { if (vigente()) P.error(e); });
+      return true;
+    });
+    P.alSalir(function () { descartar(); dejarDeLeer(); });
+    return siguiente;
+  };
+
   // ------------------------------------------------------------------ desplegable con buscador (y escáner de códigos)
   // Se puede escribir para filtrar. Si el texto coincide exacto con un código (lo que manda
   // el escáner, que "tipea" y presiona Enter), se elige solo.
@@ -711,7 +746,7 @@
     var cargarMeta = opciones.cargarMeta || (fuente ? function () { return Promise.resolve(typeof fuente.meta === "function" ? fuente.meta() : fuente.meta); }
       : function () { return P.metaListado(nombre); });
     var claveEstado = "tabla:" + (opciones.claveEstado || nombre);
-    var guardado = P.cache[claveEstado] || {};
+    var guardado = opciones.recordar === false ? {} : P.cache[claveEstado] || {};
     var estado = {
       q: guardado.q || "",
       orden: guardado.orden || null,
@@ -866,7 +901,9 @@
       return h("th.col-sel", { scope: "col" }, h("label.sel-celda", input));
     }
 
-    function guardar() { P.cache[claveEstado] = { q: estado.q, orden: estado.orden, dir: estado.dir, pagina: estado.pagina, tam: estado.tam, filtros: estado.filtros }; }
+    function guardar() {
+      if (opciones.recordar !== false) P.cache[claveEstado] = { q: estado.q, orden: estado.orden, dir: estado.dir, pagina: estado.pagina, tam: estado.tam, filtros: estado.filtros };
+    }
 
     function parametros(extra) {
       var p = {};
@@ -884,11 +921,15 @@
 
     var limpiarControles = [];
     var buscar, esperaBusqueda;
-    function fijarBusqueda(texto) {
+    function fijarBusqueda(texto, filtrosNuevos) {
       clearTimeout(esperaBusqueda);
       estado.q = texto.trim();
       estado.pagina = 1;
-      if (buscar) buscar.value = texto;
+      if (filtrosNuevos) {
+        estado.filtros = Object.assign({}, filtrosNuevos);
+        filtrosAbiertos = Object.keys(filtrosNuevos).length > 0;
+        if (meta) armarBarra();
+      } else if (buscar) buscar.value = texto;
       if (meta) return cargar();
     }
     function armarBarra() {
@@ -1066,10 +1107,11 @@
         }).concat(opciones.acciones ? [h("th.der.acciones", "")] : [])));
         if (sel) thead.firstChild.insertBefore(cabeceraSeleccion(datos.filas), thead.firstChild.firstChild);
         var tbody = h("tbody", datos.filas.map(function (f) {
-          var tr = h("tr" + (opciones.alClickFila ? ".clicable" : ""), {
-            onclick: opciones.alClickFila ? function (ev) { if (!ev.target.closest("button, a, input, label")) opciones.alClickFila(f); } : null,
-            tabindex: opciones.alClickFila ? 0 : null,
-            onkeydown: opciones.alClickFila ? function (ev) {
+          var clicable = opciones.alClickFila && (!opciones.puedeAbrir || opciones.puedeAbrir(f));
+          var tr = h("tr" + (clicable ? ".clicable" : ""), {
+            onclick: clicable ? function (ev) { if (!ev.target.closest("button, a, input, label")) opciones.alClickFila(f); } : null,
+            tabindex: clicable ? 0 : null,
+            onkeydown: clicable ? function (ev) {
               if (ev.target === tr && ev.key === "Enter") { ev.preventDefault(); opciones.alClickFila(f); }
             } : null,
           }, sel ? celdaSeleccion(f) : null, cols.map(function (c) {

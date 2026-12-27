@@ -62,6 +62,7 @@ const TIPOS_MOVIMIENTO = [
   { valor: "ANULACION_VENTA", texto: "Anulación de venta" },
   { valor: "TRASPASO_SALIDA", texto: "Traspaso (salida)" },
   { valor: "TRASPASO_ENTRADA", texto: "Traspaso (entrada)" },
+  { valor: "ANULACION_ENVIO", texto: "Cancelación de envío" },
   { valor: "BAJA", texto: "Baja" },
   { valor: "AJUSTE", texto: "Ajuste manual" },
   { valor: "AJUSTE_CONTEO", texto: "Ajuste por conteo" },
@@ -438,9 +439,22 @@ L.compras_anteriores = {
   orden: { clave: "fecha_carga", dir: "desc" },
 };
 
+const fechaCompraProducto = "COALESCE(c.fecha_factura, c.fecha_remito, SUBSTR(c.fecha_creacion, 1, 10))";
+
 L.compras_productos = {
   roles: ["ADMIN"],
   titulo: "Compras por producto",
+  // El costo pagado forma parte del historial del producto. Los borradores, anulaciones
+  // y el acceso al comprobante completo conservan el alcance de la boca que compró.
+  alcance(ctx) {
+    const propias = alcanceBocas("c.boca_id")(ctx);
+    return propias && { sql: `c.estado = 'CARGADA' OR (${propias.sql})`, params: propias.params };
+  },
+  prepararColumnas(ctx, columnas) {
+    const ids = bocasDe(ctx).filter(Number.isSafeInteger);
+    const expr = esAdmin(ctx) ? "1" : ids.length ? `CASE WHEN c.boca_id IN (${ids.join(",")}) THEN 1 ELSE 0 END` : "0";
+    return [...columnas, { clave: "detalle_disponible", expr, tipo: "bool", interna: true }];
+  },
   from: `predio_compra_item i
     JOIN predio_compra c ON c.predio_id = i.predio_id AND c.id = i.compra_id
     JOIN predio_proveedor pr ON pr.predio_id = c.predio_id AND pr.id = c.proveedor_id
@@ -448,21 +462,24 @@ L.compras_productos = {
   where: "i.predio_id = :pid",
   columnas: [
     { clave: "compra_id", titulo: "Compra", expr: "c.id", tipo: "int" },
-    { clave: "fecha_factura", titulo: "Fecha", expr: "c.fecha_factura", tipo: "date" },
+    { clave: "fecha_factura", titulo: "Fecha", expr: fechaCompraProducto, tipo: "date" },
     { clave: "proveedor", titulo: "Proveedor", expr: "pr.razon_social", buscar: true },
+    { clave: "codigo", titulo: "Código", expr: "p.codigo", buscar: true, oculta: true },
     { clave: "producto", titulo: "Producto", expr: "p.nombre", buscar: true },
     { clave: "cantidad", titulo: "Cantidad", expr: "i.cantidad", tipo: "qty" },
     { clave: "precio_unitario", titulo: "Unitario", expr: "i.precio_unitario", tipo: "costo" },
     { clave: "precio_anterior", titulo: "Anterior", expr: "i.precio_anterior", tipo: "costo" },
     { clave: "subtotal", titulo: "Total", expr: "i.subtotal", tipo: "money" },
+    { clave: "factura", titulo: "Factura", expr: "c.factura", buscar: true },
+    { clave: "remito", titulo: "Remito", expr: "c.remito", buscar: true },
     columnaEstadoCompra,
   ],
   filtros: [
     { clave: "proveedor", titulo: "Proveedor", tipo: "id", expr: "c.proveedor_id", fuente: "proveedores" },
     { clave: "producto", titulo: "Producto", tipo: "id", expr: "i.producto_id", fuente: "productos" },
     filtroEstadoCompra,
-    { clave: "desde", titulo: "Desde", tipo: "desde", expr: "c.fecha_factura" },
-    { clave: "hasta", titulo: "Hasta", tipo: "hasta", expr: "c.fecha_factura" },
+    { clave: "desde", titulo: "Desde", tipo: "desde", expr: fechaCompraProducto },
+    { clave: "hasta", titulo: "Hasta", tipo: "hasta", expr: fechaCompraProducto },
   ],
   orden: { clave: "fecha_factura", dir: "desc" },
   totales: [{ clave: "cantidad", expr: "SUM(CASE WHEN c.estado = 'CARGADA' THEN i.cantidad ELSE 0 END)" },
@@ -517,6 +534,9 @@ L.solicitudes = {
     { clave: "producto_id", titulo: "Producto ID", expr: "s.producto_id", tipo: "int", oculta: true, interna: true },
     { clave: "unidad", titulo: "Unidad", expr: "p.unidad", oculta: true, interna: true },
     { clave: "fecha_recepcion", titulo: "Fecha de recepción", expr: "s.fecha_recepcion", tipo: "dt", oculta: true },
+    { clave: "fecha_anulacion", titulo: "Fecha de anulación o rechazo", expr: "s.fecha_anulacion", tipo: "dt", oculta: true },
+    { clave: "usuario_anulacion", titulo: "Anuló o rechazó", expr: "s.usuario_anulacion", oculta: true },
+    { clave: "motivo_anulacion", titulo: "Motivo de anulación o rechazo", expr: "s.motivo_anulacion", oculta: true },
   ],
   filtros: [
     {
@@ -1509,6 +1529,7 @@ function convertirValor(col, v) {
 // acumulado, los totales y el CSV resumido permitirían ver el arqueo antes
 // de contar el efectivo. Usar el mismo alcance al exportar y al mostrar.
 function listadoPorRol(ctx, nombre, def) {
+  if (nombre === "compras_productos" && ctx.codigoPredio === "MIRAMAR") return { ...def, roles: ROLES_GESTION };
   if (ROLES_GESTION.includes(ctx.usuario?.rol)) return def;
   if (nombre === "ventas") return { ...def, totales: def.totales.filter(t => t.clave !== "total"), resumen: null };
   if (nombre !== "caja") return def;
@@ -1547,7 +1568,7 @@ async function ejecutar(ctx, nombre, query = {}) {
   if (!def) throw error("El listado no existe", 404);
   if (def.roles && !def.roles.includes(ctx.usuario?.rol)) throw error("No tenés permiso para ver este listado", 403);
   const db = ctx.db;
-  if (ctx.codigoPredio === "MIRAMAR" && (nombre === "productos" || nombre === "stock") && query.q) {
+  if (ctx.codigoPredio === "MIRAMAR" && ["productos", "stock", "compras_productos"].includes(nombre) && query.q) {
     const lectura = await resolverLectura(ctx, String(query.q).trim());
     if (lectura.idImportado) {
       def = { ...def, busquedaExacta: () => ({ sql: "p.id = ? AND p.codigo = ?", params: [lectura.idImportado, lectura.codigo] }) };

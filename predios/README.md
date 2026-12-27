@@ -246,6 +246,9 @@ Comprobar el acuse de la orden y comparar cantidades y huellas con la réplica.
 - En **Gestión → Productos y stock general**, escaneá con un lector que envíe Enter.
   Si hay una única coincidencia exacta y activa, se abre la ficha aunque el cursor
   esté fuera del buscador. La búsqueda manual y los códigos dudosos muestran el listado.
+  En Miramar también se puede escanear desde las otras solapas de Gestión con el
+  cursor fuera de sus campos de búsqueda. En la ficha, **Compras** muestra el historial
+  de ese artículo.
   Cerrá la ficha para leer otro artículo. Dentro de la ficha se puede escanear en
   **Código de barras** y en **Insumo base**.
 - En **Gestión → Productos y stock general**, Administración y Supervisión pueden
@@ -602,12 +605,29 @@ pendiente. El descuento de haberes siempre queda pendiente de la departamental.
   una de las filas elegidas, se cancela la operación completa para que puedas revisarla.
   La vista abarca las bocas asignadas y permite buscar por las observaciones.
   **Pedir productos** inicia una solicitud que aún necesita despacho.
+- En Miramar, Administración y Supervisión disponen de dos acciones por envío.
+  Desde **Solicitudes → Para recibir**, la boca de destino elige **Recibir todo** en
+  cualquier renglón del envío. Revisá el número, los productos, las cantidades y las
+  bajas y tocá **Confirmar recepción**. Incluye lo despachado y pendiente de ese envío
+  en todas las páginas. Para una recepción parcial, usá **Solo este** o **Recibir seleccionados**.
+  Desde **Solicitudes → No recibidas**, la boca de origen elige **Cancelar envío**,
+  indica el motivo y confirma. Vuelve al origen únicamente la mercadería que sigue
+  en camino. Lo ya recibido se conserva. Si cambió el envío mientras estaba abierta
+  la confirmación, hay que volver a revisarlo. La cancelación queda en movimientos y auditoría.
 - En **Solicitudes → Traspaso directo** o **Gestión → Productos y stock general → Traspasos entre bocas**,
   Administración y, en Miramar, Supervisión pueden registrar la salida y la recepción en un solo paso.
   Supervisión debe tener asignadas las dos bocas y sólo puede traspasar productos activos.
   Elegí de dónde sale la mercadería y a dónde llega, agregá los productos con sus cantidades y
   tocá **Registrar traspaso**. El stock se actualiza en ambas bocas en ese momento.
-  Sólo Administración puede marcar la baja automática en destino.
+  En Miramar, Administración y Supervisión pueden marcar **Baja al recibir** por producto
+  cuando hay varios, o **Dar de baja todo en destino al recibir** para el conjunto.
+  En **Enviar mercadería**, la baja se aplica al confirmar en la boca de destino.
+  En el traspaso directo se aplica al registrarlo. La entrada y el consumo se registran
+  juntos, así que la cantidad marcada no aumenta las existencias del destino.
+  Si las ventas ya descuentan ese mismo insumo por receta, dejá la casilla desmarcada
+  para evitar un doble descuento.
+  Mi AJB retiene las órdenes de lote y las bajas por producto hasta que la notebook
+  informe la capacidad `envios-lote-v1`.
 - **Traspasos y pedidos entre bocas**: cualquier producto se puede partir (0,5 = la mitad) y
   las dos bocas quedan con stock: 1 kg de queso en el almacén, 0,5 kg a la confitería → 0,5 kg
   en cada una. Los pesables se pasan en kilos o gramos (o escaneando la etiqueta). Un compuesto
@@ -633,6 +653,15 @@ pendiente. El descuento de haberes siempre queda pendiente de la departamental.
 
 ## Precios, compras y recordatorios
 
+- En **Compras → Compras por producto** escaneá con Enter para consultar otro artículo
+  sin conservar los filtros previos. También se puede buscar por nombre, código,
+  proveedor, factura o remito. En **Gestión → ficha del producto → Compras** se ven
+  sólo compras confirmadas, con proveedor, fecha, comprobante, cantidad, precio unitario
+  pagado y subtotal. La fecha corresponde a la factura o, en su ausencia, al remito o a la carga.
+  Toda Supervisión de Miramar puede consultar esos renglones. El comprobante completo y
+  las compras sin confirmar o anuladas quedan limitados a las bocas asignadas o a Administración.
+  Las compras de AJBGestion permanecen en **Sistema anterior** porque sus renglones
+  no tienen un vínculo fiable con el catálogo actual.
 - El precio unitario de compra y el costo de referencia admiten hasta tres decimales
   con coma. Los subtotales se redondean a centavos después de multiplicar y el total
   suma los renglones redondeados. Por ejemplo, 3.750 unidades a $12,347 dan $46.301,25.

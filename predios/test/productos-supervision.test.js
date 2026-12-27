@@ -17,7 +17,8 @@ async function escenario(t) {
   const almacen = (await N.bocaAlmacen(db, ctx)).id;
   const comedor = (await db.get("SELECT id FROM predio_boca WHERE nombre = 'Comedor'")).id;
   const otra = (await db.get("SELECT id FROM predio_boca WHERE nombre = 'Confitería'")).id;
-  const llamar = usuario => (metodo, ruta, body = {}) => api.ejecutar({ ...ctx, usuario, body }, metodo, ruta);
+  const llamar = (usuario, codigoPredio = "MIRAMAR") => (metodo, ruta, body = {}, query = {}) =>
+    api.ejecutar({ ...ctx, usuario, body, query, codigoPredio }, metodo, ruta);
   const admin = llamar({ id: 90, nombre: "Administración", rol: "ADMIN" });
   const deposito = llamar({ id: 91, nombre: "Depósito", rol: "SUPERVISOR", bocas: [almacen] });
   const salon = llamar({ id: 92, nombre: "Salón", rol: "SUPERVISOR", bocas: [comedor] });
@@ -138,7 +139,7 @@ test("Supervisión no puede eliminar productos y las cuentas de Caja y Seguridad
   assert.equal((await admin("GET", "/productos/" + id)).producto.precio_compra, 1000);
 });
 
-test("para registrar y consultar compras Supervisión sigue necesitando Almacén", async t => {
+test("para registrar compras y abrir el comprobante completo Supervisión sigue necesitando Almacén", async t => {
   const { admin, salon, deposito, almacen, saldo } = await escenario(t);
   const { id } = await admin("POST", "/productos", producto);
   const proveedor = await admin("POST", "/proveedores", { razon_social: "Distribuidora" });
@@ -150,4 +151,46 @@ test("para registrar y consultar compras Supervisión sigue necesitando Almacén
   const ruta = "/compras/" + compra.id;
   assert.equal((await deposito("GET", ruta)).compra.boca_id, almacen);
   await assert.rejects(salon("GET", ruta), { status: 403 });
+});
+
+test("el historial por código muestra proveedores y costos pagados, también sin acceso al comprobante completo", async t => {
+  const { admin, deposito, salon, llamar, almacen } = await escenario(t);
+  const ruta = "/listados/compras_productos";
+  const { id } = await admin("POST", "/productos", { ...producto, codigo: "00123456" });
+  const otro = await admin("POST", "/productos", { ...producto, nombre: "Café en grano", codigo: "00123457" });
+  const a = await admin("POST", "/proveedores", { razon_social: "Norte" });
+  const b = await admin("POST", "/proveedores", { razon_social: "Sur" });
+  const item = { producto_id: id, cantidad: 2, precio_unitario: 12.345 };
+  await admin("POST", "/compras", { proveedor_id: a.id, factura: "F-1", fecha_factura: "2026-11-01",
+    items: [item, { ...item, producto_id: otro.id }], total_factura: 49.38 });
+  await admin("POST", "/compras", { proveedor_id: b.id, remito: "R-2", fecha_remito: "2026-11-02",
+    items: [{ ...item, precio_unitario: 10 }], total_factura: 20 });
+  const anulada = await admin("POST", "/compras", { proveedor_id: b.id, factura: "ANU", fecha_factura: "2026-11-03",
+    items: [item], total_factura: 24.69 });
+  await admin("POST", "/compras/" + anulada.id + "/anular", { motivo: "Duplicada" });
+  await admin("POST", "/compras/temporal", { proveedor_id: a.id, factura: "BORRADOR", operacion: "a".repeat(32), items: [item] });
+
+  const sinBocas = llamar({ id: 96, rol: "SUPERVISOR", bocas: [] });
+  for (const consultar of [salon, sinBocas]) {
+    assert.ok((await consultar("GET", ruta + "/meta")).columnas.some(c => c.clave === "precio_unitario"));
+    const r = await consultar("GET", ruta, {}, { q: "00123456" });
+    assert.deepEqual(r.filas.map(f => [f.fecha_factura, f.proveedor, f.precio_unitario, f.factura || f.remito, f.detalle_disponible]),
+      [["2026-11-02", "Sur", 10, "R-2", 0], ["2026-11-01", "Norte", 12.345, "F-1", 0]]);
+    assert.deepEqual(r.totales, { cantidad: 4, subtotal: 44.69 });
+    const csv = await consultar("GET", ruta, {}, { formato: "csv", f_producto: id });
+    assert.match(csv.csv, /12,345/);
+    assert.doesNotMatch(csv.csv, /ANU|BORRADOR|en grano|detalle_disponible/);
+    assert.equal((await consultar("GET", ruta, {}, { f_producto: id, f_desde: "2026-11-02" })).total, 1);
+  }
+  for (const consultar of [admin, deposito]) {
+    const r = await consultar("GET", ruta, {}, { f_producto: id });
+    assert.equal(r.total, 4);
+    assert.ok(r.filas.every(f => f.detalle_disponible === 1));
+    assert.deepEqual(r.totales, { cantidad: 4, subtotal: 44.69 });
+  }
+  for (const [rol, codigo] of [["SUPERVISOR", "PARADOR"], ["CAJERO", "MIRAMAR"], ["SEGURIDAD", "MIRAMAR"]]) {
+    const consultar = llamar({ id: 97, rol, bocas: [almacen] }, codigo);
+    await assert.rejects(consultar("GET", ruta + "/meta"), { status: 403 });
+    await assert.rejects(consultar("GET", ruta, {}, { formato: "csv" }), { status: 403 });
+  }
 });

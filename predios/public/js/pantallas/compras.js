@@ -10,6 +10,33 @@
     return (P.estado.sesion.puestos || []).some(function (p) { return p.es_almacen; });
   }
 
+  P.puedeVerComprasPorProducto = function () {
+    return P.esAdmin() || ((P.predioCodigo || P.estado.sesion?.predio?.codigo) === "MIRAMAR" && P.esSupervisor());
+  };
+
+  function puedeAbrirCompra(fila) { return Number(fila.detalle_disponible) === 1; }
+
+  // Dentro de la ficha, los filtros son independientes del listado general. Incluso al
+  // limpiarlos o exportar, la consulta corresponde sólo a las compras confirmadas del artículo.
+  P.comprasDelProducto = function (producto) {
+    return P.tabla({
+      listado: "compras_productos", recordar: false,
+      filtrosFijos: { f_producto: producto.id, f_estado: "CARGADA" },
+      filtrosOcultos: ["producto", "estado"],
+      columnasOcultas: ["producto", "estado", "precio_anterior", "factura", "remito"],
+      placeholderBuscar: "Proveedor, factura o remito",
+      tituloVacio: "No hay compras confirmadas de este producto",
+      puedeAbrir: puedeAbrirCompra,
+      alClickFila: function (f) { return P.verCompra(f.compra_id, null, false, true); },
+      celdas: {
+        proveedor: function (nombre, f) {
+          var comprobantes = [f.factura && "Factura " + f.factura, f.remito && "Remito " + f.remito].filter(Boolean);
+          return h("div", h("strong", nombre), comprobantes.length ? h("div.chico.texto-3", comprobantes.join(" · ")) : null);
+        },
+      },
+    });
+  };
+
   function filtroProductos(alCambiar) {
     var buscar = P.input({ tipo: "search", placeholder: "Nombre o código" });
     function normalizar(t) { return String(t || "").normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase(); }
@@ -25,7 +52,7 @@
     };
   }
 
-  P.verCompra = function (id, alCambiar, reanudar) {
+  P.verCompra = function (id, alCambiar, reanudar, soloLectura) {
     return P.get("/compras/" + id).then(function (d) {
       var c = d.compra;
       var temporal = c.estado === "TEMPORAL";
@@ -59,10 +86,10 @@
           diferencia && !temporal && !descartada ? P.mensaje("Redondeo de la factura: " + P.f.pesos(diferencia)) : null,
           c.observaciones ? P.mensaje(c.observaciones) : null),
         acciones: [
-          temporal && puedeComprar() ? P.btn("Editar o finalizar", { tipo: "primario", icono: "editar", onclick: function () {
+          !soloLectura && temporal && puedeComprar() ? P.btn("Editar o finalizar", { tipo: "primario", icono: "editar", onclick: function () {
             m.cerrar(); P.ruta.ir("/compras/" + c.id + "/editar");
           } }) : null,
-          P.esAdmin() && (temporal || c.estado === "CARGADA") ? P.btn(temporal ? "Descartar temporal" : "Anular compra", { tipo: "peligro", icono: "borrar", onclick: function () {
+          !soloLectura && P.esAdmin() && (temporal || c.estado === "CARGADA") ? P.btn(temporal ? "Descartar temporal" : "Anular compra", { tipo: "peligro", icono: "borrar", onclick: function () {
             P.pedirTexto((temporal ? "Descartar la temporal N° " : "Anular la compra N° ") + c.id, { etiqueta: "Motivo", requerido: true, aceptar: temporal ? "Descartar" : "Anular", peligro: true,
               subtitulo: temporal ? "Se descontará toda la mercadería recibida en esta temporal." : "Se descontará el stock ingresado. Se restaurarán los precios que todavía dependan de esta compra." }).then(function (motivo) {
               if (!motivo) return;
@@ -112,7 +139,7 @@
   P.ruta.registrar(/^\/compras$/, function (c) {
     var historico = puedeComprar() && (P.predioCodigo || P.estado.sesion?.predio?.codigo) === "MIRAMAR";
     var vistas = [{ valor: "compras", texto: "Compras" }];
-    if (P.esAdmin()) vistas.push({ valor: "productos", texto: "Compras por producto" });
+    if (P.puedeVerComprasPorProducto()) vistas.push({ valor: "productos", texto: "Compras por producto" });
     if (historico) vistas.push({ valor: "anteriores", texto: "Sistema anterior" });
     var vista = vistas.some(function (v) { return v.valor === P.cache["compras:vista"]; }) ? P.cache["compras:vista"] : "compras";
     var cabecera = h("div"), zona = h("div", { style: { marginTop: "14px" } });
@@ -143,15 +170,28 @@
         tabla = vista === "compras"
           ? P.tabla({ listado: "compras", alClickFila: function (f) { abrirCompra(f.id); }, tituloVacio: "Todavía no hay compras",
             textoVacio: historico ? "Para consultar las compras previas, abrí «Sistema anterior»." : "Cargá la primera con «Cargar compra»." })
-          : P.tabla({ listado: "compras_productos", alClickFila: function (f) { abrirCompra(f.compra_id); } });
+          : P.tabla({ listado: "compras_productos", placeholderBuscar: "Escaneá o buscá por producto, código o proveedor",
+            puedeAbrir: puedeAbrirCompra, alClickFila: function (f) { abrirCompra(f.compra_id); } });
       }
       P.reemplazar(zona, tabla.el);
     }
     function abrirCompra(id) {
-      var alCambiar = vista === "compras" ? tabla.recargar : null;
-      return P.verCompra(id, alCambiar, true);
+      return P.verCompra(id, tabla.recargar, true);
     }
     pintar();
+    if (P.puedeVerComprasPorProducto()) {
+      P.lectorProductosListado(c, function () { return vista === "productos"; }, function (exactas, leido) {
+        if (vista !== "productos") return;
+        if (exactas.length === 1) {
+          tabla.fijarBusqueda("", { producto: exactas[0].id });
+          P.aviso("Compras de " + exactas[0].nombre, "info");
+        } else {
+          tabla.fijarBusqueda(leido, {});
+          P.aviso(exactas.length > 1 ? "Varios productos tienen ese código. Revisá el producto de cada compra."
+            : "No encontramos un producto exacto. Revisá el código o buscá por nombre.", "info");
+        }
+      });
+    }
     P.continuidad.registrarVentana("compra-detalle", function (datos) { return abrirCompra(datos.id); });
     if (historico) P.continuidad.registrarVentana("compra-anterior", function (datos) { return verCompraAnterior(datos.id); });
   }, { titulo: "Compras" });

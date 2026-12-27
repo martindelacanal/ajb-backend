@@ -13,10 +13,16 @@
 
   function misBocas() { return (P.estado.sesion.usuario.bocas || []).map(Number); }
 
+  function supervisaMiramar() {
+    return (P.predioCodigo || P.estado.sesion?.predio?.codigo) === "MIRAMAR" && P.esSupervisor();
+  }
+
+  function gestionaEnvios() { return P.esAdmin() || supervisaMiramar(); }
+
   // Los puestos de la sesión incluyen las bocas activas, incluso las que no tienen caja.
   // En Mi AJB el código del predio viene en la página y en la red local, en la sesión.
   function bocasTraspasoSupervisor() {
-    if (!P.esSupervisor() || (P.predioCodigo || P.estado.sesion.predio?.codigo) !== "MIRAMAR") return null;
+    if (!supervisaMiramar()) return null;
     var asignadas = misBocas();
     var puestos = (P.estado.sesion.puestos || []).filter(function (p) { return asignadas.includes(Number(p.boca_id)); });
     function opcion(p) { return { valor: Number(p.boca_id), texto: p.boca, es_almacen: p.es_almacen }; }
@@ -30,6 +36,9 @@
   P.puedeTraspasar = function () { return P.esAdmin() || !!bocasTraspasoSupervisor(); };
 
   function tieneAlmacenDeOrigen() {
+    // En Mi AJB Administración no elige puesto. El formulario consulta los orígenes
+    // del predio y verifica que haya un Almacén habilitado antes de despachar.
+    if (P.modo === "remoto" && P.esAdmin()) return true;
     return (P.estado.sesion.puestos || []).some(function (p) { return p.es_almacen && p.es_origen; });
   }
 
@@ -82,6 +91,27 @@
         origen.addEventListener("change", actualizarDestino);
       }
       var lineas = [];
+      var bajaPorProducto = (esTraspaso || esEnvio) && gestionaEnvios();
+      var baja = bajaPorProducto ? P.check("Dar de baja todo en destino al recibir", false,
+        "También podés marcar cada producto en la lista. Usá la baja solo si la venta no descuenta ese insumo.",
+        function (marcada) {
+          lineas.forEach(function (l) { l.baja = marcada; });
+          pintar();
+        }) : P.esAdmin() && !esEnvio ? P.check("Dar de baja automáticamente en el stock", false,
+          "Al recibir los productos se descuenta la cantidad recibida del stock de destino.") : null;
+      function actualizarBaja() {
+        if (!bajaPorProducto) return;
+        baja.input.checked = !!lineas.length && lineas.every(function (l) { return l.baja; });
+        baja.input.indeterminate = !baja.input.checked && lineas.some(function (l) { return l.baja; });
+      }
+      function casillaBaja(l) {
+        var casilla = P.check("Baja al recibir", l.baja, null, function (marcada) {
+          l.baja = marcada;
+          actualizarBaja();
+        });
+        casilla.input.setAttribute("aria-label", "Dar de baja al recibir " + l.producto.nombre);
+        return casilla;
+      }
       var elegido = null;
       var disponible = h("div.campo-ayuda");
       var cantidad = P.input({ inputmode: "decimal", valor: "1" });
@@ -101,15 +131,15 @@
       }
       function modoCantidad() { return unidadCantidad ? unidadCantidad.valor() : "u"; }
       function textoAyuda() {
-        if (!elegido) return "Podés mandar una parte: 0,5 es la mitad. Las dos bocas quedan con stock.";
+        if (!elegido) return "Podés mandar una parte. 0,5 es la mitad.";
         var modo = modoCantidad();
         if (elegido.receta) {
           return modo === "porciones"
             ? "En porciones: se manda lo que corresponde de «" + elegido.receta.nombre + "» (rinde " + elegido.receta.rendimiento + " por " + (elegido.receta.unidad === "KG" ? "kilo" : "unidad") + ")."
-            : "Sale de «" + elegido.receta.nombre + "»: mandás una parte del insumo (" + (modo === "g" ? "en gramos" : modo === "kg" ? "en kilos, ej.: 0,5" : "ej.: 0,5 = la mitad") + ") y las dos bocas quedan con stock.";
+            : "Sale de «" + elegido.receta.nombre + "». Mandás una parte del insumo (" + (modo === "g" ? "en gramos" : modo === "kg" ? "en kilos, ej.: 0,5" : "ej.: 0,5 = la mitad") + ").";
         }
-        if (elegido.unidad === "KG") return modo === "g" ? "En gramos (ej.: 500). Las dos bocas quedan con stock." : "En kilos (ej.: 0,5 = medio kilo). Las dos bocas quedan con stock.";
-        return "Podés mandar una parte: 0,5 es la mitad. Las dos bocas quedan con stock.";
+        if (elegido.unidad === "KG") return modo === "g" ? "En gramos (ej.: 500)." : "En kilos (ej.: 0,5 = medio kilo).";
+        return "Podés mandar una parte. 0,5 es la mitad.";
       }
       function prepararCantidad() {
         var opciones = unidadesDe(elegido);
@@ -173,7 +203,7 @@
         var ex = lineas.filter(function (l) { return l.producto.id === elegido.id && !!l.porciones === porciones; })[0];
         if (ex) ex.cantidad = P.redondear(ex.cantidad + n, 3);
         else {
-          var linea = { producto: elegido, cantidad: n, porciones: porciones };
+          var linea = { producto: elegido, cantidad: n, porciones: porciones, baja: bajaPorProducto && baja.input.checked };
           linea.disponible = disponibleDeLinea(linea, elegido.disponible);
           lineas.push(linea);
         }
@@ -202,19 +232,19 @@
         lista.appendChild(h("table.tabla", h("thead", h("tr", h("th", "Producto"), h("th.der", "Cantidad"), h("th.der", "Disponible en origen"), h("th"))),
           h("tbody", lineas.map(function (l, i) {
             var falta = l.disponible !== undefined && l.cantidad > l.disponible;
-            return h("tr", h("td", h("strong", l.producto.nombre), l.producto.receta ? h("div.texto-3.chico", "Se manda «" + l.producto.receta.nombre + "»") : null),
+            return h("tr", h("td", h("strong", l.producto.nombre), l.producto.receta ? h("div.texto-3.chico", "Se manda «" + l.producto.receta.nombre + "»") : null,
+              bajaPorProducto && lineas.length > 1 ? h("div.chico", casillaBaja(l)) : null),
               h("td.der", l.porciones ? P.f.numero(l.cantidad) + (Number(l.cantidad) === 1 ? " porción" : " porciones") : P.f.cantidad(l.cantidad, unidadDeLinea(l))),
               h("td.der" + (falta ? ".negativo" : ""), l.disponible === undefined ? "—" : P.f.cantidad(l.disponible, unidadDeLinea(l)) + (falta ? " (no alcanza)" : "")),
-              h("td.acciones", P.btn("", { tipo: "texto", chico: true, icono: "cerrar", etiqueta: "Quitar", onclick: function () { lineas.splice(i, 1); pintar(); } })));
+              h("td.acciones", P.btn("", { tipo: "texto", chico: true, icono: "cerrar", etiqueta: "Quitar", onclick: function () { lineas.splice(i, 1); actualizarBaja(); pintar(); } })));
           }))));
       }
       pintar();
-      var baja = P.check("Dar de baja automáticamente en el stock", false, "Para destinos que consumen todo (por ejemplo, Limpieza): al recibirlo se descuenta del stock del destino.");
       var obs = P.input({ max: 250, placeholder: "Opcional" });
       var m = P.modal({
         titulo: esEnvio ? "Enviar mercadería" : esTraspaso ? "Traspaso entre bocas" : "Pedir productos",
-        subtitulo: esEnvio ? "Al despachar se descuenta de Almacén. El destino suma el stock al confirmar en Solicitudes → Para recibir." :
-          esTraspaso ? "Mueve el stock en el momento: queda despachado y recibido." : "El producto sale de la boca de origen y llega a la de destino. Origen lo despacha; destino confirma que lo recibió.",
+        subtitulo: esEnvio ? "Al despachar se descuenta de Almacén. El destino confirma en Solicitudes → Para recibir." :
+          esTraspaso ? "El traspaso queda despachado y recibido en el momento. Las bajas marcadas se aplican al guardarlo." : "El origen despacha los productos y el destino confirma que los recibió.",
         ancho: "ancha",
         alCerrar: function () { dejarDeLeer(); },
         contenido: h("div.columna",
@@ -223,15 +253,17 @@
             P.campo("Cantidad", h("div", h("div.fila.cantidad-con-unidad", cantidad, zonaUnidad), ayudaCantidad)),
             h("div.campo", h("span.campo-etiqueta", " "), P.btn("Agregar", { tipo: "celeste", icono: "mas", onclick: agregar }))),
           lista,
-          P.esAdmin() && !esEnvio ? baja : null,
+          baja,
           P.campo("Observaciones", obs)),
         acciones: [P.btn("Cancelar", { onclick: function () { m.cerrar(); } }), P.btn(esEnvio ? "Despachar" : esTraspaso ? "Registrar traspaso" : "Enviar solicitud", { tipo: "primario", icono: esTraspaso ? "traspaso" : "despachar", onclick: function (ev) {
           if (elegido && P.numeroDe(cantidad.value) > 0) agregar();
           if (!destino.value) { P.aviso("Elegí la boca de destino", "error"); destino.focus(); return; }
           if (!lineas.length) { P.aviso("Agregá al menos un producto", "error"); return; }
           var cuerpo = Object.assign({
-            boca_origen_id: Number(origen.value), boca_destino_id: Number(destino.value), baja_automatica: P.esAdmin() && baja.input.checked, observaciones: obs.value,
-            lineas: lineas.map(function (l) { return { producto_id: l.producto.id, cantidad: l.cantidad, porciones: l.porciones || undefined }; }),
+            boca_origen_id: Number(origen.value), boca_destino_id: Number(destino.value), baja_automatica: !!baja && baja.input.checked, observaciones: obs.value,
+            lineas: lineas.map(function (l) {
+              return { producto_id: l.producto.id, cantidad: l.cantidad, porciones: l.porciones || undefined, baja_automatica: l.baja || undefined };
+            }),
           }, autorizacion || {});
           P.ejecutar(ev.currentTarget, function () {
             var envio = esEnvio ? P.post("/envios", cuerpo) : P.conConfirmacionStock(function (confirmar) {
@@ -334,6 +366,45 @@
     });
   }
 
+  // El listado puede estar filtrado o paginado. Revisar el envío desde el servidor
+  // y enviar exactamente esa versión, incluso si cambia mientras está abierta la ventana.
+  function revisarEnvio(boton, fila, accion, recargar) {
+    var ruta = "/envios/" + fila.id;
+    var cancelar = accion === "cancelar";
+    P.ejecutar(boton, function () {
+      return P.get(ruta).then(function (envio) {
+        var motivo = cancelar ? P.input({ max: 255, requerido: true }) : null;
+        var m = P.modal({
+          titulo: (cancelar ? "Cancelar envío N° " : "Recibir envío N° ") + envio.lote,
+          subtitulo: envio.origen + " → " + envio.destino + " · " + P.f.cuantos(envio.lineas.length, "renglón pendiente", "renglones pendientes"),
+          contenido: h("div.columna",
+            P.mensaje(cancelar ? "Estas cantidades pendientes volverán al stock de " + envio.origen + "." :
+              "Revisá todos los productos pendientes de este envío, incluidos los de otras páginas.", cancelar ? "aviso" : "info"),
+            motivo ? P.campo("Motivo de la cancelación", motivo, { requerido: true }) : null,
+            h("ul.lista-simple", envio.lineas.map(function (l) {
+              return h("li", h("div", l.producto, !cancelar && l.baja_automatica ? h("div.texto-3.chico", "Baja automática al recibir") : null),
+                h("strong", P.f.cantidad(l.cantidad, l.unidad)));
+            }))),
+          acciones: [
+            P.btn("Volver", { onclick: function () { m.cerrar(); } }),
+            P.btn(cancelar ? "Confirmar cancelación" : "Confirmar recepción", {
+              tipo: cancelar ? "peligro-lleno" : "primario", onclick: function (ev) {
+                var cuerpo = { confirmar: true, lineas: envio.lineas };
+                if (motivo) {
+                  cuerpo.motivo = motivo.value.trim();
+                  if (!cuerpo.motivo) { P.aviso("Indicá el motivo de la cancelación.", "error"); motivo.focus(); return; }
+                }
+                P.ejecutar(ev.currentTarget, function () {
+                  return P.post(ruta + "/" + accion, cuerpo).then(function (r) { if (!r.encolado) P.aviso(r.mensaje, "ok"); });
+                }).catch(function () {}).finally(function () { m.cerrar(); recargar(); });
+              },
+            }),
+          ],
+        });
+      });
+    }).catch(function () { recargar(); });
+  }
+
   P.vistaSolicitudes = function (c, opciones) {
     opciones = opciones || {};
     var vista = P.cache["solicitudes:vista"] || "todas";
@@ -341,14 +412,23 @@
     var tabla = null;
     function acciones(f, recargar) {
       var mias = misBocas();
+      var gestionar = gestionaEnvios();
       var botones = [];
       if (f.estado === "PENDIENTE" && (P.esAdmin() || mias.indexOf(Number(f.boca_origen_id)) >= 0)) {
         botones.push(P.btn("Despachar", { tipo: "primario", chico: true, icono: "despachar", onclick: function (ev) { despachar(ev.currentTarget, f, recargar); } }));
         botones.push(P.btn("", { tipo: "texto", chico: true, icono: "cerrar", etiqueta: "Rechazar", onclick: function () { cambiar(f, "rechazar", recargar); } }));
       }
       if (f.estado === "DESPACHADA" && (P.esAdmin() || mias.indexOf(Number(f.boca_destino_id)) >= 0)) {
-        botones.push(P.btn("Recibí", { tipo: "ok", chico: true, icono: "recibir", onclick: function (ev) {
+        if (gestionar) botones.push(P.btn("Recibir todo", { tipo: "ok", chico: true, icono: "recibir", onclick: function (ev) {
+          revisarEnvio(ev.currentTarget, f, "recibir", recargar);
+        } }));
+        botones.push(P.btn(gestionar ? "Solo este" : "Recibí", { tipo: gestionar ? "secundario" : "ok", chico: true, icono: gestionar ? null : "recibir", titulo: "Recibir solo este renglón", onclick: function (ev) {
           P.ejecutar(ev.currentTarget, function () { return P.post("/solicitudes/" + f.id + "/recibir", {}).then(function (r) { if (!r.encolado) P.aviso(r.mensaje, "ok"); recargar(); }); }).catch(function () {});
+        } }));
+      }
+      if (f.estado === "DESPACHADA" && gestionar && (P.esAdmin() || mias.indexOf(Number(f.boca_origen_id)) >= 0)) {
+        botones.push(P.btn("Cancelar envío", { tipo: "peligro", chico: true, onclick: function (ev) {
+          revisarEnvio(ev.currentTarget, f, "cancelar", recargar);
         } }));
       }
       return botones;
@@ -385,11 +465,18 @@
         acciones: acciones,
         seleccion: vista === "recibir" ? {
           singular: "renglón", plural: "renglones", grupoVisible: "boca_destino_id",
-          ayuda: "Marcá un producto y usá la casilla superior para elegir todos los de ese destino en esta página.",
+          ayuda: gestionaEnvios() ? "«Recibir todo» incluye lo pendiente de ese envío en todas las páginas. Para una recepción parcial, marcá los productos de una misma boca." :
+            "Marcá un producto y usá la casilla superior para elegir todos los de ese destino en esta página.",
           etiquetaTodos: "Elegir todos los productos de este destino en la página",
           acciones: [{ texto: "Recibir seleccionados", icono: "recibir", tipo: "ok", accion: recibirElegidos }],
         } : null,
-        celdas: { cantidad: function (v, f) { return P.f.cantidad(v, f.unidad); } },
+        celdas: {
+          cantidad: function (v, f) { return P.f.cantidad(v, f.unidad); },
+          producto: function (v, f) {
+            if (f.estado !== "DESPACHADA") return v;
+            return h("div", P.textoTabla(v), h("div.chico.texto-3", "Envío N° " + (f.lote || f.id) + (Number(f.baja_automatica) ? " · Baja al recibir" : "")));
+          },
+        },
         tituloVacio: vista === "despachar" ? "No hay nada para despachar" : vista === "recibir" ? "No hay nada en camino" : "No hay solicitudes",
       });
       P.reemplazar(zona, tabla.el);
