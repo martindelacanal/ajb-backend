@@ -11,8 +11,9 @@ const { crearSqlite, asegurarEsquema } = require("../lib/db-sqlite");
 const { sembrarPredio } = require("../lib/semilla");
 const api = require("../lib/api");
 
-const persona = { usuario_id: 3, legajo: "2", nombre: "Pérez, Eva", documento: "30333444", departamental_id: 4, afiliado: false };
-const otroLegajo = { ...persona, legajo: "45", afiliado: true };
+const persona = { usuario_id: 3, legajo: "2", nombre: "Pérez, Eva", documento: "30333444", departamental_id: 4, afiliado: false,
+  situacion: "Empleado del gremio", departamental_padron: "La Plata Corte" };
+const otroLegajo = { ...persona, legajo: "45", afiliado: true, situacion: "Activo", departamental_padron: "La Plata" };
 const sinDni = { ...persona, usuario_id: 12, legajo: "114", nombre: "Lago, Ana", documento: null, afiliado: null };
 const personas = [persona, otroLegajo, sinDni];
 
@@ -26,6 +27,32 @@ function entorno(t) {
   t.after(() => fs.rmSync(base, { recursive: true, force: true }));
   return { base, padron: crearPadronLocal(base, 1) };
 }
+
+test("la copia anterior funciona offline hasta renovar los datos de situación por legajo", async t => {
+  const { base, padron } = entorno(t);
+  const { DatabaseSync } = require("node:sqlite");
+  const datos = paquete(personas);
+  fs.mkdirSync(path.join(base, "datos"));
+  const db = new DatabaseSync(path.join(base, "datos", "padron-miramar-1.db"));
+  try {
+    db.exec("CREATE TABLE version (version TEXT,total INTEGER,fecha TEXT);" +
+      "CREATE TABLE persona (usuario_id INTEGER,legajo TEXT,nombre TEXT,documento TEXT,departamental_id INTEGER,afiliado INTEGER,numero TEXT,dni TEXT,busqueda TEXT)");
+    db.prepare("INSERT INTO version VALUES (?, ?, ?)").run(datos.version, 1, "2026-12-26");
+    db.prepare("INSERT INTO persona VALUES (?,?,?,?,?,?,?,?,?)").run(3, "2", persona.nombre, persona.documento, 4, 0, "2", persona.documento, "perez, eva");
+  } finally { db.close(); }
+  assert.equal(padron.estado().total, 1);
+  assert.equal(padron.estado().version, null, "al reconectar pide el padrón completo aunque la versión coincida");
+  const anterior = padron.buscar(null, { numero: "2" })[0];
+  assert.equal(anterior.situacion, null);
+  assert.equal(anterior.departamental_padron, null);
+  assert.equal(anterior.nombre, persona.nombre);
+  await assert.rejects(padron.instalar(datos, () => false), /autorizado/);
+  assert.equal(padron.buscar(null, { nombre: "Pérez" })[0].legajo, "2");
+  await padron.instalar(datos, () => true);
+  assert.equal(padron.estado().version, datos.version);
+  assert.deepEqual(padron.buscar(null, { numero: persona.documento }).map(p => [p.legajo, p.situacion, p.departamental_padron, p.afiliado]),
+    [["2", "Empleado del gremio", "La Plata Corte", 0], ["45", "Activo", "La Plata", 1]]);
+});
 
 test("la copia íntegra sigue disponible sin conexión, incluso si se corta o falla una descarga posterior", async t => {
   const { base, padron } = entorno(t);
@@ -78,6 +105,8 @@ test("Gestión encuentra legajos sin crear cuentas, duplicar fichas ni asignar c
   assert.doesNotMatch((await listar("114", { formato: "csv" })).csv, /Lago/);
   assert.equal((await buscar("perez")).padron, undefined, "en caja sólo identificadores exactos");
   assert.equal((await buscar("30.333.444")).padron.length, 2);
+  assert.equal((await listar("2")).padron[0].departamental_padron, "La Plata Corte");
+  assert.equal((await buscar("2")).padron[0].situacion, "Empleado del gremio");
   const cajero = { ...admin, usuario: { rol: "CAJERO" } };
   assert.equal((await buscar("2", cajero)).padron, undefined, "sin puesto");
   await assert.rejects(listar("2", {}, cajero), { status: 403 });
@@ -93,12 +122,19 @@ test("Gestión encuentra legajos sin crear cuentas, duplicar fichas ni asignar c
   assert.equal(ficha.limite, 0);
   assert.equal(ficha.habilitado_descuento, 0);
   assert.equal((await buscar("2")).padron, undefined);
+  assert.equal((await buscar("2")).resultados[0].situacion, "Empleado del gremio");
+  assert.equal((await buscar("2")).resultados[0].afiliado, false);
   const alias = await buscar("45");
   assert.equal(alias.resultados[0].id, id);
+  assert.equal(alias.resultados[0].legajo_padron, "45");
+  assert.equal(alias.resultados[0].departamental_padron, "La Plata");
+  assert.equal(alias.resultados[0].situacion, "Activo");
+  assert.equal(alias.resultados[0].afiliado, true);
   assert.equal(alias.padron, undefined);
   assert.equal((await listar("45")).padron[0].ficha_id, id);
   const paraRecepcion = await api.ejecutar({ ...admin, query: { q: "45", identificacion: 1, recepcion: 1 } }, "GET", "/afiliados/buscar");
   assert.equal(paraRecepcion.padron[0].legajo, "45");
+  assert.equal(paraRecepcion.padron[0].situacion, "Activo");
   await assert.rejects(crear({ padron_id: 3, legajo: "45", limite: 500, habilitado_descuento: true }), { status: 409 });
   const alta = await crear({ padron_id: 12, legajo: "114", limite: 900, habilitado_descuento: true, observaciones: "Controlado" });
   assert.equal((await buscar("114")).resultados[0].disponible, 900);

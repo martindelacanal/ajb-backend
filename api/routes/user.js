@@ -17,6 +17,7 @@ const { verificarTokenConAutorizacionActual, resolverAccesoFamiliar, ErrorSesion
 const { crearSesion } = require("../security/sesiones-persistentes");
 const { ingresarPredio } = require("../security/predios-acceso");
 const { datosPublicosAcceso, exigirAccesoCuenta, exigirAltaParaUsuario, ErrorRestriccionCuenta, cuerpoRestriccion } = require("../security/restricciones-cuenta");
+const { datosPadron } = require("../data/padron");
 const { condicionModuloNotificacion } = require("../services/notificaciones-modulos");
 const { crearNotificacion, obtenerPreferenciasNotificaciones, guardarPreferenciasNotificaciones } = require("../services/notificaciones");
 const { leerCodigoBuscado } = require("../services/busqueda-codigos");
@@ -15908,7 +15909,7 @@ router.post("/tabla/usuarios", verifyToken, async (req, res) => {
         // Incluir legajos históricos dentro del mismo ámbito departamental.
         const porLegajo = /^[1-9]\d{0,8}$/.test(buscar);
         const otrosLegajos = porLegajo ? `OR u.id IN
-          (SELECT usuario_id FROM usuario_padron WHERE legajo = ? AND principal = 0)` : "";
+          (SELECT usuario_id FROM usuario_padron WHERE legajo = ? AND principal = 0 AND cod_sit <> '4')` : "";
         queryBuscar = `AND (CAST(u.id AS CHAR) LIKE ? OR u.nombre LIKE ? OR u.apellido LIKE ?
           OR CAST(u.documento AS CHAR) LIKE ? OR u.legajo LIKE ? OR r.nombre LIKE ?
           OR DATE_FORMAT(u.fecha_nacimiento, '%d/%m/%Y') LIKE ? OR DATE_FORMAT(u.fecha_creacion, '%d/%m/%Y') LIKE ?
@@ -16012,6 +16013,10 @@ router.post("/tabla/usuarios", verifyToken, async (req, res) => {
         whereClause = "AND " + whereConditions.join(" AND ");
       }
 
+      // Conservar la trazabilidad de las bajas sin incluirlas en el listado
+      // operativo. Un legajo no vigente nunca reemplaza al principal vigente.
+      const vigentes = `LEFT JOIN usuario_padron p ON p.usuario_id=u.id AND p.principal=1
+        WHERE (p.cod_sit IS NULL OR p.cod_sit <> '4' OR p.creado=0 OR u.habilitado='Y')`;
       // Query principal
       let query = `
         SELECT 
@@ -16038,6 +16043,7 @@ router.post("/tabla/usuarios", verifyToken, async (req, res) => {
           DATE_FORMAT(u.fecha_nacimiento, '%d/%m/%Y') AS fecha_nacimiento,
           u.documento,
           COALESCE(u.legajo, '') AS legajo,
+          p.cod_sit, p.dtal, p.afiliado,
           u.habilitado,
           u.modulo_coseguro,
           u.departamental_id,
@@ -16046,7 +16052,7 @@ router.post("/tabla/usuarios", verifyToken, async (req, res) => {
         FROM usuario u
         LEFT JOIN rol r ON u.rol_id = r.id
         LEFT JOIN correo_bienvenida cb ON cb.usuario_id = u.id
-        WHERE 1=1 
+        ${vigentes}
           ${queryBuscar}
           ${whereClause}
         ORDER BY ${queryOrderBy}, u.id DESC
@@ -16061,7 +16067,7 @@ router.post("/tabla/usuarios", verifyToken, async (req, res) => {
         FROM usuario u
         LEFT JOIN rol r ON u.rol_id = r.id
         LEFT JOIN correo_bienvenida cb ON cb.usuario_id = u.id
-        WHERE 1=1 
+        ${vigentes}
           ${queryBuscar}
           ${whereClause}
       `;
@@ -16072,7 +16078,11 @@ router.post("/tabla/usuarios", verifyToken, async (req, res) => {
       const numOfPages = Math.ceil(numOfResults / resultsPerPage);
 
       res.json({
-        results: rows.map(datosPublicosAcceso),
+        results: rows.map(({ cod_sit, dtal, afiliado, ...u }) => {
+          const p = datosPadron({ cod_sit, dtal, afiliado });
+          return { ...datosPublicosAcceso(u), situacion_padron: p.situacion,
+            departamental_padron: p.departamental_padron, afiliado_padron: p.afiliado };
+        }),
         numOfPages,
         totalItems: numOfResults,
         page: page - 1,
@@ -16261,7 +16271,9 @@ router.get("/usuario", verifyToken, async (req, res) => {
             departamental_id
           FROM usuario
           WHERE documento = ? AND (habilitado = 'Y' OR ? = 'admin'
-            OR (? = 'departamental' AND departamental_id = ?))`,
+            OR (? = 'departamental' AND departamental_id = ?))
+            AND NOT EXISTS (SELECT 1 FROM usuario_padron p WHERE p.usuario_id = usuario.id
+              AND p.principal = 1 AND p.cod_sit = '4' AND p.creado = 1 AND usuario.habilitado = 'N')`,
           [documento, cabecera.rol, cabecera.rol, cabecera.departamental_id || null]
         );
       res.status(200).json(rows);

@@ -5,6 +5,11 @@
   var P = window.P;
   var h = P.h;
 
+  P.detallePadron = function (p) {
+    return [p.situacion, p.departamental_padron || p.departamental,
+      p.afiliado == null ? null : p.afiliado ? "Afiliado" : "Sin afiliación"].filter(Boolean).join(" · ");
+  };
+
   P.cabeceraConAcciones = function (titulo, subtitulo, acciones) {
     return h("div.pagina-cabecera.pagina-cabecera-con-acciones",
       h("div.cabecera-titulo-acciones", h("h1.titulo-pagina", titulo), acciones),

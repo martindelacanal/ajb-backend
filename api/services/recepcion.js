@@ -67,7 +67,7 @@ async function opciones(c, codigos) {
 // completar una cuenta nueva del padrón que siga sin acceso ni grupo familiar.
 async function particularPadron(c, id, dni, bloquear = false) {
   const p = await uno(c, `SELECT u.id,u.documento AS dni,u.nombre,u.apellido,u.fecha_nacimiento
-    FROM usuario u JOIN usuario_padron pad ON pad.usuario_id=u.id AND pad.creado=1
+    FROM usuario u JOIN usuario_padron pad ON pad.usuario_id=u.id AND pad.creado=1 AND pad.cod_sit <> '4'
     WHERE u.id=? AND u.documento=? AND u.rol_id=4 AND u.tipo_persona_id=4 AND u.parentesco_id=1
       AND u.habilitado='N' AND u.usuario_familiar_id IS NULL AND u.es_familiar='N' AND COALESCE(u.email,'')=''
       AND u.area_turismo=0 AND u.area_coseguro=0

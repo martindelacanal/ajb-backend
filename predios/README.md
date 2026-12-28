@@ -481,8 +481,10 @@ combinados. Las anuladas quedan en cero en esa columna.
 
 En **Gestión → Afiliados** de Miramar, quitá los filtros y escribí el legajo
 completo, el DNI o tres letras del apellido. El padrón de Mi AJB incluye a
-empleados y personas sin afiliación, aunque no tengan reserva. Si aparecen
-varias coincidencias, revisá el nombre y el legajo antes de elegir. Para dar
+empleados y personas sin afiliación, aunque no tengan reserva. En Gestión y
+en Vender se muestran la situación, la departamental y la afiliación de cada
+legajo cuando se conocen. Si aparecen varias coincidencias, revisá el
+nombre y el legajo antes de elegir. Para dar
 crédito por primera vez, Administración toca **Asignar cupo**, ingresa el
 importe, marca **Puede comprar con orden de compra** y guarda. Si ya existe
 una ficha, usa **Abrir ficha → Editar / límite**. Los legajos asociados al

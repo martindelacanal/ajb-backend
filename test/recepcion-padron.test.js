@@ -27,10 +27,10 @@ function preparar(t) {
     usuario_familiar_id INTEGER, es_familiar TEXT DEFAULT 'N', departamental_id INTEGER DEFAULT 9, habilitado TEXT DEFAULT 'N', email TEXT, telefono TEXT,
     area_turismo INTEGER DEFAULT 0, area_coseguro INTEGER DEFAULT 0,
     modulo_turismo INTEGER DEFAULT 0, modulo_coseguro INTEGER DEFAULT 0, modulo_olimpiadas INTEGER DEFAULT 0, password TEXT);
-    CREATE TABLE usuario_padron (usuario_id INTEGER, legajo TEXT, principal INTEGER, creado INTEGER, afiliado INTEGER);
+    CREATE TABLE usuario_padron (usuario_id INTEGER, legajo TEXT, principal INTEGER, creado INTEGER, afiliado INTEGER, cod_sit TEXT, dtal TEXT);
     CREATE TABLE recepcion_particular (usuario_id INTEGER PRIMARY KEY, predio_id INTEGER);
     INSERT INTO usuario(id,documento,nombre,apellido,legajo,password) VALUES(7,99000123,'Ana','Prueba','250','!sin-acceso:prueba');
-    INSERT INTO usuario_padron VALUES(7,'250',1,1,1),(7,'350',0,0,1);`);
+    INSERT INTO usuario_padron VALUES(7,'250',1,1,1,'1','2'),(7,'350',0,0,1,'2','1'),(7,'450',0,1,0,'4','1');`);
   const resultados = {};
   const c = { async query(sql, params = []) {
     if (sql.includes("FROM servicio s JOIN")) return [[{ id: 2, nombre: "Camping" }]];
@@ -68,6 +68,7 @@ test("DNI y ambos legajos ofrecen una ficha de particular sólo en Miramar, sin 
     assert.deepEqual({ ...r.particular_padron }, { id: 7, dni: 99000123, nombre: "Ana", apellido: "Prueba", fecha_nacimiento: null });
   }
   assert.equal(alta(), undefined);
+  assert.deepEqual(await llamar("familia", { q: "450" }), { titular: null, personas: [] });
   assert.deepEqual(await llamar("familia", { q: "250" }, { ...predio, codigo: "PARADOR" }), { titular: null, personas: [] });
 });
 

@@ -10,11 +10,18 @@ function numero(valor) {
   return /^\d{1,12}$/.test(s) ? String(Number(s)) : null;
 }
 
+function detalle(p) {
+  return {
+    situacion: p.situacion || null, departamental_padron: p.departamental_padron || null,
+    afiliado: p.afiliado == null ? null : !!Number(p.afiliado),
+  };
+}
+
 function persona(p) {
   return {
     padron_id: Number(p.usuario_id), legajo: String(p.legajo), nombre: p.nombre,
     dni: p.documento ? String(p.documento) : null, departamental_id: Number(p.departamental_id) || null,
-    afiliado: p.afiliado == null ? null : !!Number(p.afiliado),
+    ...detalle(p),
   };
 }
 
@@ -57,7 +64,20 @@ function sinFicha(personas, locales, recepcion) {
   // En Recepción se puede elegir qué legajo imprimir. El cupo de Gestión
   // siempre corresponde a una sola ficha, aun si hay varios legajos.
   return personas.filter(p => !locales.some(f => mismaPersona(f, p) && (!recepcion || numero(f.legajo) === numero(p.legajo))))
-    .map(({ padron_id, legajo, nombre, dni }) => ({ padron_id, legajo, nombre, dni }));
+    .map(p => ({ padron_id: p.padron_id, legajo: p.legajo, nombre: p.nombre, dni: p.dni, ...detalle(p) }));
+}
+
+function fichaEnCaja(f, personas, recepcion) {
+  const ficha = { id: f.id, nombre: f.nombre, dni: f.dni, legajo: f.legajo };
+  const vinculados = personas.filter(p => mismaPersona(f, p));
+  const mismoLegajo = vinculados.find(p => numero(f.legajo) === numero(p.legajo));
+  if (mismoLegajo) return { ...ficha, ...detalle(mismoLegajo) };
+  // En órdenes de compra un legajo alternativo puede dar con el cupo del
+  // titular. Mostrar de qué legajo proviene la situación sin cambiar la ficha.
+  if (!recepcion && vinculados.length === 1) {
+    return { ...ficha, legajo_padron: vinculados[0].legajo, ...detalle(vinculados[0]) };
+  }
+  return ficha;
 }
 
 async function enGestion(ctx) {
@@ -75,4 +95,4 @@ async function enGestion(ctx) {
   });
 }
 
-module.exports = { buscar, seleccion, enCaja, sinFicha, enGestion };
+module.exports = { buscar, seleccion, enCaja, sinFicha, fichaEnCaja, enGestion };

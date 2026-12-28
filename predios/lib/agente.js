@@ -441,7 +441,7 @@ function crearAgente({ db, config, base, version, log, api, alActualizar, alRein
     if (!padron || !autorizado() || (!forzar && Date.now() < proximoPadron)) return;
     descargaPadron = (async () => {
       leerEstadoPadron();
-      const consulta = copiaPadron ? "?version=" + encodeURIComponent(copiaPadron.version) : "";
+      const consulta = copiaPadron?.version ? "?version=" + encodeURIComponent(copiaPadron.version) : "";
       const datos = await pedir("GET", "/padron" + consulta, { timeout: 120000 });
       if (!autorizado()) return;
       if (datos.sin_cambios) {

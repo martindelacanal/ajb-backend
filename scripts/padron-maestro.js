@@ -5,33 +5,31 @@
 const ExcelJS = require("exceljs");
 const { createHash } = require("node:crypto");
 const { esDniValido } = require("../api/security/dni");
+const { sedeMiAjb } = require("../api/data/padron");
 
 const COLUMNAS = ["legajo", "apeynom", "domicilio", "telefono", "localidad", "nro_doc",
   "cod_sit", "fec_ing", "sexo", "dtal", "fec_afi"];
-// El catálogo anterior tiene su propia numeración. Nunca usar dtal como FK.
-const SEDES = [null, "La Plata", "Provincia", "Mercedes", "San Nicolás", "Dolores",
-  "Bahía Blanca", "Azul", "Mar del Plata", "Junín", "San Isidro", "Trenque Lauquen",
-  "Morón", "Gral. San Martín", "Lomas de Zamora", "Necochea", "Pergamino", "Quilmes",
-  "Zárate-Campana", "La Matanza", "Moreno-Gral. Rodríguez", "Avellaneda-Lanús"];
+const COLUMNAS_REDUCIDAS = COLUMNAS.filter(c => !["telefono", "sexo", "fec_afi"].includes(c));
 
 const texto = v => v == null ? "" : String(v).trim().replace(/\s+/g, " ");
 const clave = v => texto(v).normalize("NFD").replace(/\p{M}/gu, "").toUpperCase().replace(/[^A-Z0-9]/g, "");
 const error = mensaje => Object.assign(new Error(mensaje), { esPadron: true });
 
-async function leerMaestro(buffer) {
+async function leerMaestro(buffer, { reducido = false } = {}) {
+  const columnas = reducido ? COLUMNAS_REDUCIDAS : COLUMNAS;
   if (buffer.length > 20 * 1024 * 1024) throw error("El maestro excede 20 MB");
   const libro = new ExcelJS.Workbook();
   await libro.xlsx.load(buffer);
   const hoja = libro.getWorksheet("MAESTRO");
-  if (!hoja || hoja.columnCount !== COLUMNAS.length || hoja.rowCount < 2 || hoja.rowCount > 100001 ||
-      COLUMNAS.some((k, i) => texto(hoja.getCell(1, i + 1).value).toLowerCase() !== k)) {
+  if (!hoja || hoja.columnCount !== columnas.length || hoja.rowCount < 2 || hoja.rowCount > 100001 ||
+      columnas.some((k, i) => texto(hoja.getCell(1, i + 1).value).toLowerCase() !== k)) {
     throw error("Revisá los encabezados y el tamaño de la hoja MAESTRO");
   }
   const vistos = new Set(), filas = [];
   hoja.eachRow((r, numero) => {
     if (numero === 1) return;
     const original = {};
-    for (const [i, k] of COLUMNAS.entries()) {
+    for (const [i, k] of columnas.entries()) {
       const v = r.getCell(i + 1).value;
       if (v != null && typeof v !== "string" && typeof v !== "number" && !(v instanceof Date)) {
         throw error(`Fórmula u objeto en la fila ${numero}`);
@@ -74,6 +72,7 @@ function preparar(filas, existentes, departamentales) {
   const porLegajo = new Map(existentes.filter(u => u.legajo).map(u => [texto(u.legajo), u]));
   const grupos = new Map(), nombresPorDni = new Map(), sinNombre = [];
   for (const f of filas) {
+    if (String(f.original.cod_sit) === "4") continue;
     const persona = separarNombre(f.original.apeynom);
     if (!persona) { sinNombre.push(f); continue; }
     if (persona.nombre.length > 45 || persona.apellido.length > 45) throw error(`Nombre demasiado largo en fila ${f.numero}`);
@@ -106,7 +105,7 @@ function preparar(filas, existentes, departamentales) {
     registros.sort((a, b) => Number(a.legajo) - Number(b.legajo));
     const principal = coincide ? registros.find(r => r.legajo === texto(existente.legajo)) : registros[0];
     const o = principal.original;
-    const departamental_id = sedes.get(clave(SEDES[texto(o.dtal)])) || null;
+    const departamental_id = sedes.get(clave(sedeMiAjb(o.dtal))) || null;
     if (!departamental_id) motivos.push("departamental_desconocida");
     if (!persona.nombre) motivos.push("nombre_incompleto");
     const direccion = texto(o.domicilio);
@@ -119,7 +118,7 @@ function preparar(filas, existentes, departamentales) {
       registros, revision: motivos.join(",") || null,
     });
   }
-  return { usuarios, sinNombre };
+  return { usuarios, sinNombre, bajas: filas.filter(f => String(f.original.cod_sit) === "4") };
 }
 
-module.exports = { leerMaestro, preparar, error, separarNombre, documentoValido };
+module.exports = { leerMaestro, preparar, error, separarNombre, documentoValido, clave };

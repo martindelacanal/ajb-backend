@@ -52,7 +52,7 @@ async function buscar(ctx) {
   const padron = Padron.sinFicha(personas, filas, recepcion);
   const extra = padron.length ? { padron } : {};
   if (recepcion) {
-    return { resultados: filas.map(({ id, nombre, dni, legajo }) => ({ id, nombre, dni, legajo })), ...extra };
+    return { resultados: filas.map(f => Padron.fichaEnCaja(f, personas, true)), ...extra };
   }
   const recepciones = filas.length ? await OpcionesBoca.bocasRecepcion(db, ctx) : [];
   const hoy = U.hoy();
@@ -60,7 +60,7 @@ async function buscar(ctx) {
   for (const f of filas) {
     const disp = await disponibleAfiliado(db, ctx, f.id, recepciones);
     if (identificacion) {
-      resultados.push({ id: f.id, nombre: f.nombre, dni: f.dni, legajo: f.legajo,
+      resultados.push({ ...Padron.fichaEnCaja(f, personas, false),
         habilitado_descuento: disp.habilitado, disponible: disp.disponible });
       continue;
     }

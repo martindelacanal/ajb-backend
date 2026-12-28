@@ -82,7 +82,8 @@ function pantalla(t) {
 
 test("buscar por legajo precarga la ficha y requiere habilitar la orden expresamente", async t => {
   const s = pantalla(t);
-  const persona = { usuario_id: 3, legajo: "2", nombre: "Prueba, Eva", documento: "33123456", departamental_id: null, afiliado: false };
+  const persona = { usuario_id: 3, legajo: "2", nombre: "Prueba, Eva", documento: "33123456", departamental_id: null, afiliado: false,
+    situacion: "Jubilado", departamental_padron: "La Plata Corte" };
   s.ctx.servicios = { padron: (_t, f) => f.numero === "2" || f.usuario_id === 3 ? [persona] : [] };
   await s.abrir();
   async function buscar() {
@@ -94,6 +95,7 @@ test("buscar por legajo precarga la ficha y requiere habilitar la orden expresam
   assert.equal(s.campos.Nombre.value, persona.nombre);
   assert.equal(s.campos.Legajo.value, persona.legajo);
   assert.equal(s.campos.DNI.value, persona.documento);
+  assert.equal(s.campos.Departamental.value, "La Plata Corte");
   assert.equal(s.campos.Nombre.readOnly, true);
   assert.equal(s.campos["Puede comprar con orden de compra"].input.checked, false);
   assert.deepEqual(s.pedidos, []);

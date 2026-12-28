@@ -11,7 +11,7 @@ async function libro(extra) {
   const w = new ExcelJS.Workbook();
   const hoja = w.addWorksheet("MAESTRO");
   hoja.addRow(["Legajo","APEYNOM","Domicilio","Telefono","Localidad","Nro_doc","cod_sit","fec_ing","sexo","dtal","Fec_afi"]);
-  hoja.addRow([2, "Pérez, Ana", null, "0000", null, 99888777, 4, 123456, 1, 3, new Date("2001-02-03")]);
+  hoja.addRow([2, "Pérez, Ana", null, "0000", null, 99888777, 3, 123456, 1, 3, new Date("2001-02-03")]);
   hoja.addRow([777777700, "PEREZ ANA", null, null, null, 99888777, 1]);
   hoja.addRow([77, "DE LA VEGA SOFÍA", null, null, null, 0, 3]);
   hoja.addRow([444, 12345, null, null, null, 0, 3]);
@@ -26,7 +26,7 @@ test("MAESTRO mantiene el legajo corto, la situación de cada fila y los datos o
   assert.equal(sinNombre[0].numero, 5);
   const [a, b] = usuarios;
   assert.deepEqual(a.registros.map(x => x.legajo), ["2", "777777700"]);
-  assert.deepEqual(a.registros.map(x => x.original.cod_sit), [4, 1]);
+  assert.deepEqual(a.registros.map(x => x.original.cod_sit), [3, 1]);
   assert.equal(a.registros[0].original.fec_afi, "2001-02-03");
   assert.equal(a.departamental_id, 49);
   assert.equal(a.telefono, "0000");
@@ -62,6 +62,7 @@ test("la revisión no escribe y un fallo en los legajos revierte las altas", asy
     rollback: async () => acciones.push("rollback"),
     async query(sql, params) {
       if (sql.startsWith("SET SESSION")) return [];
+      if (sql.startsWith("SHOW COLUMNS")) return [[{ Field: "dtal" }]];
       if (sql.includes("GET_LOCK")) return [[{ adquirido: 1 }]];
       if (sql.includes("RELEASE_LOCK")) { acciones.push("fin"); return []; }
       if (/^SHOW TABLES|^SELECT id,nombre/.test(sql)) return [[]];
@@ -86,7 +87,8 @@ test("la revisión no escribe y un fallo en los legajos revierte las altas", asy
 });
 
 test("sólo la instalación local de Miramar recibe el mínimo de datos, comprimido y versionado", async () => {
-  const f = { usuario_id: 88, legajo: "12", documento: null, nombre: "Díaz, Alba", departamental_id: 1, afiliado: null };
+  const f = { usuario_id: 88, legajo: "12", documento: null, nombre: "Díaz, Alba", departamental_id: 1, afiliado: null,
+    situacion: null, departamental_padron: null };
   const db = { query: async () => [[{ ...f, telefono: "privado", email: "privado", origen: "privado" }]] };
   const predio = { codigo: "MIRAMAR", escritor: "LOCAL", instancia_id: "a", equipo_id: "b" };
   const req = { predio, query: {}, acceptsEncodings: () => true };

@@ -48,7 +48,7 @@
         h("div.grilla.grilla-3", P.campo("DNI", dni), P.campo("Legajo", legajo), P.campo("Nombre", nombre, { requerido: true })),
         h("div.grilla.grilla-2", P.campo(usaOrdenes() ? "Cupo para órdenes de compra" : "Límite de descuento", h("div.campo-con-prefijo", h("span", "$"), limite),
           { ayuda: usaOrdenes() ? "Se comparte entre las bocas de venta. La planilla de Recepción no consume este cupo." : "Lo que puede consumir con descuento de haberes." }),
-          sistema ? P.campo("Departamental", P.input({ valor: base.departamental, soloLectura: true })) : P.campo("Departamental", departamental.el)),
+          sistema ? P.campo("Departamental", P.input({ valor: base.departamental_padron || base.departamental, soloLectura: true })) : P.campo("Departamental", departamental.el)),
         habilitado, P.campo("Observaciones", obs)),
       acciones: [P.btn("Cancelar", { onclick: function () { m.cerrar(); } }), P.btn("Guardar", { tipo: "primario", icono: "check", onclick: function (ev) {
         P.ejecutar(ev.currentTarget, function () {
@@ -169,10 +169,11 @@
     function padron(datos) {
       if (!datos.padron?.length) return null;
       return h("div.hoja-cuerpo", h("h2.seccion-titulo", "Padrón de Mi AJB"),
-        h("ul.lista-simple", datos.padron.map(function (p) {
-          var detalle = ["Legajo " + p.legajo, p.dni ? "DNI " + P.documento(p.dni) : null, p.departamental,
-            p.afiliado == null ? null : p.afiliado ? "Afiliado" : "Sin afiliación"].filter(Boolean).join(" · ");
-          return h("li", h("div", h("strong", p.nombre), h("div.texto-3.chico", detalle)),
+        h("ul.lista-simple.padron-resultados", datos.padron.map(function (p) {
+          var identificacion = "Legajo " + p.legajo + (p.dni ? " · DNI " + P.documento(p.dni) : "");
+          var detalle = P.detallePadron(p);
+          return h("li", h("div", h("strong", p.nombre), h("div.texto-3.chico", identificacion),
+            detalle ? h("div.texto-3.chico", detalle) : null),
             P.esAdmin() ? P.btn(p.ficha_id ? "Abrir ficha" : "Asignar cupo", {
               tipo: "suave", chico: true, onclick: function () {
                 if (p.ficha_id) P.ruta.ir("/afiliados/" + p.ficha_id);

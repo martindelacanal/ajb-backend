@@ -912,11 +912,13 @@ test("Recepción exige identificación y admite un cliente fuera del padrón. Im
 });
 
 test("un legajo del padrón completa Recepción y no habilita órdenes de compra en otras bocas", async () => {
-  const buscar = async () => ({ resultados: [], padron: [{ padron_id: 42, legajo: "2", nombre: "Prueba, Ana", dni: null }] });
+  const buscar = async () => ({ resultados: [], padron: [{ padron_id: 42, legajo: "2", nombre: "Prueba, Ana", dni: null,
+    afiliado: false, situacion: "Empleado de obra social", departamental_padron: "La Plata Corte" }] });
   const s = await abrirRecepcion();
   s.P.get = buscar;
   await s.identificar("2");
   assert.match(s.textos(), /Prueba, Ana.*Legajo 2/);
+  assert.match(s.textos(), /Empleado de obra social · La Plata Corte · Sin afiliación/);
   assert.equal(s.contenedor().querySelector("#nombre-cliente"), null);
   assert.equal(s.boton("Cobrar").disabled, false);
   await s.tecla("F9");
@@ -926,6 +928,7 @@ test("un legajo del padrón completa Recepción y no habilita órdenes de compra
   otra.boton("Orden de compra").click();
   await otra.identificar("2");
   assert.match(otra.textos(), /Prueba, Ana.*Legajo 2.*Sin orden de compra habilitada/);
+  assert.match(otra.textos(), /Empleado de obra social · La Plata Corte · Sin afiliación/);
   assert.equal(otra.boton("Cobrar").disabled, true);
   await otra.tecla("F9");
   assert.deepEqual(otra.escrituras, []);

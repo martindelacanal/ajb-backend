@@ -7,16 +7,18 @@ const { createHash } = require("node:crypto");
 const { promisify } = require("node:util");
 const gzip = promisify(require("node:zlib").gzip);
 const U = require("../../predios/lib/util");
+const { datosPadron } = require("../data/padron");
 
 const legajoActual = "IF(p.principal = 0, p.legajo, TRIM(u.legajo))";
 const nombreActual = "TRIM(CONCAT_WS(', ', NULLIF(TRIM(u.apellido), ''), NULLIF(TRIM(u.nombre), '')))";
 const consulta = (candidatos = "") => `SELECT u.id AS usuario_id, ${legajoActual} AS legajo,
-    ${nombreActual} AS nombre, u.documento, u.departamental_id,
+    ${nombreActual} AS nombre, u.documento, u.departamental_id, p.cod_sit, p.dtal,
     IF(u.rol_id = 2 AND u.habilitado = 'Y' AND u.usuario_familiar_id IS NULL, 1, p.afiliado) AS afiliado
   FROM usuario u
   ${candidatos}
   LEFT JOIN usuario_padron p ON p.usuario_id = u.id
   WHERE (p.usuario_id IS NOT NULL OR (u.rol_id = 2 AND u.habilitado = 'Y' AND u.usuario_familiar_id IS NULL))
+    AND (p.cod_sit IS NULL OR p.cod_sit <> '4')
     AND (p.principal IS NULL OR p.principal = 1 OR u.legajo IS NULL OR p.legajo <> TRIM(u.legajo))
     AND ${legajoActual} REGEXP '^[0-9]{1,9}$'
     AND ${nombreActual} <> ''`;
@@ -26,7 +28,7 @@ function ficha(f) {
     usuario_id: Number(f.usuario_id), legajo: String(f.legajo), nombre: f.nombre,
     documento: f.documento > 0 ? String(f.documento) : null,
     departamental_id: Number(f.departamental_id) || null,
-    afiliado: f.afiliado == null ? null : !!Number(f.afiliado),
+    ...datosPadron(f),
   };
 }
 

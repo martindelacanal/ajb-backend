@@ -651,13 +651,16 @@
       return nombre.trim().split(/\s+/).filter(function (palabra) { return /\p{L}/u.test(palabra); }).length >= 2;
     }
     function identificacion(a) {
-      return [a.dni ? "DNI " + a.dni : "", a.legajo ? "Legajo " + a.legajo : ""].filter(Boolean).join(" · ");
+      var legajo = a.legajo_padron || a.legajo;
+      return [a.dni ? "DNI " + a.dni : "", legajo ? "Legajo " + legajo : "",
+        a.legajo_padron && a.legajo ? "Cuenta del legajo " + a.legajo : ""].filter(Boolean).join(" · ");
     }
     function consultarAfiliados(texto) {
       return P.get("/afiliados/buscar" + P.qs({ q: texto, identificacion: 1, recepcion: recepcion ? 1 : null }));
     }
     function clienteDeFicha(a) {
-      var dato = { afiliado_id: a.id, nombre: a.nombre, dni: a.dni, legajo: a.legajo };
+      var dato = { afiliado_id: a.id, nombre: a.nombre, dni: a.dni, legajo: a.legajo, legajo_padron: a.legajo_padron,
+        situacion: a.situacion, departamental_padron: a.departamental_padron, afiliado: a.afiliado };
       if (a.padron_id) dato.padron_id = a.padron_id;
       if (ordenCompra) {
         dato.habilitado_descuento = a.habilitado_descuento;
@@ -678,7 +681,8 @@
           }];
           return personas.map(function (a) {
             return { valor: a.id || "padron-" + a.padron_id + "-" + a.legajo, texto: a.nombre,
-              detalle: identificacion(a) + (a.padron_id ? " · Mi AJB" : ""), dato: clienteDeFicha(a) };
+              detalle: [identificacion(a), P.detallePadron(a), a.padron_id ? "Mi AJB" : null].filter(Boolean).join(" · "),
+              dato: clienteDeFicha(a) };
           });
         });
       },
@@ -709,7 +713,7 @@
       a.disponible = null;
       pintarAfiliado();
       pintarTotales();
-      consultarAfiliados(a.legajo || a.dni).then(function (r) {
+      consultarAfiliados(a.legajo_padron || a.legajo || a.dni).then(function (r) {
         return r.resultados.find(function (f) { return f.id === a.afiliado_id; });
       }).catch(function () { return null; }).then(function (ficha) {
         // No reemplazar a quien se eligió después ni tocar otra pantalla.
@@ -778,8 +782,10 @@
               a.habilitado_descuento ? "Disponible para la orden " + P.f.pesos(a.disponible) : "Orden de compra no habilitada"),
             esperando ? null : P.btn("Actualizar cupo", { tipo: "texto", chico: true, onclick: actualizarCupo }));
         }
+        var detalle = P.detallePadron(a);
         zonaAfiliado.appendChild(h("div.fila-separada",
-          h("div.espacio", h("strong", a.nombre), h("div.texto-3.chico", identificacion(a)), avisoPlanilla(), cupo),
+          h("div.espacio", h("strong", a.nombre), h("div.texto-3.chico", identificacion(a)),
+            detalle ? h("div.texto-3.chico", detalle) : null, avisoPlanilla(), cupo),
           cambiar));
         return;
       }

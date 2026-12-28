@@ -16,6 +16,8 @@ const TABLA = `CREATE TABLE IF NOT EXISTS usuario_padron (
   principal TINYINT NOT NULL,
   creado TINYINT NOT NULL,
   cod_sit VARCHAR(12) NOT NULL,
+  dtal VARCHAR(12) NULL,
+  fuente_afiliacion CHAR(64) CHARACTER SET ascii NULL,
   afiliado TINYINT NULL,
   revision VARCHAR(160) NULL,
   fila INT UNSIGNED NOT NULL,
@@ -28,13 +30,18 @@ const TABLA = `CREATE TABLE IF NOT EXISTS usuario_padron (
 
 async function prepararEsquema(db, produccion) {
   await db.query(TABLA);
+  const [columnas] = await db.query("SHOW COLUMNS FROM usuario_padron");
+  if (!columnas.some(c => c.Field === "dtal")) {
+    await db.query(`ALTER TABLE usuario_padron ADD COLUMN dtal VARCHAR(12) NULL,
+      ADD COLUMN fuente_afiliacion CHAR(64) CHARACTER SET ascii NULL, ALGORITHM=INSTANT`);
+  }
   if (!produccion) return;
   // El runtime sólo consulta la proyección necesaria para identificar personas.
   const [[{ base }]] = await db.query("SELECT DATABASE() AS base");
   const [cuentas] = await db.query("SELECT User,Host FROM mysql.user WHERE User='miajb_runtime'");
   if (cuentas.length !== 1) throw error("No se pudo identificar la cuenta de ejecución");
   const c = cuentas[0];
-  await db.query(`GRANT SELECT (usuario_id, legajo, principal, afiliado, creado)
+  await db.query(`GRANT SELECT (usuario_id, legajo, principal, afiliado, creado, cod_sit, dtal)
     ON ${mysql.escapeId(base)}.usuario_padron TO ${mysql.escape(c.User)}@${mysql.escape(c.Host)}`);
 }
 
@@ -61,17 +68,18 @@ async function guardarUsuarios(db, usuarios) {
 
 async function guardarLegajos(db, plan, huella) {
   const filas = [];
-  function agregar(registro, u) {
+  function agregar(registro, u, motivo) {
     filas.push([registro.legajo, u?.usuario_id ?? null, Number(u?.legajo === registro.legajo),
-      Number(!!u?.creado), String(registro.original.cod_sit), u ? u.revision : "sin_nombre",
+      Number(!!u?.creado), String(registro.original.cod_sit), registro.original.dtal ?? null, u ? u.revision : motivo,
       registro.numero, huella, JSON.stringify(registro.original)]);
   }
   for (const u of plan.usuarios) for (const f of u.registros) agregar(f, u);
-  for (const f of plan.sinNombre) agregar(f, null);
+  for (const f of plan.sinNombre) agregar(f, null, "sin_nombre");
+  for (const f of plan.bajas) agregar(f, null, "baja_historica");
   for (let i = 0; i < filas.length; i += 1000) {
     const lote = filas.slice(i, i + 1000);
     const [r] = await db.query(`INSERT INTO usuario_padron
-      (legajo, usuario_id, principal, creado, cod_sit, revision, fila, archivo_sha256, origen) VALUES ?`, [lote]);
+      (legajo, usuario_id, principal, creado, cod_sit, dtal, revision, fila, archivo_sha256, origen) VALUES ?`, [lote]);
     if (r.affectedRows !== lote.length || r.warningStatus) throw error("No se pudieron registrar todos los legajos");
   }
   const [auditoria] = await db.query(`INSERT INTO historial_usuario
@@ -110,7 +118,8 @@ async function importar(db, { filas, huella }, { aplicar = false, produccion = f
     const [sedes] = await db.query("SELECT id,nombre FROM departamental");
     const plan = preparar(filas, existentes, sedes);
     const altas = plan.usuarios.filter(u => u.creado);
-    const resumen = { archivo_sha256: huella, filas: filas.length, legajos: filas.length - plan.sinNombre.length,
+    const resumen = { archivo_sha256: huella, filas: filas.length, legajos: filas.length - plan.sinNombre.length - plan.bajas.length,
+      bajas: plan.bajas.length,
       sin_nombre: plan.sinNombre.length, personas: plan.usuarios.length, nuevos: altas.length,
       existentes: plan.usuarios.length - altas.length, sin_dni: altas.filter(u => !u.documento).length,
       revisar: plan.usuarios.filter(u => u.revision).length };
@@ -176,4 +185,4 @@ if (require.main === module) main().catch(e => {
   console.error(e.esPadron ? e.message : e.code || "No se pudo procesar el maestro");
   process.exitCode = 1;
 });
-module.exports = { importar };
+module.exports = { importar, prepararEsquema };

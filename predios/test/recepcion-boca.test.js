@@ -94,7 +94,8 @@ test("Recepción identifica empleados por el padrón y valida la selección al c
   const venta = { items: [{ producto_id: p.id, cantidad: 1 }], forma_pago: "DESCUENTO" };
   const identificacion = { padron_id: 9, legajo: "2" };
   const datos = await e.get(caja, "/afiliados/buscar", { q: "02", identificacion: 1, recepcion: 1 });
-  assert.deepEqual(datos, { resultados: [], padron: [{ ...identificacion, nombre: persona.nombre, dni: persona.documento }] });
+  assert.deepEqual(datos, { resultados: [], padron: [{ ...identificacion, nombre: persona.nombre, dni: persona.documento,
+    afiliado: false, situacion: null, departamental_padron: null }] });
   await assert.rejects(e.post(caja, "/ventas", { ...venta, cliente: { ...identificacion, legajo: "20" } }), { status: 409 });
   await assert.rejects(e.post(caja, "/ventas", { ...venta, cliente: { ...identificacion, afiliado_id: 2 } }), { status: 400 });
   await assert.rejects(e.post(caja, "/ventas", { ...venta, cliente: { legajo: "2", nombre: "Dato manual" } }), /figura en el padrón/);

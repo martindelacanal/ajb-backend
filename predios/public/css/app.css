@@ -694,6 +694,8 @@ table.tabla { width: 100%; border-collapse: separate; border-spacing: 0; font-si
 .lista-simple { margin: 0; padding: 0; list-style: none; }
 .lista-simple li { display: flex; gap: 12px; align-items: center; justify-content: space-between; padding: 11px 0; border-bottom: 1px solid var(--linea); }
 .lista-simple li:last-child { border-bottom: 0; }
+.padron-resultados li { flex-wrap: wrap; }
+.padron-resultados li > div { min-width: 0; flex: 1 1 220px; overflow-wrap: anywhere; }
 .sistema-estado .btn { max-width: 100%; white-space: normal; }
 .aviso-relevo-lan .mensaje > div { min-width: 0; }
 .relevo-lan-url { width: 31ch; max-width: 100%; }
