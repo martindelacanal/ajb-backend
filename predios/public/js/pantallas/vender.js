@@ -72,6 +72,7 @@
   // igual que en el camping, pero no cobra ni cambia nada de la caja.
   function pantallaVenta(c, puesto) {
     var vista = !!puesto.vista;
+    var miramar = (P.predioCodigo || P.estado.sesion?.predio?.codigo) === "MIRAMAR";
     var claveBorrador = (vista ? "predio.vista-venta." + (P.predioCodigo || "") + "." : "predio.venta.") + puesto.caja_id;
     var datosPrevios = P.continuidad.datosPantalla();
     if (datosPrevios && datosPrevios.caja !== puesto.caja_id) datosPrevios = null;
@@ -160,7 +161,12 @@
         // El lector escribió a continuación de algo a medio buscar: vale el código solo.
         if (lecturaPegada && lecturaPegada.texto === texto) { combo.leer(lecturaPegada.codigo); return; }
         // El aviso de producto ausente es de quien cobra para Administración: en la vista sólo se informa.
-        if (vista) { P.aviso("«" + texto + "» no está entre lo que esta boca puede vender ahora: puede faltarle precio o stock, o ser de uso interno. Revisalo en Gestión > Productos.", "info", 8000); return; }
+        if (vista) {
+          P.aviso("«" + texto + "» no está entre lo que esta boca puede vender ahora" + (miramar
+            ? ". Revisá si ingresó el producto o su insumo en esta boca. También puede faltarle precio o stock, o ser de uso interno."
+            : ": puede faltarle precio o stock, o ser de uso interno. Revisalo en Gestión > Productos."), "info", 8000);
+          return;
+        }
         buscarProductoAusente(texto);
       },
     });
@@ -235,17 +241,26 @@
       combo.limpiar();
       var avisosPrevios = document.getElementById("avisos");
       if (avisosPrevios) P.vaciar(avisosPrevios);
+      var ayudaBusqueda = miramar
+        ? "Acá aparecen los productos que ingresaron en esta boca, aunque estén agotados o sin precio. Para las porciones cuenta el ingreso del insumo." +
+          (opcionesBoca.alquileres ? " Los alquileres por día no requieren stock." : "")
+        : "Buscá y elegí el producto de la lista. Acá podés consultar todo el catálogo, incluidos los productos agotados o sin precio.";
+      var ayudaAviso = miramar
+        ? "Si no aparece, escribí el nombre o el código y tocá «Enviar aviso» para que lo revise el administrador."
+        : "Si tampoco lo encontrás en el catálogo, podés enviar la búsqueda al administrador.";
       var consulta = { producto: null, estado: "NO_ENCONTRADO" };
       var busquedaResuelta = null;
       var pedidoConsulta = 0;
       var enviando = false;
       var buscador = P.combo({
-        placeholder: "Escaneá el código o buscá en todos los productos", textoLibre: true, elegirUnico: false, abrirAlEnfocar: true,
+        placeholder: miramar ? "Escaneá el código o escribí el nombre" : "Escaneá el código o buscá en todos los productos",
+        textoLibre: true, elegirUnico: false, abrirAlEnfocar: true,
         buscar: function (busqueda) {
           return P.get("/productos/buscar" + P.qs({ q: busqueda, contexto: "aviso", boca_id: puesto.boca_id })).then(function (productos) {
             return productos.map(function (p) {
               return { valor: p.id, texto: p.nombre, codigo: p.codigo, exacto: p.exacto, requiereEleccion: !!p.sugerido, dato: p, busqueda: busqueda,
-                detalle: [p.codigo ? "Código " + p.codigo : null, P.detalleStockProducto(p, true), Number(p.precio_venta) > 0 ? null : "Sin precio", p.destino === "USO_INTERNO" ? "Uso interno" : null].filter(Boolean).join(" · "),
+                detalle: [p.codigo ? "Código " + p.codigo : null, miramar && p.receta ? "Sale de " + p.receta.nombre : null,
+                  P.detalleStockProducto(p, true), Number(p.precio_venta) > 0 ? null : "Sin precio", p.destino === "USO_INTERNO" ? "Uso interno" : null].filter(Boolean).join(" · "),
                 lado: Number(p.precio_venta) > 0 ? P.f.pesos(p.precio_venta) : "Sin precio" };
             });
           });
@@ -295,8 +310,8 @@
             : duplicado ? "Este código está asociado a más de un producto. Pedile al administrador que revise los códigos del catálogo antes de venderlo."
             : disponible ? (p && p.sin_control_stock ? "Podés agregarlo a la venta. Admite stock negativo." : "Podés agregarlo a la venta.")
               : p ? "Este producto no tiene stock suficiente registrado en esta boca. Al enviar el aviso, el administrador recibirá el producto, tu usuario, la boca, la caja y el horario para revisar los movimientos."
-                : "Buscá y elegí el producto de la lista. Acá podés consultar todo el catálogo, incluidos los productos agotados o sin precio.", "aviso"),
-          !soloInformar() && !disponible ? h("p.texto-3.chico", p ? (sinPrecio ? "También figura sin stock. Podés enviar el aviso al administrador; el producto no se agregará a la venta hasta que tenga precio." : "Podrás venderlo cuando haya stock en esta boca.") : "Si tampoco lo encontrás en el catálogo, podés enviar la búsqueda al administrador.") : null);
+                : ayudaBusqueda, "aviso"),
+          !soloInformar() && !disponible ? h("p.texto-3.chico", p ? (sinPrecio ? "También figura sin stock. Podés enviar el aviso al administrador; el producto no se agregará a la venta hasta que tenga precio." : "Podrás venderlo cuando haya stock en esta boca.") : ayudaAviso) : null);
       }
       function fijarProducto(p, busqueda) {
         var estadoProducto = p.estado_venta || (p.destino === "USO_INTERNO" ? "USO_INTERNO" : !(Number(p.precio_venta) > 0) ? "SIN_PRECIO" : sinStock(p) ? "SIN_STOCK" : "DISPONIBLE");
@@ -332,7 +347,8 @@
         acciones: [P.btn("Cancelar", { onclick: function () { m.cerrar(); } }), enviar],
         alCerrar: function () { pedidoConsulta++; buscador.limpiar(); combo.foco(); },
       });
-      if (anterior) {
+      // En Miramar conservamos la búsqueda, pero volvemos a consultar la boca antes de ofrecer un producto guardado.
+      if (anterior && !miramar) {
         if (anterior.consulta.producto) fijarProducto(anterior.consulta.producto, anterior.busqueda);
         else { consulta = anterior.consulta; busquedaResuelta = anterior.busqueda; pintarConsulta(); }
       } else {
@@ -509,13 +525,16 @@
       if (!estado.items.length) {
         // Con el panel de alquileres a la vista, el lugar es para elegirlos.
         if (recepcion) {
-          tablaItems.appendChild(h("p.items-vacio.items-vacio-chico", "Todavía no hay nada en la venta. Buscá el producto arriba o elegí un alquiler."));
+          tablaItems.appendChild(h("p.items-vacio.items-vacio-chico", miramar
+            ? "Todavía no hay nada en la venta. Buscá un producto recibido en esta boca o elegí un alquiler."
+            : "Todavía no hay nada en la venta. Buscá el producto arriba o elegí un alquiler."));
           return;
         }
         tablaItems.appendChild(h("div.items-vacio",
           ilustracionVacia(),
           h("strong", "Escaneá el primer producto"),
-          h("span.chico", opcionesBoca.compuestos_sin_stock ? "También podés buscarlo por nombre. Los productos de venta compuesta admiten stock negativo." :
+          h("span.chico", miramar ? "Buscá por nombre entre los productos que ingresaron en esta boca. Los de venta compuesta admiten stock negativo desde el primer ingreso. Para las porciones cuenta el ingreso del insumo." :
+            opcionesBoca.compuestos_sin_stock ? "También podés buscarlo por nombre. Los productos de venta compuesta admiten stock negativo." :
             "También podés buscarlo por nombre y elegirlo en la lista. Un código completo que coincide se carga con Enter.")));
         return;
       }

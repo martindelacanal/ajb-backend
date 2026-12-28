@@ -104,7 +104,7 @@ test("importa el catálogo y elimina de a uno, varios o por filtro", async () =>
   // Volver a importar no duplica nada.
   assert.match(importar(true), /productos: 0/);
 
-  // La caja no vende productos sin precio.
+  // Una ficha importada sin ingresos todavía no forma parte de la caja.
   const opBocas = await ok("GET", "/opciones/bocas", { token: admin });
   const proveeduria = opBocas.find((b) => b.texto === "Proveeduría").valor;
   const cajaProv = (await ok("GET", "/opciones/cajas", { token: admin })).find((c) => c.boca_id === proveeduria).valor;
@@ -114,7 +114,14 @@ test("importa el catálogo y elimina de a uno, varios o por filtro", async () =>
   await ok("POST", "/sesion/puesto", { token: cajero, cuerpo: { boca_id: proveeduria, caja_id: cajaProv } });
   const apertura = await ok("POST", "/caja/apertura", { token: admin, cuerpo: { caja_id: cajaProv, importe: 1000 } });
   await ok("POST", `/caja/apertura/${apertura.id}/verificar`, { token: cajero, cuerpo: { correcto: 1 } });
-  const sinPrecioVenta = await api("POST", "/ventas", { token: cajero, cuerpo: { items: [{ producto_id: milanesa.id, cantidad: 1 }], forma_pago: "QR" } });
+  const vender = producto_id => api("POST", "/ventas", { token: cajero, cuerpo: { items: [{ producto_id, cantidad: 1 }], forma_pago: "QR" } });
+  const sinIngreso = await vender(milanesa.id);
+  assert.equal(sinIngreso.status, 409);
+  assert.equal(sinIngreso.json.codigo, "PRODUCTO_NO_RECIBIDO");
+  const recibido = await ok("POST", "/productos", { token: admin, cuerpo: {
+    nombre: "Plato sin precio", destino: "VENTA_COMPUESTA", cantidad_almacen: 1, boca_stock_id: proveeduria,
+  } });
+  const sinPrecioVenta = await vender(recibido.id);
   assert.equal(sinPrecioVenta.status, 409);
   assert.equal(sinPrecioVenta.json.codigo, "SIN_PRECIO");
   await ok("PUT", `/productos/${desayuno.id}`, { token: admin, cuerpo: { cantidad_almacen: 1 } });

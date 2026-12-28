@@ -47,8 +47,21 @@ function resolver(ctx, nombre, valor) {
   return opciones;
 }
 
-// Regla de venta de todas las cajas de Miramar, independiente del nombre de la boca.
-// Permite un saldo negativo, pero siempre se registra la salida en el kardex.
+// Usa el stock físico de Porciones.joinStockVenta (el del insumo para una receta).
+// Una fila en cero puede ser sólo un bloqueo. Tampoco una venta anterior en
+// negativo o su anulación prueban que la boca haya recibido el producto.
+function catalogoVentaSql(ctx, opciones) {
+  if (ctx.codigoPredio !== "MIRAMAR") return "1";
+  const porDia = opciones.alquileres ? "p.destino = 'ALQUILER' OR " : "";
+  return `(${porDia}(s.id IS NOT NULL AND (s.cantidad > 0 OR EXISTS (
+    SELECT 1 FROM predio_movimiento ingreso
+    WHERE ingreso.predio_id = s.predio_id AND ingreso.producto_id = s.producto_id
+      AND ingreso.boca_id = s.boca_id AND ingreso.cantidad > 0
+      AND ingreso.tipo IN ('TRASPASO_ENTRADA','ALTA_INICIAL','ALTA','COMPRA','AJUSTE','AJUSTE_CONTEO')
+  ))))`;
+}
+
+// La excepción de saldo sólo se aplica después de comprobar el catálogo de la boca.
 function admiteStockNegativo(ctx, producto) {
   return ctx.codigoPredio === "MIRAMAR" && producto.destino === "VENTA_COMPUESTA";
 }
@@ -109,4 +122,4 @@ function planillaRecepcionSql(ids, prefijo = "") {
     AND ${prefijo}liquidacion_id IS NULL`;
 }
 
-module.exports = { PREFIJO, CAMPOS, porDefecto, resolver, admiteStockNegativo, leer, paraVenta, validar, guardar, bocasRecepcion, planillaRecepcionSql };
+module.exports = { PREFIJO, CAMPOS, porDefecto, resolver, catalogoVentaSql, admiteStockNegativo, leer, paraVenta, validar, guardar, bocasRecepcion, planillaRecepcionSql };

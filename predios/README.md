@@ -310,8 +310,8 @@ Comprobar el acuse de la orden y comparar cantidades y huellas con la réplica.
 - La lista de ventas ofrece productos activos con precio de venta y stock positivo en la boca elegida,
   salvo las excepciones de stock indicadas a continuación. Al escanear el código exacto
   de un producto que quedó fuera del desplegable, la caja indica si le falta precio o stock.
-  «¿No aparece el producto?» permite buscar en todo el catálogo, incluidos los agotados,
-  elegir un producto y enviar el aviso en un solo diálogo. Se exceptúan del control de
+  «¿No aparece el producto?» permite buscar también los agotados y los que no tienen precio.
+  Si falta un producto, se puede enviar al administrador el texto de la búsqueda. Se exceptúan del control de
   stock los alquileres por día en bocas habilitadas y la venta compuesta en Miramar.
   Si el stock disponible resulta insuficiente, la caja mantiene el carrito pendiente y
   permite avisar al administrador. El cobro se habilita al corregir cantidades o reponer stock.
@@ -319,7 +319,14 @@ Comprobar el acuse de la orden y comparar cantidades y huellas con la réplica.
   base e indicar cuántas porciones rinde cada unidad. Distintos tamaños pueden compartir
   el mismo paquete. Caja registra las porciones vendidas y el consumo estimado del insumo
   en los movimientos de la boca. Sin insumo configurado descuenta stock propio.
-- En **todas las bocas de Miramar**, cada producto de **Venta compuesta** con precio
+- En **Miramar**, la lista de **Vender**, el lector, la consulta de faltantes y el cobro
+  exigen que la mercadería haya ingresado en esa boca. También se aplica a la vista remota.
+  El envío cuenta al confirmar la recepción. Un traspaso directo ingresa en el momento.
+  También cuentan el saldo positivo y las entradas por inventario inicial, alta, compra o ajuste.
+  Una venta anterior sin ingreso, su anulación y los despachos pendientes no habilitan el producto.
+  Para las porciones cuenta el ingreso del insumo. Los alquileres por día siguen disponibles en las
+  bocas habilitadas. Compras, pedidos y Gestión mantienen el acceso al catálogo general.
+- Después del primer ingreso, cada producto de **Venta compuesta** con precio en Miramar
   muestra «Admite stock negativo» en **Vender**. Se puede cobrar por unidad, por kilo o por
   porción aunque el saldo esté en cero o en negativo. Si la boca recibió una milanesa y
   vende cinco, queda en −4. Si el café tiene receta, se descuenta el consumo estimado
@@ -868,7 +875,7 @@ disponible. Recuperar el archivo no instala servicios ni habilita otro escritor.
   usado por una porción puede dejar stock negativo en el origen con confirmación explícita.
 - La caja comprueba todas las cantidades en la boca del puesto. La venta directa descuenta
   unidades y la compuesta descuenta stock propio o su insumo. En Miramar la venta compuesta
-  puede dejar ese saldo en negativo. El alquiler comprueba disponibilidad
+  puede dejar ese saldo en negativo después del primer ingreso en la boca. El alquiler comprueba disponibilidad
   y conserva las unidades para el siguiente alquiler; en las bocas con «Alquileres por día»
   se cobra por cantidad y días sin comprobar stock.
 - Disponible de un afiliado = límite − consumos con descuento todavía sin liquidar.

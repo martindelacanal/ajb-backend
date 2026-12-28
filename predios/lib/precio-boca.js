@@ -2,6 +2,8 @@
 
 const N = require("./negocio");
 const U = require("./util");
+const OpcionesBoca = require("./opciones-boca");
+const Porciones = require("./porciones");
 const precioVenta = require("../public/js/precio-venta");
 const redondearVenta = importe => precioVenta(importe);
 
@@ -85,10 +87,20 @@ async function registrarMargenBoca(t, ctx, bocaId) {
   for (const fila of filas) await historialBoca(t, ctx, fila.id, fila, "MARGEN_BOCA", bocaId);
 }
 
-async function productoEnBoca(t, ctx, productoId, bocaId, { bloquear = false } = {}) {
-  return t.get(`SELECT p.*, ${precioBocaSql} AS precio_caja FROM predio_producto p
+async function productoEnBoca(t, ctx, productoId, bocaId, { bloquear = false, opcionesBoca } = {}) {
+  // Revalidar también carritos guardados y avisos por ID antes de informar
+  // precios o crear el saldo de un producto que nunca ingresó en esta caja.
+  const miramar = ctx.codigoPredio === "MIRAMAR";
+  if (miramar) opcionesBoca ??= await OpcionesBoca.paraVenta(t, ctx, bocaId);
+  const fila = await t.get(`SELECT p.*, ${precioBocaSql} AS precio_caja,
+      ${OpcionesBoca.catalogoVentaSql(ctx, opcionesBoca)} AS en_boca FROM predio_producto p
     JOIN predio_boca b ON b.predio_id = p.predio_id AND b.id = ? ${joinMargenSql}
+    ${miramar ? Porciones.joinStockVenta : ""}
     WHERE p.predio_id = ? AND p.id = ?${bloquear ? t.forUpdate : ""}`, [bocaId, ctx.pid, productoId]);
+  if (fila && !Number(fila.en_boca)) {
+    throw U.error("Esta boca todavía no recibió el producto. Revisá el envío o sacalo de la venta.", 409, { codigo: "PRODUCTO_NO_RECIBIDO" });
+  }
+  return fila;
 }
 
 module.exports = { redondearVenta, precioVenta, precioGeneralSql, precioBocaSql, joinMargenSql, bloquearPrecios,

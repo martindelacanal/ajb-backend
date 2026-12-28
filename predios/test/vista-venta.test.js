@@ -102,6 +102,13 @@ test("desde el sistema general se ve en cada caja lo mismo que ve quien cobra", 
   // La segunda caja de la boca muestra lo mismo: el stock es de la boca.
   assert.deepEqual(await vista(e.adminGeneral, e.cajaProveeduria2, "/productos/buscar", { venta: "1", q: "gaseosa" }), enProveeduria);
 
+  const plato = await e.producto({ nombre: "Milanesa con papas", destino: "VENTA_COMPUESTA", precio_venta_manual: 10000, cantidad_almacen: 1, boca_stock_id: e.comedor.id });
+  await e.producto({ nombre: "Milanesa de nalga", destino: "VENTA_COMPUESTA", precio_venta_manual: 12000, cantidad_almacen: 1 });
+  const buscarPlato = caja => vista(e.adminGeneral, caja, "/productos/buscar", { venta: "1", q: "milanesa" });
+  assert.deepEqual((await buscarPlato(e.cajaComedor)).map(p => p.id), [plato.id]);
+  assert.deepEqual(await buscarPlato(e.cajaProveeduria), []);
+  assert.deepEqual(await buscarPlato(e.cajaRecepcion), []);
+
   // Panel de alquileres por día de Recepción, con lo que queda libre hoy.
   const alquileres = await vista(e.adminGeneral, e.cajaRecepcion, "/ventas/alquileres");
   assert.deepEqual(alquileres, await e.pedir(mica, "GET", "/ventas/alquileres"));

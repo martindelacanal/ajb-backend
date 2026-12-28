@@ -32,6 +32,12 @@ async function veCostos(db, ctx) {
   return Number(fila?.n || 0) > 0;
 }
 
+// Los cajeros que también trabajan en Almacén necesitan el buscador general
+// al cargar compras. En Vender siempre rige la boca del puesto, para todo rol.
+function cajeroDeMostrador(ctx, costos) {
+  return ctx.codigoPredio === "MIRAMAR" && ctx.usuario.rol === "CAJERO" && !!ctx.sesion?.caja_id && !costos;
+}
+
 // ------------------------------------------------------------------ opciones
 
 async function opciones(ctx) {
@@ -75,9 +81,21 @@ async function opciones(ctx) {
       return filas.map((f) => ({ valor: f.id, texto: f.razon_social, detalle: [f.codigo, f.cuit].filter(Boolean).join(" · ") }));
     }
     case "productos": {
-      const filas = await db.all(
-        "SELECT id, nombre, codigo, precio_venta, precio_compra, margen, destino FROM predio_producto WHERE predio_id = ? AND activo = 1 ORDER BY nombre", [pid]);
       const costos = await veCostos(db, ctx);
+      const limitar = cajeroDeMostrador(ctx, costos);
+      let uniones = "", filtro = "";
+      const parametros = [pid];
+      if (limitar) {
+        const puesto = exigirPuesto(ctx);
+        exigirBoca(ctx, puesto.boca_id);
+        const opciones = await OpcionesBoca.paraVenta(db, ctx, puesto.boca_id);
+        uniones = `JOIN predio_boca b ON b.predio_id = p.predio_id AND b.id = ? ${Porciones.joinStockVenta}`;
+        filtro = ` AND ${OpcionesBoca.catalogoVentaSql(ctx, opciones)}`;
+        parametros.unshift(puesto.boca_id);
+      }
+      const filas = await db.all(
+        `SELECT p.id, p.nombre, p.codigo, p.precio_venta, p.precio_compra, p.margen, p.destino
+         FROM predio_producto p ${uniones} WHERE p.predio_id = ? AND p.activo = 1${filtro} ORDER BY p.nombre`, parametros);
       return filas.map((f) => ({
         valor: f.id, texto: f.nombre, codigo: f.codigo, precio_venta: PB.redondearVenta(f.precio_venta),
         precio_compra: costos ? Number(f.precio_compra || 0) : undefined, margen: costos ? Number(f.margen || 0) : undefined, destino: f.destino,
@@ -139,11 +157,14 @@ function presentarBusqueda(f, { q, costos, catalogoAviso, ocultarStock, etiqueta
 // Una etiqueta de balanza (2 + código del producto + gramos) trae el producto y su peso.
 async function buscarProductos(ctx) {
   const q = String(ctx.query.q || "").trim().slice(0, 80);
+  const db = ctx.db;
+  const costos = await veCostos(db, ctx);
   let bocaId = Number(ctx.query.boca_id) || null;
   const soloVenta = ctx.query.venta === "1";
   const catalogoAviso = ctx.query.contexto === "aviso";
+  const enCaja = soloVenta || catalogoAviso || (cajeroDeMostrador(ctx, costos) && ctx.query.contexto !== "pedido");
   const sinStock = soloVenta && ctx.query.sin_stock === "1";
-  if (soloVenta || catalogoAviso) {
+  if (enCaja) {
     const puesto = exigirPuesto(ctx);
     if (bocaId && bocaId !== Number(puesto.boca_id)) throw U.error("La búsqueda de ventas corresponde a la boca de tu caja", 403);
     bocaId = Number(puesto.boca_id);
@@ -157,22 +178,21 @@ async function buscarProductos(ctx) {
       && await ctx.db.get("SELECT id FROM predio_boca WHERE predio_id = ? AND id = ? AND activo = 1 AND es_origen = 1", [ctx.pid, bocaId]);
     if (!origen) exigirBoca(ctx, bocaId);
   }
-  const db = ctx.db;
+  const opcionesBoca = enCaja ? await OpcionesBoca.paraVenta(db, ctx, bocaId) : null;
   const lectura = await resolverLectura(ctx, q);
-  if (soloVenta && /^\d{1,60}$/.test(q)) {
-    const puntual = await consultarCodigo({ ...ctx, query: { codigo: q } }, lectura);
+  if ((soloVenta || (enCaja && ctx.codigoPredio === "MIRAMAR")) && /^\d{1,60}$/.test(q)) {
+    const puntual = await consultarCodigo({ ...ctx, query: { codigo: q } }, lectura, opcionesBoca);
+    // Un código exacto de otra boca tampoco debe sugerir un artículo parecido.
+    if (puntual.estado === "FUERA_DE_BOCA") return [];
     // Un código exacto no vendible debe explicar su problema; no sugerir otro
     // producto de código parecido como si el escaneo no hubiera encontrado nada.
-    if (["SIN_PRECIO", "SIN_STOCK", "CODIGO_DUPLICADO"].includes(puntual.estado)) return [];
+    if (soloVenta && ["SIN_PRECIO", "SIN_STOCK", "CODIGO_DUPLICADO"].includes(puntual.estado)) return [];
   }
   const params = [bocaId || -1, ctx.pid];
-  const enCaja = soloVenta || catalogoAviso;
-  const opcionesBoca = enCaja ? await OpcionesBoca.paraVenta(db, ctx, bocaId) : null;
   const stockSql = enCaja ? Porciones.stockVentaSql : "COALESCE(s.cantidad, 0)";
   const uniones = `LEFT JOIN predio_boca b ON b.predio_id = p.predio_id AND b.id = ?
     ${PB.joinMargenSql} ${enCaja ? Porciones.joinStockVenta : `${Porciones.joinReceta}
     LEFT JOIN predio_stock s ON s.predio_id = p.predio_id AND s.producto_id = p.id AND s.boca_id = b.id`}`;
-  const costos = await veCostos(db, ctx);
   const ocultarStock = !!(await Conteo.conteoEnCurso(db, ctx));
   const ultimoCosto = costos && !soloVenta && !catalogoAviso
     ? `(SELECT ci.precio_unitario FROM predio_compra_item ci JOIN predio_compra c ON c.predio_id = ci.predio_id AND c.id = ci.compra_id
@@ -182,6 +202,7 @@ async function buscarProductos(ctx) {
     ${compuestoConNegativoSql} AS admite_negativo, ri.valor + 0 AS insumo_id,
     rr.valor + 0 AS rendimiento, ins.nombre AS insumo_nombre, ins.unidad AS insumo_unidad`;
   let where = "p.predio_id = ? AND p.activo = 1";
+  if (enCaja) where += ` AND ${OpcionesBoca.catalogoVentaSql(ctx, opcionesBoca)}`;
   if (soloVenta) {
     where += ` AND p.destino <> 'USO_INTERNO' AND (${PB.precioBocaSql}) > 0`;
     const disponibles = [`(${stockSql}) > 0`];
@@ -230,26 +251,31 @@ async function buscarProductos(ctx) {
 
 // Diagnóstico puntual del código leído, sin enumerar los productos excluidos.
 // Una etiqueta de balanza se resuelve por el código del producto y trae el peso.
-async function consultarCodigo(ctx, lectura) {
+async function consultarCodigo(ctx, lectura, opcionesBoca) {
   const puesto = exigirPuesto(ctx);
   exigirBoca(ctx, puesto.boca_id);
   const codigo = U.texto(ctx.query.codigo, { max: 60, requerido: true, campo: "El código escaneado" });
   const { codigo: guardado, etiqueta, idImportado, confirmar } = lectura || await resolverLectura(ctx, codigo);
-  if (confirmar) return { producto: null, estado: "REQUIERE_CONFIRMACION" };
+  opcionesBoca ??= await OpcionesBoca.paraVenta(ctx.db, ctx, puesto.boca_id);
   const filas = await ctx.db.all(
-    `SELECT p.id, p.nombre, p.codigo, ${PB.precioBocaSql} AS precio_venta, p.destino, p.unidad, ${Porciones.stockVentaSql} AS stock_boca, ${compuestoConNegativoSql} AS admite_negativo
+    `SELECT p.id, p.nombre, p.codigo, ${PB.precioBocaSql} AS precio_venta, p.destino, p.unidad, ${Porciones.stockVentaSql} AS stock_boca,
+       ${compuestoConNegativoSql} AS admite_negativo, ${OpcionesBoca.catalogoVentaSql(ctx, opcionesBoca)} AS en_boca
      FROM predio_producto p JOIN predio_boca b ON b.predio_id = p.predio_id AND b.id = ? ${PB.joinMargenSql}
      ${Porciones.joinStockVenta}
      WHERE p.predio_id = ? AND p.activo = 1 AND p.destino <> 'USO_INTERNO' AND p.codigo = ? LIMIT 2`, [puesto.boca_id, ctx.pid, guardado]);
+  if (filas.length && !filas.some(f => Number(f.en_boca))) {
+    return { producto: null, estado: lectura ? "FUERA_DE_BOCA" : "NO_ENCONTRADO" };
+  }
   if (filas.length !== 1) return { producto: null, estado: filas.length ? "CODIGO_DUPLICADO" : "NO_ENCONTRADO" };
-  const { admite_negativo, ...p } = filas[0];
+  if (confirmar) return { producto: null, estado: "REQUIERE_CONFIRMACION" };
+  const { admite_negativo, en_boca, ...p } = filas[0];
   if (idImportado && p.id !== idImportado) return { producto: null, estado: "NO_ENCONTRADO" };
   p.precio_venta = Number(p.precio_venta || 0);
   p.stock_boca = Number(p.stock_boca || 0);
   p.unidad = p.unidad === "KG" ? "KG" : null;
   const peso = etiqueta && p.unidad === "KG" ? etiqueta.kg : null;
   if (etiqueta) Object.assign(p, { etiqueta: etiqueta.etiqueta, peso: etiqueta.kg });
-  if (p.destino === "ALQUILER" && (await OpcionesBoca.leer(ctx.db, ctx, puesto.boca_id)).alquileres) p.por_dia = true;
+  if (p.destino === "ALQUILER" && opcionesBoca.alquileres) p.por_dia = true;
   if (Number(admite_negativo) === 1 && OpcionesBoca.admiteStockNegativo(ctx, p)) p.sin_control_stock = true;
   const estado = p.precio_venta <= 0 ? "SIN_PRECIO" : (!p.por_dia && !p.sin_control_stock && (p.stock_boca <= 0 || (peso && p.stock_boca < peso)) ? "SIN_STOCK" : "DISPONIBLE");
   if (await Conteo.conteoEnCurso(ctx.db, ctx)) { p.stock_boca = null; p.stock_oculto = true; }

@@ -591,6 +591,12 @@ test("Recepción cobra los alquileres por día sin depender del stock y lo demá
   // En una boca sin alquileres por día todo sigue como antes: el alquiler necesita stock.
   const nacho = await e.turnoDe(e.cajaProveeduria, "Nacho");
   assert.deepEqual(await get(nacho, "/productos/buscar", { q: "caba", venta: "1" }), []);
+  await assert.rejects(vender(nacho, { producto_id: cabana.id, cantidad: 1 }), { codigo: "PRODUCTO_NO_RECIBIDO" });
+  await db.tx(async t => {
+    const par = { bocaId: nacho.sesion.boca_id, productoId: cabana.id };
+    await N.moverStock(t, admin, { ...par, cantidad: 1, tipo: "ALTA" });
+    await N.moverStock(t, admin, { ...par, cantidad: -1, tipo: "BAJA" });
+  });
   await assert.rejects(vender(nacho, { producto_id: cabana.id, cantidad: 1, dias: 2 }), { codigo: "SIN_COBRO_POR_DIA" });
   await assert.rejects(vender(nacho, { producto_id: cabana.id, cantidad: 1 }), { codigo: "SIN_STOCK" });
   assert.deepEqual(await get(nacho, "/ventas/alquileres"), { habilitado: false, fecha: U.hoy(), productos: [] });

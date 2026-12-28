@@ -318,7 +318,7 @@ async function crearVenta(ctx) {
     // Todas las cajas bloquean los productos en el mismo orden. Se conserva el
     // orden del carrito para el ticket y se evitan bloqueos cruzados entre cajas.
     for (const productoId of [...new Set(renglones.map(r => r.productoId))].sort((a, b) => a - b)) {
-      const p = await productoEnBoca(t, ctx, productoId, caja.boca_id, { bloquear: true });
+      const p = await productoEnBoca(t, ctx, productoId, caja.boca_id, { bloquear: true, opcionesBoca });
       if (!p) throw U.error("Uno de los productos no existe", 404);
       productos.set(productoId, p);
       if (preciosEsperados.has(productoId) && preciosEsperados.get(productoId) !== Number(p.precio_caja))

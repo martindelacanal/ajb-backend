@@ -431,13 +431,6 @@ async function traspaso(ctx, directo) {
       : await verificarDisponibles(t, ctx, origenId, lineas, { mover: true, soloActivos: true });
     if (!directo && faltantes.length) {
       const f = faltantes[0];
-      // Un envío físico sí exige saldo. Si solo querían habilitar un plato,
-      // indicar dónde cobrarlo sin registrar un movimiento ficticio.
-      if (OpcionesBoca.admiteStockNegativo(ctx, f) && !porciones.some(p => p.insumo_id === f.producto_id)
-          && await t.get("SELECT id FROM predio_caja WHERE predio_id = ? AND boca_id = ? AND activo = 1 LIMIT 1", [ctx.pid, destinoId])) {
-        throw U.error(`Stock insuficiente para despachar «${f.producto}». En ${destino.nombre} podés buscarlo en Vender sin enviarlo desde Almacén. Verificá que tenga precio de venta.`, 409,
-          { codigo: "SIN_STOCK", faltantes });
-      }
       throw U.error(`Stock insuficiente de «${f.producto}». Hay ${f.disponible} y se necesitan ${f.pedido}.`, 409, { codigo: "SIN_STOCK", faltantes });
     }
     const ahora = U.fechaHora();

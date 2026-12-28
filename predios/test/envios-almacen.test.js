@@ -85,18 +85,60 @@ test("Usuario de boca con solo Almacén carga compras y despacha pedidos autoriz
   assert.equal(await saldo(2, 1), 3);
 });
 
-test("el envío sin saldo orienta a vender el plato en Comedor sin inventar una entrega", async t => {
+test("un envío sin saldo no registra la entrega ni sugiere cobrar un plato no recibido", async t => {
   const { db, ctx, supervisor, envio, post, saldo } = await escenario(t);
   const producto_id = await db.tx(tx => N.insertar(tx, ctx, "predio_producto", {
     nombre: "Ravioles", destino: "VENTA_COMPUESTA", precio_venta: 12000, activo: 1
   }));
   const pedido = { ...envio, lineas: [{ producto_id, cantidad: 1 }], confirmar_sin_stock: true };
-  await assert.rejects(post(supervisor, "/envios", pedido), { codigo: "SIN_STOCK", message: /Ravioles.*Comedor.*Vender/ });
-  await assert.rejects(post(supervisor, "/envios", { ...pedido, boca_destino_id: 5 }), { codigo: "SIN_STOCK", message: /Ravioles.*Proveeduría.*Vender/ });
-  await assert.rejects(post(supervisor, "/envios", { ...pedido, boca_destino_id: 8 }), { codigo: "SIN_STOCK", message: /Stock insuficiente/ });
+  for (const boca_destino_id of [2, 5, 8]) {
+    await assert.rejects(post(supervisor, "/envios", { ...pedido, boca_destino_id }), e => {
+      assert.equal(e.codigo, "SIN_STOCK");
+      assert.match(e.message, /Stock insuficiente/);
+      assert.doesNotMatch(e.message, /sin enviarlo|Vender/);
+      return true;
+    });
+  }
   assert.equal((await db.get("SELECT COUNT(*) n FROM predio_solicitud")).n, 0);
   assert.equal(await saldo(1, producto_id), 0);
   assert.equal(await saldo(2, producto_id), 0);
+});
+
+test("sólo la recepción confirmada incorpora el producto a las cajas de su destino", async t => {
+  const { db, ctx, admin, boca, envio, post, saldo, verEnvio } = await escenario(t);
+  const producto_id = 2;
+  await db.run("UPDATE predio_producto SET precio_venta=5000, codigo='7790011' WHERE id=?", [producto_id]);
+  const caja = async boca_id => {
+    const { id } = await db.get("SELECT id FROM predio_caja WHERE boca_id=? LIMIT 1", [boca_id]);
+    return { ...ctx, usuario: { ...boca, bocas: [2, 3] }, sesion: { boca_id, caja_id: id } };
+  };
+  const comedor = await caja(2), confiteria = await caja(3);
+  const confirmarCatalogo = async (puesto, esperado) => {
+    for (const query of [{ venta: "1" }, { contexto: "aviso" }]) {
+      const lista = await api.ejecutar({ ...puesto, query: { ...query, q: "Queso" } }, "GET", "/productos/buscar");
+      assert.deepEqual(lista.map(p => p.id), esperado ? [producto_id] : []);
+    }
+    const lectura = await api.ejecutar({ ...puesto, query: { codigo: "7790011" } }, "GET", "/productos/consultar-codigo");
+    assert.equal(lectura.estado, esperado ? "DISPONIBLE" : "NO_ENCONTRADO");
+    assert.equal(lectura.producto?.id ?? null, esperado ? producto_id : null);
+  };
+  const pedido = { ...envio, lineas: [{ producto_id, cantidad: 1 }] };
+  const { ids } = await post(admin, "/solicitudes", pedido);
+  await confirmarCatalogo(comedor, false);
+  const ruta = "/solicitudes/" + ids[0];
+  await post(admin, ruta + "/despachar", {});
+  await confirmarCatalogo(comedor, false);
+  const { lineas } = await verEnvio(admin, ids[0]);
+  await post(admin, "/envios/" + ids[0] + "/cancelar", { confirmar: true, motivo: "Envío equivocado", lineas });
+  await confirmarCatalogo(comedor, false);
+  const envioReal = await post(admin, "/envios", { ...pedido, baja_automatica: true });
+  await confirmarCatalogo(comedor, false);
+  await post(boca, "/solicitudes/" + envioReal.ids[0] + "/recibir", {});
+  assert.equal(await saldo(2, producto_id), 0);
+  await confirmarCatalogo(comedor, true);
+  await confirmarCatalogo(confiteria, false);
+  await post(admin, "/traspasos", { ...pedido, boca_destino_id: 3 });
+  await confirmarCatalogo(confiteria, true);
 });
 
 test("un envío descuenta sólo Almacén y cada renglón lo recibe una sola vez el destino", async t => {

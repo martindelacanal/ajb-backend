@@ -22,7 +22,12 @@ async function datos(t, nombreBoca = "Proveeduría", codigoPredio = "MIRAMAR") {
     if (stock) await db.tx((tx) => N.moverStock(tx, admin, { bocaId: boca.id, productoId: p.id, cantidad: stock, tipo: "AJUSTE" }));
     return p;
   };
-  return { db, admin, cajero, boca, crear, llamar };
+  const ingresarYAgotar = (p, tipo = "ALTA") => db.tx(async tx => {
+    const par = { bocaId: boca.id, productoId: p.id };
+    await N.moverStock(tx, admin, { ...par, cantidad: 1, tipo });
+    await N.moverStock(tx, admin, { ...par, cantidad: -1, tipo: "BAJA" });
+  });
+  return { db, admin, cajero, boca, crear, llamar, ingresarYAgotar };
 }
 
 async function datosParador(t) {
@@ -52,9 +57,11 @@ test("fuera de Miramar el buscador sigue exigiendo stock positivo incluso al esc
 
 for (const nombre of ["Comedor", "Confitería", "Eventos", "Proveeduría", "Recepción"]) {
   test(nombre + " descuenta los compuestos en negativo y revierte el movimiento al anular", async t => {
-    const { db, admin, cajero, boca, crear, llamar } = await datos(t, nombre);
+    const { db, admin, cajero, boca, crear, llamar, ingresarYAgotar } = await datos(t, nombre);
     const plato = await crear("VENTA_COMPUESTA", "RAVIOLES", 0, 12000, "7790001");
     const sinPrecio = await crear("VENTA_COMPUESTA", "Pasta sin precio", 0, 0);
+    await ingresarYAgotar(plato);
+    await ingresarYAgotar(sinPrecio);
     for (const q of ["", "ravio", "7790001"]) {
       const lista = await llamar(cajero, "GET", "/productos/buscar", {}, { venta: "1", q });
       assert.deepEqual(lista.map(p => p.id), [plato.id]);
@@ -98,10 +105,91 @@ test("el nombre de la boca y una bandera del cliente no exceptúan a otros predi
   }), { codigo: "SIN_STOCK" });
 });
 
+test("el saldo en cero, una venta anterior y su anulación no equivalen a un ingreso en Miramar", async t => {
+  const { db, admin, cajero, boca, crear, llamar } = await datos(t);
+  const directo = await crear("VENTA_DIRECTA", "Agua", 0, 500, "7790020");
+  const compuesto = await crear("VENTA_COMPUESTA", "Pastas", 0, 1500, "7790021");
+  const mover = (tipo, cantidad) => db.tx(tx => N.moverStock(tx, admin,
+    { bocaId: boca.id, productoId: compuesto.id, cantidad, tipo }));
+  await db.tx(tx => N.bloquearSaldoStock(tx, admin, boca.id, directo.id));
+  await mover("VENTA", -2);
+  const noRecibido = { status: 409, codigo: "PRODUCTO_NO_RECIBIDO" };
+  for (const [p, codigo] of [[directo, "7790020"], [compuesto, "7790021"]]) {
+    for (const query of [{ venta: "1" }, { contexto: "aviso" }]) {
+      assert.deepEqual(await llamar(cajero, "GET", "/productos/buscar", {}, { ...query, q: codigo }), []);
+    }
+    assert.deepEqual(await llamar(cajero, "GET", "/productos/consultar-codigo", {}, { codigo }),
+      { estado: "NO_ENCONTRADO", producto: null });
+    await assert.rejects(llamar(cajero, "POST", "/ventas", {
+      items: [{ producto_id: p.id, cantidad: 1, sin_control_stock: true }], forma_pago: "QR",
+    }), noRecibido);
+    await assert.rejects(llamar(cajero, "POST", "/ventas/avisar-sin-stock", { producto_id: p.id, confirmar: true }), noRecibido);
+  }
+  assert.equal(await N.stockActual(db, admin, boca.id, compuesto.id), -2);
+  await mover("ANULACION_VENTA", 2);
+  assert.deepEqual(await llamar(cajero, "GET", "/productos/buscar", {}, { venta: "1" }), []);
+  assert.deepEqual(await llamar(cajero, "GET", "/productos/buscar", {}, { contexto: "aviso" }), []);
+  const aviso = await llamar(cajero, "POST", "/ventas/avisar-sin-stock", { busqueda: "Producto faltante", confirmar: true });
+  assert.equal(aviso.puede_vender, false);
+  assert.equal((await db.get("SELECT COUNT(*) AS n FROM predio_venta")).n, 0);
+});
+
+test("los compuestos admiten saldo positivo anterior o una entrada real, incluso agotada", async t => {
+  const { db, admin, boca, cajero, crear, llamar, ingresarYAgotar } = await datos(t);
+  const anterior = await crear("VENTA_COMPUESTA", "Saldo anterior", 0);
+  await db.tx(tx => N.insertar(tx, admin, "predio_stock", { boca_id: boca.id, producto_id: anterior.id, cantidad: 1 }));
+  const ids = [anterior.id];
+  for (const tipo of ["ALTA", "ALTA_INICIAL", "AJUSTE", "AJUSTE_CONTEO", "COMPRA"]) {
+    const p = await crear("VENTA_COMPUESTA", "Entrada por " + tipo, 0);
+    await ingresarYAgotar(p, tipo);
+    ids.push(p.id);
+  }
+  const lista = await llamar(cajero, "GET", "/productos/buscar", {}, { venta: "1" });
+  assert.deepEqual(new Set(lista.map(p => p.id)), new Set(ids));
+  const venta = await llamar(cajero, "POST", "/ventas", { forma_pago: "QR", items: ids.map(producto_id => ({ producto_id, cantidad: 2 })) });
+  assert.equal(venta.ticket.items.length, ids.length);
+});
+
+test("un código exacto de otra boca no sugiere un producto parecido de la propia", async t => {
+  const { db, admin, cajero, crear, llamar } = await datos(t);
+  const codigo = "77901001";
+  const ajeno = await crear("VENTA_COMPUESTA", "Menú de otra boca", 0, 1500, codigo);
+  const almacen = await N.bocaAlmacen(db, admin);
+  await db.tx(tx => N.moverStock(tx, admin, { bocaId: almacen.id, productoId: ajeno.id, cantidad: 2, tipo: "ALTA" }));
+  const propio = await crear("VENTA_COMPUESTA", "Menú de la boca", 1, 1500, codigo + "2");
+  for (const query of [{ venta: "1" }, { contexto: "aviso" }, {}]) {
+    const buscar = q => llamar(cajero, "GET", "/productos/buscar", {}, { ...query, q });
+    assert.deepEqual(await buscar(codigo), []);
+    assert.deepEqual((await buscar("Menú")).map(p => p.id), [propio.id]);
+  }
+  assert.deepEqual((await llamar(cajero, "GET", "/opciones/productos")).map(p => p.valor), [propio.id]);
+  assert.equal((await llamar(cajero, "GET", "/listados/stock", {}, { f_producto: String(ajeno.id), f_estado: "todos" })).total, 0);
+  assert.equal((await llamar(admin, "GET", "/opciones/productos")).length, 2);
+  const conAlmacen = { ...cajero, usuario: { ...cajero.usuario, bocas: [...cajero.usuario.bocas, almacen.id] } };
+  assert.equal((await llamar(conAlmacen, "GET", "/productos/buscar", {}, { q: "Menú" })).length, 2);
+  assert.deepEqual((await llamar(conAlmacen, "GET", "/productos/buscar", {}, { venta: "1", q: "Menú" })).map(p => p.id), [propio.id]);
+  const pedido = await llamar(cajero, "GET", "/productos/buscar", {}, { contexto: "pedido", boca_id: almacen.id, q: codigo });
+  assert.ok(pedido.some(p => p.id === ajeno.id));
+});
+
+test("el alquiler por día sigue disponible en Recepción aunque la boca no haya recibido mercadería", async t => {
+  const { cajero, crear, llamar } = await datos(t, "Recepción");
+  const alquiler = await crear("ALQUILER", "Acampe", 0, 1500, "7790022");
+  await crear("VENTA_COMPUESTA", "Plato sin recibir", 0);
+  for (const query of [{ venta: "1" }, { contexto: "aviso" }]) {
+    assert.deepEqual((await llamar(cajero, "GET", "/productos/buscar", {}, query)).map(p => p.id), [alquiler.id]);
+  }
+  const lectura = await llamar(cajero, "GET", "/productos/consultar-codigo", {}, { codigo: "7790022" });
+  assert.equal(lectura.estado, "DISPONIBLE");
+  assert.equal(lectura.producto.por_dia, true);
+});
+
 test("en Comedor se sigue controlando la venta directa en un carrito mixto", async t => {
-  const { db, admin, cajero, boca, crear, llamar } = await datos(t, "Comedor");
+  const { db, admin, cajero, boca, crear, llamar, ingresarYAgotar } = await datos(t, "Comedor");
   const plato = await crear("VENTA_COMPUESTA", "Ravioles", 0, 12000);
   const bebida = await crear("VENTA_DIRECTA", "Agua", 0, 2000, "7790002");
+  await ingresarYAgotar(plato);
+  await ingresarYAgotar(bebida);
   const lista = await llamar(cajero, "GET", "/productos/buscar", {}, { venta: "1" });
   assert.deepEqual(lista.map(p => p.id), [plato.id]);
   const vender = () => llamar(cajero, "POST", "/ventas", { forma_pago: "QR", items: [
@@ -142,9 +230,13 @@ test("un único envío de milanesas permite seguir vendiendo a precio de caja si
 });
 
 test("la balanza permite vender un compuesto por encima del saldo y registra el peso", async t => {
-  const { db, admin, cajero, boca, llamar } = await datos(t);
+  const { db, admin, cajero, boca, llamar, ingresarYAgotar } = await datos(t);
   const p = await llamar(admin, "POST", "/productos", { nombre: "Queso", destino: "VENTA_COMPUESTA", unidad: "KG", precio_venta_manual: 20000, codigo: "2000140" });
   const etiqueta = "2000140004850";
+  assert.deepEqual(await llamar(cajero, "GET", "/productos/buscar", {}, { venta: "1", q: etiqueta }), []);
+  assert.deepEqual(await llamar(cajero, "GET", "/productos/consultar-codigo", {}, { codigo: etiqueta }),
+    { estado: "NO_ENCONTRADO", producto: null });
+  await ingresarYAgotar(p, "ALTA_INICIAL");
   const [leido] = await llamar(cajero, "GET", "/productos/buscar", {}, { venta: "1", q: etiqueta });
   assert.equal(leido.peso, 0.485);
   assert.equal(leido.sin_control_stock, true);
@@ -181,6 +273,23 @@ test("Confitería vende más tazas que el rinde y anula el consumo exacto aunque
   await assert.rejects(vender(1), { codigo: "SIN_STOCK" });
 });
 
+test("la porción requiere que la boca haya recibido el insumo actual de la receta", async t => {
+  const { admin, cajero, crear, llamar, ingresarYAgotar } = await datos(t, "Confitería");
+  const paquete = await crear("USO_INTERNO", "Café molido", 0);
+  const taza = await crear("VENTA_COMPUESTA", "Taza", 0, 1500, "7790023");
+  await ingresarYAgotar(taza);
+  await llamar(admin, "PUT", "/productos/" + taza.id, { receta: { insumo_id: paquete.id, rendimiento: 10 } });
+  const buscar = () => llamar(cajero, "GET", "/productos/buscar", {}, { venta: "1", q: "Taza" });
+  const cobrar = () => llamar(cajero, "POST", "/ventas", { forma_pago: "QR", items: [{ producto_id: taza.id, cantidad: 1 }] });
+  assert.deepEqual(await buscar(), []);
+  await assert.rejects(cobrar(), { status: 409, codigo: "PRODUCTO_NO_RECIBIDO" });
+  await assert.rejects(llamar(cajero, "POST", "/ventas/avisar-sin-stock", { producto_id: paquete.id, confirmar: true, insumo: true }),
+    { status: 409, codigo: "PRODUCTO_NO_RECIBIDO" });
+  await ingresarYAgotar(paquete);
+  assert.deepEqual((await buscar()).map(p => p.id), [taza.id]);
+  assert.equal((await cobrar()).ticket.items[0].producto_id, taza.id);
+});
+
 test("vender tazas no exime de controlar la venta directa del mismo paquete", async t => {
   const { db, admin, cajero, boca, crear, llamar } = await datos(t);
   const paquete = await crear("VENTA_DIRECTA", "Paquete de café", 1);
@@ -204,16 +313,20 @@ test("vender tazas no exime de controlar la venta directa del mismo paquete", as
   }
 });
 
-test("el selector de aviso permite buscar todo activo y muestra stock/precio sin revelar costos ni otra boca", async (t) => {
-  const { admin, cajero, crear, llamar } = await datos(t);
+test("el selector de aviso muestra los recibidos activos de la boca, incluidos los agotados, sin revelar costos", async (t) => {
+  const { admin, cajero, crear, llamar, ingresarYAgotar } = await datos(t);
   const directo = await crear("VENTA_DIRECTA", "Directo agotado", 0);
   const compuesto = await crear("VENTA_COMPUESTA", "Compuesto agotado", 0);
   const alquiler = await crear("ALQUILER", "Alquiler sin precio", 0, 0);
   const interno = await crear("USO_INTERNO", "Interno informativo", 2);
   const baja = await crear("VENTA_DIRECTA", "Dado de baja", 0);
+  for (const p of [directo, compuesto, alquiler, baja]) await ingresarYAgotar(p);
+  await crear("VENTA_COMPUESTA", "Compuesto nunca recibido", 0);
   await llamar(admin, "PUT", `/productos/${baja.id}`, { activo: 0 });
   const lista = await llamar(cajero, "GET", "/productos/buscar", {}, { contexto: "aviso" });
   assert.deepEqual(new Set(lista.map((p) => p.id)), new Set([directo.id, compuesto.id, alquiler.id, interno.id]));
+  assert.equal(lista.find((p) => p.id === directo.id).estado_venta, "SIN_STOCK");
+  assert.equal((await llamar(cajero, "POST", "/ventas/avisar-sin-stock", { producto_id: directo.id, confirmar: true })).puede_vender, false);
   assert.equal(lista.find((p) => p.id === alquiler.id).estado_venta, "SIN_PRECIO");
   assert.equal(lista.find((p) => p.id === interno.id).estado_venta, "USO_INTERNO");
   assert.ok(lista.every((p) => p.precio_compra === undefined && p.margen === undefined));

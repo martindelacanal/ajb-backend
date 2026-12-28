@@ -548,6 +548,9 @@
   };
 
   P.opciones = function (fuente, forzar) {
+    // Las opciones de producto pueden cambiar al recibir un envío o elegir otra caja.
+    if (fuente === "productos" && P.estado.sesion?.usuario?.rol === "CAJERO" &&
+        (P.predioCodigo || P.estado.sesion.predio?.codigo) === "MIRAMAR") return P.get("/opciones/productos");
     if (!forzar && P.cache["op:" + fuente]) return Promise.resolve(P.cache["op:" + fuente]);
     return P.get("/opciones/" + fuente).then(function (r) { P.cache["op:" + fuente] = r; return r; });
   };

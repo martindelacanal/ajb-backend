@@ -266,6 +266,7 @@ test("un producto que la boca no vende se explica con un aviso, sin el pedido a 
   assert.deepEqual(s.ventanas, [], "no abre «Producto que no aparece»");
   assert.equal(s.avisos.length, 1);
   assert.match(s.avisos[0], /«999999» no está entre lo que esta boca puede vender/);
+  assert.match(s.avisos[0], /ingresó el producto o su insumo en esta boca/);
   assert.deepEqual(s.escrituras, []);
 });
 
@@ -445,9 +446,100 @@ test("desde Vender, el cajero cierra la caja contando a ciegas: coteja QR y plan
   assert.deepEqual(impresos, [9]);
 });
 
+test("Miramar ofrece avisar por código o nombre sin asociar productos ajenos a la boca", async () => {
+  const puesto = { caja_id: 3, caja: "Caja 1", boca_id: 5, boca: "Proveeduría", turno_id: 41, opciones: { compuestos_sin_stock: true } };
+  const s = pantalla({ modo: "local", rol: "CAJERO", puesto });
+  s.P.estado.sesion.predio = { codigo: "MIRAMAR" };
+  s.P.get = async url => {
+    s.pedidos.push(url);
+    if (url.startsWith("/productos/buscar?")) return [];
+    if (url === "/productos/consultar-codigo?codigo=90909") return { estado: "NO_ENCONTRADO", producto: null };
+    throw new Error(url);
+  };
+  await s.abrir();
+  await s.escanear("90909");
+  const ventana = s.ventanas.at(-1);
+  assert.match(ventana.contenido.textContent, /ingresaron en esta boca.*agotados o sin precio.*ingreso del insumo/);
+  assert.match(ventana.contenido.textContent, /escribí el nombre o el código.*Enviar aviso/);
+  assert.doesNotMatch(ventana.contenido.textContent, /todo el catálogo/);
+  assert.deepEqual(s.pedidos, ["/productos/buscar?q=90909&boca_id=5&venta=1", "/productos/consultar-codigo?codigo=90909"]);
+  assert.deepEqual(s.escrituras, []);
+  ventana.acciones.find(b => b.textContent === "Enviar aviso").click();
+  await resolver();
+  s.boton("¿No aparece el producto?").click();
+  const libre = s.ventanas.at(-1);
+  const campo = libre.contenido.querySelector("input");
+  assert.doesNotMatch(campo.placeholder, /todos los productos/);
+  campo.value = "Agua sin gas";
+  campo.disparar("input");
+  campo.disparar("keydown", { key: "Enter" });
+  await resolver();
+  assert.equal(s.pedidos.at(-1), "/productos/buscar?q=Agua+sin+gas&contexto=aviso&boca_id=5");
+  libre.acciones.find(b => b.textContent === "Enviar aviso").click();
+  await resolver();
+  assert.deepEqual(s.escrituras.map(e => ({ url: e.url, cuerpo: { ...e.cuerpo } })), ["90909", "Agua sin gas"].map(busqueda => ({
+    url: "/ventas/avisar-sin-stock", cuerpo: { producto_id: null, busqueda, cantidad: 1, confirmar: true },
+  })));
+  assert.equal(s.boton("Cobrar").disabled, true);
+});
+
+test("Miramar permite enviar un aviso por un producto recibido que se agotó", async () => {
+  const puesto = { caja_id: 3, caja: "Caja 1", boca_id: 5, boca: "Proveeduría", turno_id: 41, opciones: { compuestos_sin_stock: true } };
+  const s = pantalla({ modo: "local", rol: "CAJERO", puesto });
+  s.P.estado.sesion.predio = { codigo: "MIRAMAR" };
+  s.P.get = async url => {
+    if (url === "/productos/buscar?q=cola&contexto=aviso&boca_id=5") return [{ ...GASEOSA, exacto: false, stock_boca: 0, estado_venta: "SIN_STOCK" }];
+    throw new Error(url);
+  };
+  await s.abrir();
+  s.boton("¿No aparece el producto?").click();
+  const ventana = s.ventanas.at(-1);
+  const campo = ventana.contenido.querySelector("input");
+  campo.value = "cola";
+  campo.disparar("keydown", { key: "Enter" });
+  await resolver();
+  s.documento.body.querySelector(".combo-opcion").click();
+  await resolver();
+  assert.match(ventana.contenido.textContent, /Gaseosa cola.*no tiene stock suficiente/);
+  assert.deepEqual(s.escrituras, []);
+  ventana.acciones.find(b => b.textContent === "Enviar aviso").click();
+  await resolver();
+  assert.equal(s.escrituras[0].url, "/ventas/avisar-sin-stock");
+  assert.deepEqual({ ...s.escrituras[0].cuerpo }, { producto_id: GASEOSA.id, busqueda: "cola", cantidad: 1, confirmar: true });
+});
+
+test("al volver al aviso en Miramar se conserva la búsqueda sin reutilizar la ficha guardada", async () => {
+  const puesto = { caja_id: 7, caja: "Caja 1", boca_id: 6, boca: "Recepción", turno_id: 41, opciones: BOCAS[1].opciones };
+  const s = pantalla({ modo: "local", rol: "CAJERO", puesto });
+  s.P.estado.sesion.predio = { codigo: "MIRAMAR" };
+  let reanudar;
+  s.P.continuidad.registrarVentana = (id, fn) => { if (id === "venta-producto-ausente") reanudar = fn; };
+  await s.abrir();
+  assert.match(s.textos(), /producto recibido en esta boca o elegí un alquiler.*Cabaña para 4/);
+  reanudar({ caja: 7, texto: "Cola", consulta: { producto: GASEOSA, estado: "DISPONIBLE" }, busqueda: "Cola" });
+  await resolver();
+  const ventana = s.ventanas.at(-1);
+  assert.equal(ventana.contenido.querySelector("input").value, "Cola");
+  assert.match(ventana.contenido.textContent, /Los alquileres por día no requieren stock/);
+  assert.doesNotMatch(ventana.contenido.textContent, /Gaseosa cola/);
+  assert.ok(!ventana.acciones.some(b => b.textContent === "Agregar a la venta"));
+  assert.deepEqual(s.escrituras, []);
+});
+
+test("en los otros predios se conserva la consulta del catálogo completo", async () => {
+  const puesto = { caja_id: 3, caja: "Caja 1", boca_id: 5, boca: "Proveeduría", turno_id: 41, opciones: {} };
+  const s = pantalla({ modo: "local", rol: "CAJERO", puesto });
+  s.P.estado.sesion.predio = { codigo: "OTRO" };
+  await s.abrir();
+  assert.doesNotMatch(s.textos(), /ingresaron en esta boca|stock negativo/);
+  s.boton("¿No aparece el producto?").click();
+  assert.match(s.ventanas.at(-1).contenido.textContent, /todo el catálogo/);
+});
+
 test("Proveeduría agrega por lector y por consulta un compuesto con saldo negativo y lo cobra sin avisos ni excepciones", async () => {
   const puesto = { caja_id: 3, caja: "Caja 1", boca_id: 5, boca: "Proveeduría", turno_id: 41, impresion_automatica: 0, opciones: { compuestos_sin_stock: true } };
   const s = pantalla({ modo: "local", rol: "CAJERO", puesto });
+  s.P.estado.sesion.predio = { codigo: "MIRAMAR" };
   const plato = { id: 21, nombre: "Ravioles", codigo: "90001", exacto: true, destino: "VENTA_COMPUESTA", precio_venta: 1500, stock_boca: -3, sin_control_stock: true };
   s.P.get = async url => {
     if (url.startsWith("/productos/buscar?")) return [plato];
@@ -455,7 +547,7 @@ test("Proveeduría agrega por lector y por consulta un compuesto con saldo negat
     throw new Error(url);
   };
   await s.abrir();
-  assert.match(s.textos(), /Escaneá el primer producto.*venta compuesta admiten stock negativo/);
+  assert.match(s.textos(), /Escaneá el primer producto.*venta compuesta admiten stock negativo desde el primer ingreso.*ingreso del insumo/);
   await s.escanear(plato.codigo);
   const items = s.contenedor().querySelector(".vender-items");
   assert.match(items.textContent, /Ravioles.*Stock en la boca: -3 · Admite stock negativo/);

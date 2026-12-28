@@ -269,11 +269,12 @@ L.productos = {
 
 L.stock = {
   titulo: "Stock por boca",
-  from(query) {
+  from(query, ctx) {
     // Para un producto puntual también queremos las bocas que nunca lo recibieron.
     // La consulta general sólo recorre las existencias registradas.
     const producto = Number(query.f_producto);
-    const origen = Number.isSafeInteger(producto) && producto > 0
+    const soloExistencias = ctx.codigoPredio === "MIRAMAR" && ctx.usuario?.rol === "CAJERO";
+    const origen = !soloExistencias && Number.isSafeInteger(producto) && producto > 0
       ? `predio_producto p JOIN predio_boca b ON b.predio_id = p.predio_id
          LEFT JOIN predio_stock fis ON fis.predio_id = p.predio_id AND fis.producto_id = p.id AND fis.boca_id = b.id`
       : `predio_stock fis JOIN predio_producto p ON p.predio_id = fis.predio_id AND p.id = fis.producto_id
