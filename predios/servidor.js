@@ -204,6 +204,7 @@ const agente = crearAgente({
   },
 });
 servicios.agente = agente;
+servicios.padron = agente.buscarPadron;
 const grupoLocal = crearGrupoLocal({ base: BASE, dirApp: DIR_APP, version: VERSION, config, db,
   equipoId: controlEquipo.equipoId, haActual: () => ha?.estado(), configuracionHa: () => configHa, log,
   ubicarGrupo, consultarQuorum: () => ha?.consultarQuorum(),

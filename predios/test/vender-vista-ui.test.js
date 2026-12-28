@@ -911,6 +911,26 @@ test("Recepción exige identificación y admite un cliente fuera del padrón. Im
   assert.equal(cobrar.disabled, true, "la venta siguiente pide identificar otra vez");
 });
 
+test("un legajo del padrón completa Recepción y no habilita órdenes de compra en otras bocas", async () => {
+  const buscar = async () => ({ resultados: [], padron: [{ padron_id: 42, legajo: "2", nombre: "Prueba, Ana", dni: null }] });
+  const s = await abrirRecepcion();
+  s.P.get = buscar;
+  await s.identificar("2");
+  assert.match(s.textos(), /Prueba, Ana.*Legajo 2/);
+  assert.equal(s.contenedor().querySelector("#nombre-cliente"), null);
+  assert.equal(s.boton("Cobrar").disabled, false);
+  await s.tecla("F9");
+  assert.deepEqual({ ...s.escrituras[0].cuerpo.cliente }, { padron_id: 42, legajo: "2" });
+  const otra = await abrirComedor(false);
+  otra.P.get = buscar;
+  otra.boton("Orden de compra").click();
+  await otra.identificar("2");
+  assert.match(otra.textos(), /Prueba, Ana.*Legajo 2.*Sin orden de compra habilitada/);
+  assert.equal(otra.boton("Cobrar").disabled, true);
+  await otra.tecla("F9");
+  assert.deepEqual(otra.escrituras, []);
+});
+
 test("Recepción distingue el legajo manual del DNI y conserva el borrador", async () => {
   const s = await abrirRecepcion();
   await s.identificar("123456");

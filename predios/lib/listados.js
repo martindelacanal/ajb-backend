@@ -329,7 +329,7 @@ L.proveedores = {
   roles: ROLES_GESTION,
   titulo: "Proveedores",
   from: (_query, ctx) => `predio_proveedor pr
-    LEFT JOIN (SELECT proveedor_id, COUNT(*) AS compras, SUM(COALESCE(total_factura, total_items)) AS total, MAX(fecha_factura) AS ultima
+    LEFT JOIN (SELECT proveedor_id, COUNT(*) AS compras, SUM(COALESCE(total_factura, total_items)) AS total, MAX(COALESCE(fecha_factura, fecha_remito)) AS ultima
       FROM predio_compra pc WHERE predio_id = :pid AND estado = 'CARGADA' ${inventarioAsignado(ctx, "pc")}
       GROUP BY proveedor_id) c ON c.proveedor_id = pr.id`,
   where: "pr.predio_id = :pid",
@@ -369,6 +369,7 @@ const estadosCompra = [{ valor: "CARGADA", texto: "Cargada" }, { valor: "TEMPORA
 const columnaEstadoCompra = { clave: "estado", titulo: "Estado", expr: "c.estado", tipo: "opcion", opciones: estadosCompra };
 const filtroEstadoCompra = { clave: "estado", titulo: "Estado", tipo: "opciones", expr: "c.estado", opciones: estadosCompra };
 const totalComprado = "CASE WHEN c.estado = 'CARGADA' THEN COALESCE(c.total_factura, c.total_items) ELSE 0 END";
+const fechaComprobante = "COALESCE(c.fecha_factura, c.fecha_remito)";
 
 L.compras = {
   titulo: "Compras",
@@ -383,7 +384,7 @@ L.compras = {
     { clave: "proveedor", titulo: "Proveedor", expr: "pr.razon_social", buscar: true },
     { clave: "factura", titulo: "Factura", expr: "c.factura", buscar: true },
     { clave: "remito", titulo: "Remito", expr: "c.remito", buscar: true },
-    { clave: "fecha_remito", titulo: "Fecha remito", expr: "c.fecha_remito", tipo: "date", oculta: true },
+    { clave: "fecha_remito", titulo: "Fecha remito", expr: "c.fecha_remito", tipo: "date" },
     { clave: "items", titulo: "Productos", expr: "COALESCE(it.items, 0)", tipo: "int" },
     { clave: "total", titulo: "Total", expr: "COALESCE(c.total_factura, c.total_items)", tipo: "money" },
     columnaEstadoCompra,
@@ -394,8 +395,8 @@ L.compras = {
     { clave: "proveedor", titulo: "Proveedor", tipo: "id", expr: "c.proveedor_id", fuente: "proveedores" },
     { clave: "producto", titulo: "Producto", tipo: "id", fuente: "productos",
       condicion: "EXISTS (SELECT 1 FROM predio_compra_item fp WHERE fp.predio_id = c.predio_id AND fp.compra_id = c.id AND fp.producto_id = ?)" },
-    { clave: "desde", titulo: "Desde", tipo: "desde", expr: "c.fecha_factura" },
-    { clave: "hasta", titulo: "Hasta", tipo: "hasta", expr: "c.fecha_factura" },
+    { clave: "desde", titulo: "Desde", tipo: "desde", expr: fechaComprobante },
+    { clave: "hasta", titulo: "Hasta", tipo: "hasta", expr: fechaComprobante },
     filtroEstadoCompra,
   ],
   orden: { clave: "id", dir: "desc" },
@@ -403,7 +404,7 @@ L.compras = {
   resumen: {
     grupos: [
       { clave: "proveedor", titulo: "Proveedor", expr: "pr.razon_social" },
-      { clave: "mes", titulo: "Mes", expr: "SUBSTR(c.fecha_factura, 1, 7)" },
+      { clave: "mes", titulo: "Mes", expr: `SUBSTR(${fechaComprobante}, 1, 7)` },
     ],
     medidas: [
       { titulo: "Compras cargadas", expr: "SUM(CASE WHEN c.estado = 'CARGADA' THEN 1 ELSE 0 END)", tipo: "int" },

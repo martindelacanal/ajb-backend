@@ -48,7 +48,15 @@ async function verListado(ctx) {
     if (!p) throw U.error("Para ver todas las ventas de la caja necesitás la autorización del administrador", 403, { codigo: "SIN_AUTORIZACION", tipo: "VER_VENTAS_CAJA" });
     ctx.verVentasCaja = true;
   }
-  return listados.ejecutar(ctx, nombre, ctx.query);
+  const datos = await listados.ejecutar(ctx, nombre, ctx.query);
+  // Resultados del padrón separados de los saldos, filtros, exportaciones y
+  // modificaciones masivas de las cuentas ya abiertas en el predio.
+  if (nombre === "afiliados" && datos.pagina === 1 && ctx.query.q &&
+      !Object.keys(ctx.query).some(k => k.startsWith("f_") && ctx.query[k])) {
+    const personas = await require("./padron").enGestion(ctx);
+    if (personas.length) datos.padron = personas;
+  }
+  return datos;
 }
 
 const RUTAS = [

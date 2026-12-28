@@ -204,7 +204,7 @@
     var CLAVE = compra ? null : "predio.compra-borrador";
     var anterior = P.continuidad.datosPantalla();
     var revision = detalle && detalle.revision;
-    var estado = { proveedor: null, factura: "", fecha_factura: P.hoy(), remito: "", fecha_remito: "", total_factura: "", observaciones: "", lineas: [] };
+    var estado = { proveedor: null, factura: "", fecha_factura: null, remito: "", fecha_remito: "", total_factura: "", observaciones: "", lineas: [] };
     if (compra) {
       estado.proveedor = { valor: compra.proveedor_id, texto: compra.proveedor };
       ["factura", "fecha_factura", "remito", "fecha_remito", "observaciones"].forEach(function (k) { estado[k] = compra[k] || ""; });
@@ -222,6 +222,15 @@
       revision = anterior.revision;
     }
     function guardar() { try { if (CLAVE) sessionStorage.setItem(CLAVE, JSON.stringify(estado)); } catch (e) { /* nada */ } }
+    function borrarBorrador() { try { if (CLAVE) sessionStorage.removeItem(CLAVE); } catch (e) { /* nada */ } }
+    function limpiarCompra() {
+      return P.confirmar("Se borrarán el proveedor, los comprobantes, las observaciones y los productos de este borrador. Las compras guardadas y el stock se mantienen.",
+        { titulo: "¿Limpiar la compra?", aceptar: "Limpiar compra", peligro: true }).then(function (ok) {
+        if (!ok) return;
+        borrarBorrador();
+        P.ruta.ir("/compras/nueva");
+      });
+    }
 
     // Se nombra la boca: puede haber otra que se llame «Proveeduría» y que no reciba las compras.
     var destinoStock = h("div.texto-3"), recibe = "la boca que recibe las compras";
@@ -231,14 +240,16 @@
       if (destino) recibe = destino.texto;
       destinoStock.textContent = destino ? "El stock entra en " + recibe + "." : "Falta elegir qué boca recibe las compras, en Gestión → Bocas y cajas.";
     }).catch(P.error);
+    var limpiar = compra ? null : P.btn("Limpiar compra", { tipo: "secundario", icono: "borrar", onclick: limpiarCompra });
     c.appendChild(h("div.pagina-cabecera", h("div",
       h("a.volver", { href: "#/compras" }, P.icono("volver"), "Compras"),
-      h("h1.titulo-pagina", compra ? "Editar compra temporal N° " + compra.id : "Cargar compra"))));
+      h("h1.titulo-pagina", compra ? "Editar compra temporal N° " + compra.id : "Cargar compra")), limpiar));
 
     // Factura
     var proveedor = P.combo({
       fuente: "proveedores", placeholder: "Elegí o escribí el proveedor",
       valor: estado.proveedor ? estado.proveedor.valor : null, texto: estado.proveedor ? estado.proveedor.texto : "",
+      alCambiarTexto: function () { estado.proveedor = null; guardar(); },
       alElegir: function (o) { estado.proveedor = { valor: o.valor, texto: o.texto }; guardar(); },
       accionExtra: P.esAdmin() ? { texto: "Nuevo proveedor", onclick: function (texto) {
         nuevoProveedor({ razon_social: texto });
@@ -254,19 +265,33 @@
     }
     function campoTexto(clave, opciones) {
       var i = P.input(Object.assign({ valor: estado[clave] }, opciones || {}));
-      i.addEventListener("input", function () { estado[clave] = i.value; guardar(); pintarResumen(); });
+      i.addEventListener("input", function () {
+        estado[clave] = i.value;
+        // Sólo sugerir hoy al empezar una factura. Una fecha borrada ("") debe seguir vacía.
+        if (clave === "factura" && i.value.trim() && estado.fecha_factura === null) fechaFactura.value = estado.fecha_factura = P.hoy();
+        guardar();
+        pintarResumen();
+      });
       return i;
     }
+    var fechaFactura = campoTexto("fecha_factura", { tipo: "date" });
+    fechaFactura.setAttribute("aria-label", "Fecha de la factura");
+    fechaFactura.style.minWidth = "0";
+    var borrarFecha = P.btn("Borrar fecha", { tipo: "texto", chico: true, onclick: function () {
+      fechaFactura.value = estado.fecha_factura = "";
+      guardar();
+      fechaFactura.focus();
+    } });
     var totalFactura = campoTexto("total_factura", { inputmode: "decimal", placeholder: "0,00" });
     totalFactura.style.textAlign = "right";
-    c.appendChild(h("div.hoja.hoja-cuerpo", h("h2.seccion-titulo", "Factura"),
+    c.appendChild(h("div.hoja.hoja-cuerpo", h("h2.seccion-titulo", "Factura o remito"),
       h("div.grilla.grilla-3", { style: { marginTop: "14px" } },
         P.campo("Proveedor", h("div.fila", { style: { flexWrap: "nowrap", gap: "6px" } }, h("div.espacio", proveedor.el),
           P.esAdmin() ? P.btn("", { tipo: "secundario", icono: "mas", etiqueta: "Nuevo proveedor", onclick: function () {
             nuevoProveedor({});
           } }) : null), { requerido: true }),
         P.campo("Factura", campoTexto("factura", { placeholder: "Ej.: A-0002-00012345", max: 40 })),
-        P.campo("Fecha de la factura", campoTexto("fecha_factura", { tipo: "date" })),
+        P.campo("Fecha de la factura", h("div.fila", { style: { flexWrap: "nowrap", gap: "6px" } }, fechaFactura, borrarFecha), { grupo: true }),
         P.campo("Remito", campoTexto("remito", { placeholder: "N° de remito", max: 40 })),
         P.campo("Fecha del remito", campoTexto("fecha_remito", { tipo: "date" })),
         P.campo("Total de la factura", h("div.campo-con-prefijo", h("span", "$"), totalFactura), { ayuda: "Obligatorio para finalizar la compra." })),
@@ -480,7 +505,7 @@
       var diferencia = P.redondear(total - suma());
       var ajuste = P.evaluarRedondeoCompra(estado.lineas, diferencia);
       var error;
-      if (!estado.proveedor) error = "Elegí el proveedor de la factura.";
+      if (!estado.proveedor) error = "Elegí el proveedor de la compra.";
       else if (!estado.lineas.length) error = "Agregá al menos un producto a la compra.";
       else if (!estado.factura.trim() && !estado.remito.trim()) error = "Cargá el número de factura o de remito.";
       else if (estado.factura.trim() && !estado.fecha_factura) error = "Cargá la fecha de la factura.";
@@ -546,7 +571,7 @@
       var cuerpo = {
         temporal: temporal, operacion: temporal && !compra ? estado.operacion : undefined, revision: revision, redondeo_confirmado: diferencia,
         proveedor_id: estado.proveedor ? estado.proveedor.valor : null,
-        factura: estado.factura, fecha_factura: estado.fecha_factura || null, remito: estado.remito, fecha_remito: estado.fecha_remito || null,
+        factura: estado.factura, fecha_factura: estado.factura.trim() && estado.fecha_factura || null, remito: estado.remito, fecha_remito: estado.fecha_remito || null,
         total_factura: estado.total_factura === "" ? null : P.importeDe(estado.total_factura), observaciones: estado.observaciones,
         items: estado.lineas.map(function (l, i) { return {
           producto_id: l.producto.id, cantidad: l.cantidad, precio_unitario: l.precio_unitario,
@@ -555,11 +580,12 @@
       };
       revisarCompra.disabled = true;
       guardarTemporal.disabled = true;
+      if (limpiar) limpiar.disabled = true;
       var ruta = compra ? "/compras/" + compra.id + "/revisar" : temporal ? "/compras/temporal" : "/compras";
       P.ejecutar(boton, function () {
         return P.post(ruta, cuerpo).then(function (r) {
           modal.cerrar();
-          try { if (CLAVE) sessionStorage.removeItem(CLAVE); } catch (e) { /* nada */ }
+          borrarBorrador();
           if (!r.encolado) P.aviso(r.mensaje || "Compra cargada", "ok");
           (r.avisos || []).forEach(function (a) { P.aviso(a, "cola", 9000); });
           P.ruta.ir("/compras");
@@ -570,7 +596,7 @@
         P.reemplazar(problemas, h("div.mensaje.mensaje-error", P.icono("alerta"), h("div", h("strong", "Revisá la compra antes de cargarla"),
           lista && lista.length ? h("ul", lista.map(function (x) { return h("li", x); })) : h("div", e.message))));
         problemas.scrollIntoView({ behavior: "smooth", block: "center" });
-      }).finally(function () { revisarCompra.disabled = false; guardarTemporal.disabled = false; });
+      }).finally(function () { revisarCompra.disabled = false; guardarTemporal.disabled = false; if (limpiar) limpiar.disabled = false; });
     }
 
     if (anterior) {

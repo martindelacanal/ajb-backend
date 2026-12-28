@@ -19,6 +19,7 @@ const { verificarTokenConAutorizacionActual } = require("../security/autorizacio
 const { obtenerOrigenesPermitidos } = require("../security/http-config");
 const { crearNotificacion } = require("../services/notificaciones");
 const C = require("../services/predios-central");
+const { buscarPadron, enviarPadron } = require("../services/padron-miramar");
 const recepcionVehiculos = require("../services/recepcion-vehiculos");
 const propietario = require("../services/predios-propietario");
 const { validarAutorizacionHa } = require("../services/predios-ha");
@@ -69,6 +70,7 @@ async function ejecutarComoAdminGeneral(res, predio, usuario, { metodo, ruta, cu
     sesion: {}, query: { ...(query || {}) }, body: cuerpo && typeof cuerpo === "object" ? cuerpo : {},
   };
   base.servicios.recepcion = (accion, datos, actor, t) => require("../services/recepcion").operar(t.conexionTurismo, predio, actor, accion, datos);
+  if (predio.codigo === "MIRAMAR") base.servicios.padron = (t, filtro) => buscarPadron(t.conexionTurismo, filtro);
   base.alAvisosStock = base.alAvisosPrecios;
   const encontrada = apiPredio.buscarRuta(metodo, ruta);
   if (!encontrada) throw U.error("No encontramos esa operación", 404);
@@ -234,6 +236,7 @@ async function contextoCuentaPredio(db, predio, cuenta, ip = null) {
     const r = await t.run(sql, params); return [{ insertId: r.insertId }];
   } }, predio, filas);
   base.servicios.recepcion = (accion, datos, actor, t) => require("../services/recepcion").operar(t.conexionTurismo, predio, actor, accion, datos);
+  if (predio.codigo === "MIRAMAR") base.servicios.padron = (t, filtro) => buscarPadron(t.conexionTurismo, filtro);
   base.alAvisosStock = base.alAvisosPrecios;
   return base;
 }
@@ -846,6 +849,11 @@ function crearRouterSync() {
       res.json(resultado);
     } catch (e) { responderError(res, e); }
   });
+  router.get("/padron", async (req, res) => {
+    try { await enviarPadron(pool(), req, res); }
+    catch (e) { responderError(res, e); }
+  });
+
   router.get("/maestros", async (req, res) => {
     try {
       const capacidades = String(req.headers["x-predio-capacidades"] || "").split(",");

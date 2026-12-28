@@ -14,7 +14,7 @@ const { crearSqlite, asegurarEsquema, escribirMeta, leerMeta } = require("../lib
 const { crearAgente } = require("../lib/agente");
 const { generarPar, firmar } = require("../lib/firma");
 
-async function preparar(t, { escritor = true, restauracion = false, pruebaHa, codigo, clavePublica, automaticas = true, rechazoHola, comandosPendientes } = {}) {
+async function preparar(t, { escritor = true, restauracion = false, pruebaHa, codigo, clavePublica, automaticas = true, rechazoHola, comandosPendientes, padron } = {}) {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), "predio-agente-ha-"));
   const db = crearSqlite(path.join(base, "predio.db"), { predioId: 1 }); asegurarEsquema(db);
   escribirMeta(db, "instancia_id", "linaje-del-principal-original");
@@ -32,17 +32,38 @@ async function preparar(t, { escritor = true, restauracion = false, pruebaHa, co
     else if (req.url === "/predios-sync/version") respuesta = codigo ? { version: codigo.version, sha256: crypto.createHash("sha256").update(codigo.buffer).digest("hex"), firma: codigo.firma } : { version: "test" };
     else if (req.url === "/predios-sync/push") respuesta = { aceptados: 1 };
     else if (req.url === "/predios-sync/maestros") respuesta = { departamentales: [], afiliados: [] };
+    else if (req.url.startsWith("/predios-sync/padron") && padron) respuesta = await padron();
     const status = req.url === "/predios-sync/hola" && rechazoHola ? 409 : 200;
     res.writeHead(status, { "Content-Type": "application/json" }); res.end(JSON.stringify(respuesta));
   });
   servidor.listen(0, "127.0.0.1"); await once(servidor, "listening");
-  const agente = crearAgente({ base, db, config: { predio_id: 1, predio_codigo: "CAMPING", servidor: `http://127.0.0.1:${servidor.address().port}`, token: "token-grupo", clave_publica: clavePublica, actualizaciones_automaticas: automaticas }, version: "test",
+  const agente = crearAgente({ base, db, config: { predio_id: 1, predio_codigo: padron ? "MIRAMAR" : "CAMPING", servidor: `http://127.0.0.1:${servidor.address().port}`, token: "token-grupo", clave_publica: clavePublica, actualizaciones_automaticas: automaticas }, version: "test",
     log: m => logs.push(m), api: { ejecutarRemoto() { throw new Error("No hay órdenes de prueba"); } }, grupoLocal: () => grupo,
     controlEquipo: { equipoId: "b".repeat(64), confirmarCentral() {}, puedeEscribir: () => true },
     pruebaHa: async () => { pruebas++; return pruebaHa ? pruebaHa({ grupo, numero: pruebas }) : "prueba-nueva-" + pruebas; } });
   t.after(async () => { agente.detener(); servidor.closeAllConnections?.(); await new Promise(resolve => servidor.close(resolve)); db.cerrar(); fs.rmSync(base, { recursive: true, force: true }); });
   return { agente, db, base, grupo, recibidas, logs, pruebas: () => pruebas };
 }
+
+test("sólo el escritor de Miramar descarga el padrón, reutiliza su versión y conserva la copia si llega incompleto", async t => {
+  const personas = [{ usuario_id: 4, legajo: "2", nombre: "Prueba, Ana", documento: null, departamental_id: null, afiliado: false }];
+  const version = crypto.createHash("sha256").update(JSON.stringify(personas)).digest("hex");
+  let datos = { personas, version, total: 1 };
+  const s = await preparar(t, { escritor: false, padron: () => datos });
+  await assert.rejects(s.agente.sincronizarAhora(), { status: 503 });
+  assert.equal(s.recibidas.some(r => r.ruta.includes("/padron")), false);
+  s.grupo.escritor = true;
+  assert.equal((await s.agente.sincronizarAhora()).padron.total, 1);
+  assert.ok(s.recibidas.find(r => r.ruta === "/predios-sync/padron").cabeceras["x-predio-ha"]);
+  datos = { sin_cambios: true, version, total: 1 };
+  assert.equal((await s.agente.sincronizarAhora()).padron.error, false);
+  assert.ok(s.recibidas.some(r => r.ruta === "/predios-sync/padron?version=" + version));
+  datos = { personas: [], total: 1, version };
+  assert.equal((await s.agente.sincronizarAhora()).padron.error, true);
+  assert.equal(s.agente.buscarPadron(null, { numero: "2" })[0].nombre, personas[0].nombre);
+  assert.equal((await s.db.get("SELECT COUNT(*) AS n FROM predio_outbox")).n, 0);
+  assert.equal((await s.db.get("SELECT COUNT(*) AS n FROM predio_afiliado")).n, 0);
+});
 
 test("un respaldo en espera consulta versiones sin sincronizar negocio ni cargar datos iniciales del instalador", async t => {
   const s = await preparar(t, { escritor: false });

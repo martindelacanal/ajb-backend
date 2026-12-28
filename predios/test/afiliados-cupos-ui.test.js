@@ -33,7 +33,7 @@ function pantalla(t) {
   const estado = { abierto: false, ruta: null, confirmar: true };
   const medios = {};
   const nodo = () => ({ appendChild() {}, focus() {}, addEventListener(tipo, fn) { this[tipo] = fn; } });
-  const input = o => ({ ...nodo(), style: {}, value: o.valor ?? "" });
+  const input = o => ({ ...nodo(), style: {}, value: o.valor ?? "", readOnly: o.soloLectura });
   Object.assign(P, {
     h(tag, attrs) {
       if (tag === "input" && attrs.type === "radio") return medios[attrs.value] = { ...nodo(), ...attrs };
@@ -52,7 +52,8 @@ function pantalla(t) {
     check(etiqueta, checked, _ayuda, change) { return campos[etiqueta] = { input: { checked }, change }; },
     imprimirLiquidacion(datos) { estado.impresa = datos.liquidacion; },
     modal() { estado.abierto = true; return { cerrar() { estado.abierto = false; } }; },
-    opciones: async () => [], tabla: () => ({ el: nodo(), recargar() {} }),
+    opciones: async () => [], documento: String,
+    tabla: opts => { estado.tabla = opts; return { el: nodo(), recargar() {} }; },
     reemplazar() {}, solapasGestion() {}, esAdmin: () => true, continuidad: { registrarVentana() {} },
     aviso(texto, tipo) { if (tipo === "error") errores.push(texto); },
     confirmar: async (texto, opciones) => { confirmaciones.push({ texto, ...opciones }); return estado.confirmar; },
@@ -78,6 +79,36 @@ function pantalla(t) {
   }
   return { db, ctx, abrir, pulsar, elegir, campos, pedidos, errores, confirmaciones, estado, crear, cupo };
 }
+
+test("buscar por legajo precarga la ficha y requiere habilitar la orden expresamente", async t => {
+  const s = pantalla(t);
+  const persona = { usuario_id: 3, legajo: "2", nombre: "Prueba, Eva", documento: "33123456", departamental_id: null, afiliado: false };
+  s.ctx.servicios = { padron: (_t, f) => f.numero === "2" || f.usuario_id === 3 ? [persona] : [] };
+  await s.abrir();
+  async function buscar() {
+    const datos = await api.ejecutar({ ...s.ctx, query: { q: "2" } }, "GET", "/listados/afiliados");
+    s.estado.tabla.complemento(datos);
+  }
+  await buscar();
+  await s.pulsar("Asignar cupo");
+  assert.equal(s.campos.Nombre.value, persona.nombre);
+  assert.equal(s.campos.Legajo.value, persona.legajo);
+  assert.equal(s.campos.DNI.value, persona.documento);
+  assert.equal(s.campos.Nombre.readOnly, true);
+  assert.equal(s.campos["Puede comprar con orden de compra"].input.checked, false);
+  assert.deepEqual(s.pedidos, []);
+  s.campos.Cupo.value = "1.500";
+  s.campos["Puede comprar con orden de compra"].input.checked = true;
+  await s.pulsar("Guardar");
+  assert.deepEqual(s.errores, []);
+  const ficha = await s.db.get("SELECT * FROM predio_afiliado WHERE usuario_general_id = 3");
+  assert.equal(ficha.limite, 1500);
+  assert.equal(ficha.habilitado_descuento, 1);
+  await buscar();
+  await s.pulsar("Abrir ficha");
+  assert.equal(s.estado.ruta, "/afiliados/" + ficha.id);
+  assert.deepEqual(s.pedidos, ["/afiliados"]);
+});
 
 test("la ficha permite cambiar de efectivo a QR sin enviar una caja y muestra el pago en la liquidación", async t => {
   const s = pantalla(t);

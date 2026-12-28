@@ -47,6 +47,13 @@ es `scripts/migrar-predios.js`; las sesiones de cuentas propias usan
 - **Afiliados**: el sistema general manda los afiliados con reserva en los servicios del predio
   (`MIRAMAR_CAMPING`, `MIRAMAR_CABANAS`), sus estadías y las departamentales. Un afiliado cargado a
   mano se une solo con su ficha cuando coincide el DNI o el legajo.
+- **Padrón de Miramar**. La notebook autorizada consulta el padrón de Mi AJB al conectarse
+  y cada diez minutos. **Sistema → Sincronizar ahora** adelanta la consulta. En Sistema se ven
+  la cantidad de legajos y la fecha de la copia instalada. Si cambia la versión, la notebook
+  comprueba la cantidad de filas y la huella SHA-256 antes de reemplazar la copia local
+  en `datos/padron-miramar-<id>.db`. Si se corta Internet, las búsquedas siguen usando la última
+  descarga completa. El padrón se guarda aparte de las ventas y las cuentas. No incluye
+  contraseñas ni datos de contacto y no da acceso al sistema del predio.
 - **Administradores generales**: entran en el camping con DNI y contraseña de Mi AJB. La primera
   vez se valida contra el sistema general; después queda un hash local para entrar sin internet.
 - **Administradores propios del predio**: también pueden entrar por el login de Mi AJB con su
@@ -472,9 +479,18 @@ filtrá por **Forma de pago → Descuento Turismo**. La columna **Descuento Turi
 en pantalla y en los CSV suma sólo esa parte de cada venta, incluso en pagos
 combinados. Las anuladas quedan en cero en esa columna.
 
+En **Gestión → Afiliados** de Miramar, quitá los filtros y escribí el legajo
+completo, el DNI o tres letras del apellido. El padrón de Mi AJB incluye a
+empleados y personas sin afiliación, aunque no tengan reserva. Si aparecen
+varias coincidencias, revisá el nombre y el legajo antes de elegir. Para dar
+crédito por primera vez, Administración toca **Asignar cupo**, ingresa el
+importe, marca **Puede comprar con orden de compra** y guarda. Si ya existe
+una ficha, usa **Abrir ficha → Editar / límite**. Los legajos asociados al
+mismo usuario de Mi AJB comparten la misma cuenta. La consulta por sí sola
+no abre una cuenta ni habilita compras.
+
 En **Comedor y las demás bocas de venta de Miramar**, elegí **Orden de compra**
-y buscá al afiliado por su DNI o legajo. Administración habilita la orden y
-asigna el cupo en **Gestión → Afiliados → Editar / límite**. El cupo se comparte
+y buscá a la persona por su DNI o legajo. El cupo se comparte
 entre estas bocas y sólo se descuenta la parte pagada con orden de compra.
 Al anular la venta o liquidar las órdenes en Gestión se libera ese importe.
 No hace falta una estadía. **Saldo** sigue usando la cuenta del huésped y no

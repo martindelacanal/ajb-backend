@@ -98,6 +98,9 @@ function crearAgente({ db, config, base, version, log, api, alActualizar, alRein
   let detenido = false;
   let fallos = 0;
   let ultimoMaestros = 0;
+  const padron = config.predio_codigo === "MIRAMAR" && pid ? require("./padron-local").crearPadronLocal(base, pid) : null;
+  let copiaPadron = null, descargaPadron = null, proximoPadron = 0, errorPadron = false;
+  if (padron) leerEstadoPadron();
   let ultimaVersion = 0;
   let instancia = leerMeta(db, "instancia_id");
   if (!instancia) {
@@ -396,7 +399,8 @@ function crearAgente({ db, config, base, version, log, api, alActualizar, alRein
     }
     if (accion === "ACTUALIZAR_MAESTROS") {
       await bajarMaestros(true);
-      return { mensaje: "Afiliados actualizados", resumen: estado.maestros };
+      await bajarPadron(true);
+      return { mensaje: "Afiliados actualizados", resumen: estado.maestros, padron: estadoPadron() };
     }
     throw Object.assign(new Error("Orden desconocida"), { status: 400 });
   }
@@ -416,6 +420,47 @@ function crearAgente({ db, config, base, version, log, api, alActualizar, alRein
   }
 
   // ---------------------------------------------------------------- maestros
+
+  function leerEstadoPadron() {
+    try { copiaPadron = padron.estado(); }
+    catch {
+      // Si la copia se dañó, no pedir una respuesta «sin cambios».
+      copiaPadron = null;
+      errorPadron = true;
+    }
+  }
+
+  function estadoPadron() {
+    if (!padron) return null;
+    return { total: copiaPadron?.total || 0, fecha: copiaPadron?.fecha || null, actualizando: !!descargaPadron, error: errorPadron };
+  }
+
+  function bajarPadron(forzar = false) {
+    if (descargaPadron) return descargaPadron;
+    const autorizado = () => !detenido && puedeSincronizar() && !estado.conflicto && (!controlEquipo || controlEquipo.puedeEscribir());
+    if (!padron || !autorizado() || (!forzar && Date.now() < proximoPadron)) return;
+    descargaPadron = (async () => {
+      leerEstadoPadron();
+      const consulta = copiaPadron ? "?version=" + encodeURIComponent(copiaPadron.version) : "";
+      const datos = await pedir("GET", "/padron" + consulta, { timeout: 120000 });
+      if (!autorizado()) return;
+      if (datos.sin_cambios) {
+        if (!copiaPadron || datos.version !== copiaPadron.version || datos.total !== copiaPadron.total) {
+          throw new Error("La versión del padrón no coincide");
+        }
+      } else {
+        await padron.instalar(datos, autorizado);
+        copiaPadron = padron.estado();
+      }
+      errorPadron = false;
+      proximoPadron = Date.now() + 10 * 60 * 1000;
+    })().catch(() => {
+      if (!errorPadron && !detenido) log("No se pudo actualizar el padrón de Mi AJB. Se reintentará sin reemplazar la última copia.");
+      errorPadron = true;
+      proximoPadron = Date.now() + 60000;
+    }).finally(() => { descargaPadron = null; });
+    return descargaPadron;
+  }
 
   async function bajarMaestros(forzar = false) {
     if (!forzar && Date.now() - ultimoMaestros < 10 * 60 * 1000) return;
@@ -540,6 +585,8 @@ function crearAgente({ db, config, base, version, log, api, alActualizar, alRein
       } else {
         estado.conflicto = null;
         await subir();
+        // El envío de ventas y el sondeo de órdenes no esperan la descarga.
+        bajarPadron();
         if (estado.comandos_pendientes !== 0) await atenderComandos();
         await bajarMaestros(false).catch((e) => log(`Afiliados: ${e.message}`));
       }
@@ -669,10 +716,13 @@ function crearAgente({ db, config, base, version, log, api, alActualizar, alRein
     async sincronizarAhora() {
       if (!configurado()) throw U.error("La notebook no está vinculada al sistema general");
       ultimoMaestros = 0;
+      proximoPadron = 0;
       await ciclo();
       if (!estado.en_linea) throw U.error(estado.ultimo_error || "Sin conexión con Mi AJB", 503);
+      await descargaPadron;
       return estadoPublico();
     },
+    buscarPadron: padron?.buscar,
     async recepcion(accion, datos, actor) {
       if (!configurado()) throw U.error("Vinculá el predio con Mi AJB para consultar Turismo.", 503);
       try { return await pedir("POST", "/recepcion", { cuerpo: { accion, datos, empleado_id: actor.id }, timeout: 60000 }); }
@@ -708,6 +758,7 @@ function crearAgente({ db, config, base, version, log, api, alActualizar, alRein
       version_disponible: estado.version_disponible,
       actualizaciones_automaticas: config.actualizaciones_automaticas !== false,
       maestros: estado.maestros,
+      padron: estadoPadron(),
       bootstrap: leerMeta(db, "bootstrap"),
     };
   }

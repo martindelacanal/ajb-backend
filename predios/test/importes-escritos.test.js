@@ -12,7 +12,7 @@ const vm = require("node:vm");
 function pantalla({ gestor = true, respuestas = {}, confirmar = async () => true } = {}) {
   const guardado = {};
   const entorno = {
-    window: {}, setTimeout, clearTimeout, sessionStorage: { getItem: () => null, setItem(k, v) { guardado[k] = v; } },
+    window: {}, setTimeout, clearTimeout, sessionStorage: { getItem: k => guardado[k] ?? null, setItem(k, v) { guardado[k] = v; }, removeItem(k) { delete guardado[k]; } },
     document: { documentElement: { getAttribute: () => null }, addEventListener() {} },
   };
   const cargar = archivo => vm.runInNewContext(fs.readFileSync(path.join(__dirname, "../public/js", archivo), "utf8"), entorno);
@@ -539,6 +539,96 @@ test("al cargar una compra, leer el siguiente no cambia la cantidad ni el precio
   s.botones["Limpiar filtros"]();
   assert.equal(s.campos["Filtrar productos"].value, "");
   assert.equal(s.guardado["predio.compra-borrador"], borrador);
+  assert.equal(s.envios.length, 0);
+});
+
+function cargarCompra(opciones) {
+  const s = pantalla(opciones);
+  const { lector } = conLector(s);
+  const rutas = [];
+  s.P.estado.sesion = { usuario: { rol: "SUPERVISOR" }, puestos: [{ es_almacen: true }] };
+  s.P.esAdmin = () => false;
+  s.P.ruta = { registrar: (patron, abrir) => rutas.push({ patron, abrir }),
+    ir(ruta) {
+      if (ruta === "/compras") return;
+      const r = rutas.find(r => r.patron.test(ruta));
+      return r.abrir(s.nodo(), ruta.match(r.patron).slice(1));
+    } };
+  s.P.combo = o => { s.proveedor = o; return { el: s.nodo() }; };
+  s.P.continuidad = { registrarVentana() {}, datosPantalla: () => null, guardarPantalla() {} };
+  s.cargar("precio-venta.js");
+  s.cargar("pantallas/compras.js");
+  s.lector = lector;
+  return s;
+}
+
+test("Supervisión borra sólo la fecha de factura, recupera el borrador y confirma con remito", async () => {
+  const s = cargarCompra();
+  s.P.ruta.ir("/compras/nueva");
+  assert.equal(s.campos["Fecha de la factura"].value, "");
+  s.proveedor.alElegir({ valor: 1, texto: "Proveedor" });
+  s.campos.Factura.escribir("A-1");
+  assert.equal(s.campos["Fecha de la factura"].value, s.P.hoy());
+  s.campos["Fecha de la factura"].escribir("2026-12-20");
+  s.campos.Remito.escribir("R-1");
+  s.campos["Fecha del remito"].escribir("2026-12-21");
+  s.lector.elegir({ id: 7, nombre: "Agua", precio_compra: 900 });
+  s.botones.Agregar();
+  s.campos["Total de la factura"].escribir("900");
+  s.botones["Borrar fecha"]();
+  s.P.ruta.ir("/compras/nueva");
+  assert.equal(s.campos["Fecha de la factura"].value, "");
+  assert.equal(s.campos.Factura.value, "A-1");
+  s.botones["Revisar compra"]();
+  assert.equal(s.botones["Confirmar compra"], undefined, "si hay factura todavía hace falta su fecha");
+  s.campos.Factura.escribir("");
+  s.botones["Revisar compra"]();
+  s.botones["Confirmar compra"]();
+  await esperar();
+  const { datos } = s.envios[0];
+  assert.deepEqual([datos.proveedor_id, datos.factura, datos.fecha_factura, datos.remito, datos.fecha_remito, datos.items[0].producto_id],
+    [1, "", null, "R-1", "2026-12-21", 7]);
+  assert.equal(s.guardado["predio.compra-borrador"], undefined);
+});
+
+test("Limpiar compra requiere confirmación y sólo descarta la carga nueva de esta pestaña", async () => {
+  let aceptar = false;
+  const s = cargarCompra({ confirmar: async (_texto, o) => { assert.equal(o.peligro, true); return aceptar; } });
+  const clave = "predio.compra-borrador";
+  s.guardado[clave] = JSON.stringify({ operacion: "a".repeat(32), lineas: [] });
+  s.guardado.otro = "conservar";
+  s.P.ruta.ir("/compras/nueva");
+  s.proveedor.alElegir({ valor: 1, texto: "Proveedor" });
+  s.campos.Factura.escribir("A-1");
+  s.campos.Observaciones.escribir("Nota");
+  s.lector.elegir({ id: 7, nombre: "Agua", precio_compra: 900 });
+  s.botones.Agregar();
+  s.campos["Filtrar productos"].escribir("agua");
+  const antes = s.guardado[clave];
+  await s.botones["Limpiar compra"]();
+  assert.equal(s.guardado[clave], antes);
+  assert.equal(s.campos["Filtrar productos"].value, "agua");
+  aceptar = true;
+  await s.botones["Limpiar compra"]();
+  assert.deepEqual(s.guardado, { otro: "conservar" });
+  assert.equal(s.proveedor.valor, null);
+  for (const campo of ["Factura", "Fecha de la factura", "Filtrar productos", "Observaciones"]) assert.equal(s.campos[campo].value, "");
+  s.campos.Remito.escribir("R-2");
+  const nuevo = JSON.parse(s.guardado[clave]);
+  assert.deepEqual(nuevo.lineas, []);
+  assert.equal(nuevo.operacion, undefined);
+  assert.equal(s.envios.length, 0);
+});
+
+test("una compra temporal ya recibida no permite limpiar el borrador de otra compra", async () => {
+  const compra = { id: 2, estado: "TEMPORAL", proveedor_id: 1, proveedor: "Proveedor", fecha_factura: "2026-12-20" };
+  const s = cargarCompra({ respuestas: { "/compras/2": { compra, items: [], revision: 3 } } });
+  s.guardado["predio.compra-borrador"] = "otro borrador";
+  await s.P.ruta.ir("/compras/2/editar");
+  assert.equal(s.botones["Limpiar compra"], undefined);
+  s.botones["Borrar fecha"]();
+  assert.equal(s.campos["Fecha de la factura"].value, "");
+  assert.equal(s.guardado["predio.compra-borrador"], "otro borrador");
   assert.equal(s.envios.length, 0);
 });
 

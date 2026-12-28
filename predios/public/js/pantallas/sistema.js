@@ -263,7 +263,11 @@
                 P.dato("Último contacto", P.f.relativo(s.ultimo_contacto)),
                 P.dato("Última subida", P.f.relativo(s.ultima_subida)),
                 P.dato("Cambios por subir", P.f.entero(s.pendientes)),
-                P.dato("Afiliados con reserva", s.maestros ? P.f.entero(s.maestros.afiliados) + " (" + P.f.relativo(s.maestros.fecha) + ")" : "—")),
+                P.dato("Afiliados con reserva", s.maestros ? P.f.entero(s.maestros.afiliados) + " (" + P.f.relativo(s.maestros.fecha) + ")" : "—"),
+                s.padron ? P.dato("Legajos de Mi AJB", s.padron.total ? P.f.entero(s.padron.total) + " (" + P.f.relativo(s.padron.fecha) + ")" :
+                  s.padron.actualizando ? "Descargando…" : "Sin copia local") : null),
+              s.padron?.error ? P.mensaje(s.padron.total ? "No se pudo actualizar el padrón. Se conserva la última copia." :
+                "Todavía no se pudo descargar el padrón. Se reintentará automáticamente.", "aviso") : null,
               s.ultimo_error && !s.en_linea ? h("p.texto-3.chico", "Último error: " + s.ultimo_error) : null,
               h("p.texto-3.chico", d.escritura && d.escritura.autorizado === false ? "Esta instalación está en modo consulta. Usá el servidor autorizado para cargar ventas y movimientos." : "Si Mi AJB no responde, las operaciones se guardan en el camping y se suben al restablecerse la comunicación."),
               h("div.fila", { style: { marginTop: "6px" } },

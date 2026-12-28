@@ -37,9 +37,12 @@
     var habilitado = P.check(usaOrdenes() ? "Puede comprar con orden de compra" : "Puede comprar con descuento de haberes", base.habilitado_descuento === undefined ? true : Number(base.habilitado_descuento) === 1);
     var obs = P.input({ valor: base.observaciones, max: 250, placeholder: "Opcional" });
     var m = P.modal({
-      titulo: editar ? base.nombre : "Nuevo afiliado",
-      reanudar: { id: "afiliado-formulario" },
-      subtitulo: sistema ? "Sus datos vienen del sistema general: acá sólo cambia el límite." : (editar ? "Cargado a mano." : "Para quien todavía no aparece por sincronización. Cuando llegue del sistema general se une solo por DNI o legajo."),
+      titulo: editar || base.padron_id ? base.nombre : "Nuevo afiliado",
+      reanudar: { id: "afiliado-formulario", datos: base.padron_id ? base : null },
+      subtitulo: base.padron_id ? "Datos del padrón de Mi AJB. Para autorizar compras, asigná el cupo y marcá la casilla." :
+        sistema ? "Sus datos vienen del sistema general. Acá podés cambiar el límite." : editar ? "Cargado a mano." :
+        usaOrdenes() ? "Para usar el padrón de Mi AJB, buscá el legajo o DNI en la lista de Afiliados. Completá esta ficha si la persona no figura." :
+        "Para quien todavía no aparece por sincronización. Cuando llegue del sistema general se une solo por DNI o legajo.",
       ancho: "ancha",
       contenido: h("div.columna",
         h("div.grilla.grilla-3", P.campo("DNI", dni), P.campo("Legajo", legajo), P.campo("Nombre", nombre, { requerido: true })),
@@ -51,6 +54,7 @@
         P.ejecutar(ev.currentTarget, function () {
           var cupo = !editar && !limite.value.trim() ? 0 : leerCupo(limite, "el cupo");
           var cuerpo = { limite: cupo, habilitado_descuento: habilitado.input.checked, observaciones: obs.value };
+          if (base.padron_id) Object.assign(cuerpo, { padron_id: base.padron_id, legajo: base.legajo });
           if (!sistema) Object.assign(cuerpo, { dni: dni.value, legajo: legajo.value, nombre: nombre.value, departamental_id: departamental.valor() });
           return (editar ? P.put("/afiliados/" + base.id, cuerpo) : P.post("/afiliados", cuerpo)).then(function (r) {
             if (!r.encolado) P.aviso(r.mensaje, "ok");
@@ -158,16 +162,37 @@
   P.ruta.registrar(/^\/gestion\/afiliados$/, function (c, _p, q) {
     P.solapasGestion(c, "/gestion/afiliados");
     if (q.en_predio) P.cache["tabla:afiliados"] = { filtros: { en_predio: q.en_predio } };
-    function abrirAfiliado() { return formAfiliado({}, function () { t.recargar(); }); }
+    function abrirAfiliado(persona) {
+      var base = persona?.padron_id ? Object.assign({}, persona, { origen: "SISTEMA", habilitado_descuento: 0 }) : {};
+      return formAfiliado(base, function () { t.recargar(); });
+    }
+    function padron(datos) {
+      if (!datos.padron?.length) return null;
+      return h("div.hoja-cuerpo", h("h2.seccion-titulo", "Padrón de Mi AJB"),
+        h("ul.lista-simple", datos.padron.map(function (p) {
+          var detalle = ["Legajo " + p.legajo, p.dni ? "DNI " + P.documento(p.dni) : null, p.departamental,
+            p.afiliado == null ? null : p.afiliado ? "Afiliado" : "Sin afiliación"].filter(Boolean).join(" · ");
+          return h("li", h("div", h("strong", p.nombre), h("div.texto-3.chico", detalle)),
+            P.esAdmin() ? P.btn(p.ficha_id ? "Abrir ficha" : "Asignar cupo", {
+              tipo: "suave", chico: true, onclick: function () {
+                if (p.ficha_id) P.ruta.ir("/afiliados/" + p.ficha_id);
+                else abrirAfiliado(p);
+              }
+            }) : null);
+        })));
+    }
     var t = P.tabla({
       listado: "afiliados", filtroEnRuta: "en_predio", placeholderBuscar: "Nombre, DNI, legajo o departamental",
+      complemento: padron,
       alClickFila: P.esAdmin() ? function (f) { P.ruta.ir("/afiliados/" + f.id); } : null,
       celdas: {
         en_predio: function (v) { return Number(v) ? P.chip("En el predio", "CONFIRMADA") : ""; },
         disponible: function (v) { return h("span.dinero.fuerte" + (Number(v) <= 0 ? ".negativo" : ""), P.f.pesos(v)); },
         origen: function (v) { return v === "MANUAL" ? P.chip("Manual", "PENDIENTE") : "Sistema"; },
       },
-      tituloVacio: "No hay afiliados con estos filtros", textoVacio: "Los afiliados con reserva en el camping o en las cabañas llegan solos del sistema general.",
+      tituloVacio: "No hay afiliados con estos filtros", textoVacio: usaOrdenes() ?
+        "Buscá por legajo, DNI o apellido para consultar el padrón de Mi AJB." :
+        "Los afiliados con reserva en el camping o en las cabañas llegan solos del sistema general.",
     });
     if (P.esAdmin()) c.appendChild(h("div.gestion-acciones",
       h("div.gestion-acciones-grupo",

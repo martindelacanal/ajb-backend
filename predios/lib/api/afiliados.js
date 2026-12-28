@@ -6,9 +6,10 @@
 
 const U = require("../util");
 const N = require("../negocio");
+const Padron = require("./padron");
 const OpcionesBoca = require("../opciones-boca");
 const { FORMAS_LIQUIDACION, construirWhere, LISTADOS, traducir } = require("../listados");
-const { exigirAdmin, disponibleAfiliado, identificacionAfiliado } = require("./comun");
+const { exigirAdmin, disponibleAfiliado, identificacionAfiliado, legajoNumerico } = require("./comun");
 
 const FORMAS_LIQ = FORMAS_LIQUIDACION.map((f) => f.valor);
 
@@ -25,11 +26,17 @@ async function buscar(ctx) {
   const params = [ctx.pid];
   let where;
   const identificacion = U.bool(ctx.query.identificacion);
+  const recepcion = identificacion && U.bool(ctx.query.recepcion);
+  const personas = identificacion ? await Padron.enCaja(ctx, db, q) : [];
   if (identificacion) {
     // El cajero ingresó un identificador, nunca buscar un nombre parecido.
     const filtro = identificacionAfiliado(db, q);
     where = filtro.sql;
     params.push(...filtro.params);
+    if (personas.length && !recepcion) {
+      where = "(" + where + " OR a.usuario_general_id IN (" + db.lista(personas.length) + "))";
+      params.push(...personas.map(p => p.padron_id));
+    }
   } else if (/^\d+$/.test(numero)) {
     where = "(a.dni = ? OR a.legajo = ? OR a.legajo = ?)";
     params.push(String(Number(numero)), numero, q);
@@ -39,11 +46,13 @@ async function buscar(ctx) {
     params.push(`%${db.normParam(q)}%`);
   }
   const filas = await db.all(
-    `SELECT a.id, a.nombre, a.dni, a.legajo, a.limite, a.habilitado_descuento, a.origen, d.nombre AS departamental
+    `SELECT a.id, a.nombre, a.dni, a.legajo, a.limite, a.habilitado_descuento, a.origen, a.usuario_general_id, d.nombre AS departamental
      FROM predio_afiliado a LEFT JOIN predio_departamental d ON d.predio_id = a.predio_id AND d.id = a.departamental_id
      WHERE a.predio_id = ? AND ${where} ORDER BY a.nombre LIMIT 10`, params);
-  if (identificacion && U.bool(ctx.query.recepcion)) {
-    return { resultados: filas.map(({ id, nombre, dni, legajo }) => ({ id, nombre, dni, legajo })) };
+  const padron = Padron.sinFicha(personas, filas, recepcion);
+  const extra = padron.length ? { padron } : {};
+  if (recepcion) {
+    return { resultados: filas.map(({ id, nombre, dni, legajo }) => ({ id, nombre, dni, legajo })), ...extra };
   }
   const recepciones = filas.length ? await OpcionesBoca.bocasRecepcion(db, ctx) : [];
   const hoy = U.hoy();
@@ -65,7 +74,7 @@ async function buscar(ctx) {
       estadia: estadia || null, en_predio: !!estadia && estadia.fecha_inicio <= hoy && estadia.fecha_fin >= hoy,
     });
   }
-  return { resultados };
+  return { resultados, ...extra };
 }
 
 async function detalle(ctx) {
@@ -118,17 +127,27 @@ function validarAfiliado(body) {
 
 async function crearManual(ctx) {
   exigirAdmin(ctx);
-  const datos = validarAfiliado(ctx.body);
   return ctx.db.tx(async (t) => {
+    const p = ctx.body.padron_id == null ? null : await Padron.seleccion(ctx, t, ctx.body);
+    const datos = validarAfiliado(p ? {
+      ...ctx.body, dni: null, nombre: p.nombre, legajo: p.legajo, departamental_id: p.departamental_id,
+      habilitado_descuento: ctx.body.habilitado_descuento ?? false,
+    } : ctx.body);
+    if (p) {
+      datos.dni = p.dni;
+      datos.usuario_general_id = p.padron_id;
+    }
     const dup = await t.get(
-      `SELECT id, nombre FROM predio_afiliado WHERE predio_id = ? AND ((? IS NOT NULL AND dni = ?) OR (? IS NOT NULL AND legajo = ?)) LIMIT 1`,
-      [ctx.pid, datos.dni, datos.dni, datos.legajo, datos.legajo]);
+      "SELECT id, nombre FROM predio_afiliado a WHERE a.predio_id = ? AND (a.dni = ? OR a.legajo = ?" +
+      (p ? " OR a.usuario_general_id = ? OR " + legajoNumerico(t) + " = ?" : "") + ") LIMIT 1",
+      [ctx.pid, datos.dni, datos.legajo, ...(p ? [p.padron_id, String(Number(p.legajo))] : [])]);
     if (dup) throw U.error(`Ese afiliado ya está cargado: ${dup.nombre}`, 409, { id: dup.id });
-    const id = await N.insertar(t, ctx, "predio_afiliado", { ...datos, origen: "MANUAL" });
+    const id = await N.insertar(t, ctx, "predio_afiliado", { ...datos, origen: p ? "SISTEMA" : "MANUAL" });
     await N.insertar(t, ctx, "predio_limite_historial", {
       afiliado_id: id, fecha: U.fechaHora(), limite_anterior: 0, limite_nuevo: datos.limite, motivo: "ALTA", usuario_nombre: N.nombreActor(ctx),
     });
-    await N.auditar(t, ctx, "Alta manual de afiliado", "afiliado", id, datos);
+    await N.auditar(t, ctx, p ? "Alta desde el padrón de Mi AJB" : "Alta manual de afiliado", "afiliado", id, datos);
+    if (p) return { id, mensaje: "Se guardó la ficha de " + p.nombre + "." };
     return { id, mensaje: "Afiliado agregado. Cuando se sincronice con el sistema general se une solo con su ficha." };
   });
 }

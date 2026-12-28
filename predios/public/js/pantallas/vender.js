@@ -658,6 +658,7 @@
     }
     function clienteDeFicha(a) {
       var dato = { afiliado_id: a.id, nombre: a.nombre, dni: a.dni, legajo: a.legajo };
+      if (a.padron_id) dato.padron_id = a.padron_id;
       if (ordenCompra) {
         dato.habilitado_descuento = a.habilitado_descuento;
         dato.disponible = a.disponible;
@@ -670,12 +671,14 @@
       buscar: function (texto) {
         if (vista || !pideCliente() || !identificadorValido(texto)) return Promise.resolve([]);
         return consultarAfiliados(texto).then(function (r) {
-          if (recepcion && !r.resultados.length) return [{
+          var personas = r.resultados.concat(r.padron || []);
+          if (recepcion && !personas.length) return [{
             valor: "manual", texto: "Cargar nombre y apellido", detalle: texto + " no figura en el padrón.",
             dato: { numero: texto, tipo: dniDe(texto) ? "dni" : "legajo", nombre: "" }
           }];
-          return r.resultados.map(function (a) {
-            return { valor: a.id, texto: a.nombre, detalle: identificacion(a), dato: clienteDeFicha(a) };
+          return personas.map(function (a) {
+            return { valor: a.id || "padron-" + a.padron_id + "-" + a.legajo, texto: a.nombre,
+              detalle: identificacion(a) + (a.padron_id ? " · Mi AJB" : ""), dato: clienteDeFicha(a) };
           });
         });
       },
@@ -701,7 +704,7 @@
     var consultandoCupo = null;
     function actualizarCupo() {
       var a = estado.cliente;
-      if (vista || !ordenCompra || !usaOrden() || !a || consultandoCupo === a || cobrando) return;
+      if (vista || !ordenCompra || !usaOrden() || !a?.afiliado_id || consultandoCupo === a || cobrando) return;
       consultandoCupo = a;
       a.disponible = null;
       pintarAfiliado();
@@ -724,6 +727,7 @@
       if (!pideCliente() || !a) return;
       if (a.afiliado_id) return { afiliado_id: a.afiliado_id };
       if (!recepcion) return;
+      if (a.padron_id) return { padron_id: a.padron_id, legajo: a.legajo };
       var datos = { nombre: a.nombre.trim() };
       if (a.tipo === "dni") datos.dni = dniDe(a.numero);
       else datos.legajo = a.numero;
@@ -762,9 +766,11 @@
         buscarCliente.foco();
         if (a.numero) buscarCliente.input.select();
       } });
-      if (a.afiliado_id) {
+      if (a.afiliado_id || a.padron_id) {
         var cupo = null;
-        if (ordenCompra) {
+        if (ordenCompra && a.padron_id) {
+          cupo = h("div.disponible", "Sin orden de compra habilitada");
+        } else if (ordenCompra) {
           var esperando = consultandoCupo === a;
           cupo = h("div",
             h("div.disponible", { "aria-live": "polite" }, esperando ? "Consultando cupo…" :
@@ -958,12 +964,13 @@
         var cliente = estado.cliente;
         if (ordenCompra) {
           var orden = pagos.find(function (p) { return p.forma === "ORDEN_COMPRA"; });
-          if (!cliente || !cliente.afiliado_id) problema = "Elegí un afiliado para cobrar con orden de compra.";
+          if (cliente?.padron_id) problema = "Pedí a Administración que asigne un cupo en Gestión → Afiliados y volvé a buscar el legajo.";
+          else if (!cliente || !cliente.afiliado_id) problema = "Elegí un afiliado para cobrar con orden de compra.";
           else if (!Number.isFinite(cliente.disponible)) habilitado = false;
           else if (!cliente.habilitado_descuento) problema = "Pedí a Administración que habilite la orden o elegí otra forma de pago.";
           else if (orden.importe > Number(cliente.disponible)) problema = "La orden supera el disponible de " + P.f.pesos(cliente.disponible) + ".";
         } else if (!cliente) problema = "Ingresá el DNI o legajo del cliente para cobrar.";
-        else if (!cliente.afiliado_id && !nombreCompleto(cliente.nombre)) problema = "Completá el nombre y apellido del cliente.";
+        else if (!cliente.afiliado_id && !cliente.padron_id && !nombreCompleto(cliente.nombre)) problema = "Completá el nombre y apellido del cliente.";
       }
       if(problema&&estado.items.length){zonaTotal.appendChild(h("p.texto-3",{"aria-live":"polite"},problema));habilitado=false;}
       botonCobrar.disabled = vista || !habilitado;
@@ -1309,6 +1316,7 @@
     var a = d.afiliado;
     if (!d.recepcion || !a) return null;
     if (a.id) return { cliente: { afiliado_id: a.id, nombre: a.nombre, dni: a.dni, legajo: a.legajo } };
+    if (a.dni && a.legajo) return { identificador: a.legajo };
     var numero = a.dni || a.legajo || "";
     // Un descuento o un saldo no guardan la ficha del padrón: queda el número para buscarla con Enter.
     var porBuscar = !a.nombre || (d.pagos || []).some(function (p) { return ["DESCUENTO", "DESCUENTO_TURISMO", "SALDO"].indexOf(p.forma) >= 0; });

@@ -1155,9 +1155,11 @@
       }
       observarTabla(null);
       P.vaciar(cuerpo);
+      var complemento = opciones.complemento && opciones.complemento(datos);
+      if (complemento) cuerpo.appendChild(complemento);
       if (!datos.filas.length) {
         var ayuda = opciones.sinResultados && opciones.sinResultados(datos);
-        cuerpo.appendChild(ayuda || P.vacio(opciones.iconoVacio || "lista", opciones.tituloVacio || "No hay registros", estado.q || Object.keys(estado.filtros).some(function (k) { return estado.filtros[k]; }) ? "Probá con otros filtros o borrá la búsqueda." : opciones.textoVacio));
+        if (!complemento) cuerpo.appendChild(ayuda || P.vacio(opciones.iconoVacio || "lista", opciones.tituloVacio || "No hay registros", estado.q || Object.keys(estado.filtros).some(function (k) { return estado.filtros[k]; }) ? "Probá con otros filtros o borrá la búsqueda." : opciones.textoVacio));
       } else {
         var thead = h("thead", h("tr", cols.map(function (c) {
           var ordenado = estado.orden === c.clave || (!estado.orden && meta.orden && meta.orden.clave === c.clave);
@@ -1207,7 +1209,7 @@
       P.vaciar(pie);
       var desde = datos.total ? (datos.pagina - 1) * datos.tam + 1 : 0;
       var hasta = Math.min(datos.total, datos.pagina * datos.tam);
-      pie.appendChild(h("span", datos.total ? desde + "–" + hasta + " de " + P.f.entero(datos.total) : "Sin resultados"));
+      pie.appendChild(h("span", datos.total ? desde + "–" + hasta + " de " + P.f.entero(datos.total) : complemento ? "Sin fichas locales" : "Sin resultados"));
       var tam = P.select([10, 25, 50, 100, 200].map(function (n) { return { valor: n, texto: n + " por página" }; }), estado.tam, {
         alCambiar: function (v) { estado.tam = Number(v); estado.pagina = 1; cargar(); },
       });

@@ -232,11 +232,11 @@ async function estadisticas(ctx) {
      GROUP BY i.descripcion ORDER BY total DESC LIMIT 10`, p);
   const compras = await db.get(
     `SELECT COUNT(*) AS cantidad, COALESCE(SUM(COALESCE(total_factura, total_items)), 0) AS total FROM predio_compra
-     WHERE predio_id = ? AND estado = 'CARGADA' AND fecha_factura >= ? AND fecha_factura <= ?`, [pid, desde, hasta]);
+     WHERE predio_id = ? AND estado = 'CARGADA' AND COALESCE(fecha_factura, fecha_remito) BETWEEN ? AND ?`, [pid, desde, hasta]);
   const comprasProveedor = await db.all(
     `SELECT pr.razon_social AS clave, COUNT(*) AS compras, COALESCE(SUM(COALESCE(c.total_factura, c.total_items)), 0) AS total FROM predio_compra c
      JOIN predio_proveedor pr ON pr.predio_id = c.predio_id AND pr.id = c.proveedor_id
-     WHERE c.predio_id = ? AND c.estado = 'CARGADA' AND c.fecha_factura >= ? AND c.fecha_factura <= ?
+     WHERE c.predio_id = ? AND c.estado = 'CARGADA' AND COALESCE(c.fecha_factura, c.fecha_remito) BETWEEN ? AND ?
      GROUP BY pr.razon_social ORDER BY total DESC LIMIT 8`, [pid, desde, hasta]);
   const bajas = await db.all(
     `SELECT x.motivo AS clave, COUNT(*) AS cantidad, COALESCE(SUM(x.cantidad * COALESCE(p.precio_compra, 0)), 0) AS total

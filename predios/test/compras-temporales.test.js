@@ -104,6 +104,27 @@ test("Supervisión registra los 14 artículos con un centavo de redondeo automá
   assert.deepEqual([auditado.productos, auditado.total_items, auditado.total, auditado.redondeo], [14, 1995075.96, 1995075.95, -0.01]);
 });
 
+test("un remito sin factura se guarda, filtra y contabiliza por su fecha aunque llegue una fecha de factura residual", async t => {
+  const { llamar, proveedor, producto, stock } = await preparar(t);
+  const p = await producto("Agua");
+  const fecha = "2026-12-01";
+  const compra = { proveedor_id: proveedor.id, factura: "  ", fecha_factura: "2026-11-30", remito: "R-1", fecha_remito: fecha,
+    total_factura: 100, items: [{ producto_id: p.id, cantidad: 1, precio_unitario: 100 }] };
+  await assert.rejects(llamar("POST", "/compras", { ...compra, factura: "F-1", fecha_factura: null }), /Falta la fecha de la factura/);
+  await assert.rejects(llamar("POST", "/compras", { ...compra, fecha_remito: null }), /Falta la fecha del remito/);
+  const { id } = await llamar("POST", "/compras", compra);
+  const { compra: guardada } = await llamar("GET", `/compras/${id}`);
+  assert.deepEqual([guardada.factura, guardada.fecha_factura, guardada.remito, guardada.fecha_remito], [null, null, "R-1", fecha]);
+  assert.equal(await stock(p), 1);
+  const listado = await llamar("GET", "/listados/compras", {}, { f_desde: fecha, f_hasta: fecha });
+  assert.equal(listado.totales.total, 100);
+  assert.equal((await llamar("GET", "/listados/compras", {}, { f_hasta: "2026-11-30" })).total, 0);
+  const proveedores = await llamar("GET", "/listados/proveedores");
+  assert.equal(proveedores.filas.find(f => f.id === proveedor.id).ultima, fecha);
+  const informe = await llamar("GET", "/estadisticas", {}, { desde: fecha, hasta: fecha });
+  assert.deepEqual([informe.kpi.compras, informe.kpi.compras_total, informe.compras_proveedor[0].total], [1, 100, 100]);
+});
+
 test("el redondeo automático admite hasta cinco centavos en ambos sentidos y exige confirmar seis", async t => {
   const { llamar, proveedor, producto, stock } = await preparar(t);
   const p = await producto("Arroz");

@@ -52,7 +52,8 @@ async function crearCompra(ctx, temporal = false) {
   const proveedorId = U.id(b.proveedor_id, "El proveedor");
   const factura = U.texto(b.factura, { max: 40, campo: "El número de factura" });
   const remito = U.texto(b.remito, { max: 40, campo: "El número de remito" });
-  const fechaFactura = U.fecha(b.fecha_factura, { campo: "La fecha de la factura" });
+  // Una pantalla anterior puede enviar la fecha de hoy aun si sólo se cargó un remito.
+  const fechaFactura = factura ? U.fecha(b.fecha_factura, { campo: "La fecha de la factura" }) : null;
   const fechaRemito = U.fecha(b.fecha_remito, { campo: "La fecha del remito" });
   const observaciones = U.textoLargo(b.observaciones, { max: 2000 });
   const problemas = [];
@@ -137,7 +138,7 @@ async function crearCompra(ctx, temporal = false) {
       if (dup) throw U.error(`Esa factura de ${proveedor.razon_social} ya está cargada (compra N° ${dup.id})`, 409);
     }
     const cabecera = {
-      proveedor_id: proveedorId, boca_id: bocaId, factura, fecha_factura: temporal && !factura ? null : fechaFactura, remito, fecha_remito: fechaRemito,
+      proveedor_id: proveedorId, boca_id: bocaId, factura, fecha_factura: fechaFactura, remito, fecha_remito: fechaRemito,
       total_factura: totalFactura == null ? null : U.redondear(totalFactura), total_items: totalItems, observaciones, estado: temporal ? "TEMPORAL" : "CARGADA", usuario_id: ctx.usuario.id,
     };
     const compraId = temporalId || await N.insertar(t, ctx, "predio_compra", cabecera);

@@ -6,6 +6,7 @@
 const U = require("../util");
 const { verificarOperador } = require("../turnos-caja");
 const N = require("../negocio");
+const Padron = require("./padron");
 const Porciones = require("../porciones");
 const Balanza = require("../../public/js/balanza");
 const { productoEnBoca, bloquearPrecios, precioBocaSql, joinMargenSql } = require("../precio-boca");
@@ -181,14 +182,19 @@ async function identificarCliente(t, ctx, pagos, recepcion) {
     if (id && cliente) throw U.error("Elegí una sola persona para la venta.");
     id = cliente?.afiliado_id || id;
     if (orden && !id) throw U.error("Para usar una orden de compra elegí una ficha de Gestión > Afiliados.");
-    if (!id) {
+    if (cliente?.padron_id != null) {
+      if (!recepcion || id || orden) throw U.error("Para una orden de compra necesitás una ficha de Gestión.");
+      persona = await Padron.seleccion(ctx, t, cliente);
+    } else if (!id) {
       persona = clienteManual(cliente);
       if (descuentoRecepcion) {
         // Si la ficha apareció después de la búsqueda, usar la identidad vigente.
         const filtro = identificacionAfiliado(t, persona.dni || persona.legajo);
         const existe = await t.get(`SELECT a.id FROM predio_afiliado a WHERE a.predio_id = ? AND ${filtro.sql} LIMIT 1${t.forUpdate}`,
           [ctx.pid, ...filtro.params]);
-        if (existe) throw U.error("El DNI o legajo figura en el padrón. Tocá Cambiar y volvé a buscarlo para usar su ficha.", 409);
+        if (existe || (await Padron.buscar(ctx, t, persona.dni || persona.legajo)).length) {
+          throw U.error("El DNI o legajo figura en el padrón. Tocá Cambiar y volvé a buscarlo para usar su ficha.", 409);
+        }
       }
     }
   }
@@ -197,7 +203,6 @@ async function identificarCliente(t, ctx, pagos, recepcion) {
   if (id) {
     // Bloquear antes de consultar el disponible para que dos cajas no gasten el mismo cupo.
     persona = await N.exigir(t, ctx, "predio_afiliado", U.id(id, "El afiliado"), "No encontramos al afiliado", { bloquear: true });
-    if (persona.departamental_id) departamental = await N.obtener(t, ctx, "predio_departamental", persona.departamental_id);
     if (orden) {
       const disp = await disponibleAfiliado(t, ctx, persona.id);
       if (!disp.habilitado) throw U.error("El afiliado no está habilitado para órdenes de compra en Gestión.", 409);
@@ -206,6 +211,7 @@ async function identificarCliente(t, ctx, pagos, recepcion) {
       disponible = U.redondear(disp.disponible - orden.importe);
     } else if (!recepcion) disponible = (await disponibleAfiliado(t, ctx, persona.id)).disponible;
   }
+  if (persona?.departamental_id) departamental = await N.obtener(t, ctx, "predio_departamental", persona.departamental_id);
   if ((recepcion || orden) && ![persona.dni, persona.legajo].some(n => /\d/.test(n || ""))) throw U.error("El cliente necesita DNI o legajo.");
   return {
     // En ambos descuentos el padrón sólo completa el ticket.

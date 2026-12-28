@@ -75,13 +75,16 @@ async function autorizar(t, ctx, tipo, { permisoId, referenciaId } = {}) {
 // DNI o legajo, aun si se escribe con otros separadores o ceros a la izquierda.
 function identificacionAfiliado(db, texto) {
   const clave = texto.replace(/[.\s/-]/g, "");
-  const legajo = "REPLACE(REPLACE(REPLACE(REPLACE(a.legajo, ' ', ''), '.', ''), '-', ''), '/', '')";
   if (/^\d+$/.test(clave)) {
     const numero = clave.replace(/^0+/, "");
-    const sinCeros = db.dialecto === "mysql" ? `TRIM(LEADING '0' FROM ${legajo})` : `LTRIM(${legajo}, '0')`;
-    return { sql: `(a.dni = ? OR ${sinCeros} = ?)`, params: [numero || null, numero] };
+    return { sql: "(a.dni = ? OR " + legajoNumerico(db) + " = ?)", params: [numero || null, numero] };
   }
-  return { sql: `${db.buscar(legajo)} = ?`, params: [db.normParam(clave)] };
+  return { sql: db.buscar(LEGAJO_SIN_SEPARADORES) + " = ?", params: [db.normParam(clave)] };
+}
+
+const LEGAJO_SIN_SEPARADORES = "REPLACE(REPLACE(REPLACE(REPLACE(a.legajo, ' ', ''), '.', ''), '-', ''), '/', '')";
+function legajoNumerico(db) {
+  return db.dialecto === "mysql" ? "TRIM(LEADING '0' FROM " + LEGAJO_SIN_SEPARADORES + ")" : "LTRIM(" + LEGAJO_SIN_SEPARADORES + ", '0')";
 }
 
 async function disponibleAfiliado(t, ctx, afiliadoId, recepcion) {
@@ -118,5 +121,6 @@ module.exports = {
   turnoDeCaja,
   autorizar,
   identificacionAfiliado,
+  legajoNumerico,
   disponibleAfiliado,
 };

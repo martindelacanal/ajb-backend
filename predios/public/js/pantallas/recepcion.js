@@ -433,6 +433,7 @@
         dni: r.titular_dni
       } : null,
       particular = previo ? previo.particular : null,
+      particularPadron = previo && previo.particularPadron || null,
       titularMostrado = previo ? previo.titularMostrado : null,
       particularSinFicha = previo ? previo.particularSinFicha : false,
       cotizacion = previo ? previo.cotizacion : null,
@@ -718,7 +719,7 @@
       var valores = {};
       Object.keys(campos).forEach(function (clave) { valores[clave] = campos[clave].value; });
       return { campos: valores, recurso: rec.value, familiarElegido: selectFamilia.value, adicionalElegido: selectExtra.value,
-        familia: familia, titular: titular, particular: particular, titularMostrado: titularMostrado, particularSinFicha: particularSinFicha,
+        familia: familia, titular: titular, particular: particular, particularPadron: particularPadron, titularMostrado: titularMostrado, particularSinFicha: particularSinFicha,
         viajeros: viajeros, extras: extras, vehiculos: vehiculos, cotizacion: cotizacion, ajustesSalida: ajustesSalida, opId: opId, versionInicial: versionInicial };
     }
     function mostrarTitular(p) {
@@ -726,10 +727,17 @@
         r.id ? h("span.texto-3", "DNI " + p.dni) : null, h("span.chip.chip-sin-punto", Number(p.afiliado) ? "Afiliado" : "Particular")));
     }
     function mostrarParticular() {
-      P.reemplazar(estadoTit, P.mensaje("No encontramos una ficha con ese DNI o legajo. Podés registrar un particular sin acceso a Mi AJB.", "info"));
+      nom.readOnly = !!(particularPadron && particularPadron.nombre);
+      ape.readOnly = !!particularPadron;
+      nac.readOnly = !!(particularPadron && particularPadron.fecha_nacimiento);
+      P.reemplazar(estadoTit, P.mensaje(particularPadron
+        ? "Encontramos la ficha en el padrón de Mi AJB. Completá los datos que faltan para reservar como particular. Se guardarán al confirmar la reserva."
+        : "No encontramos una ficha con ese DNI o legajo. Podés registrar un particular sin acceso a Mi AJB.", "info"));
       P.reemplazar(part, grid(P.campo("Nombre", nom), P.campo("Apellido", ape), P.campo("Nacimiento", nac)), h("div.rec-pie-acciones", btn("Usar este particular", function () {
-        if (!nom.value || !ape.value || !nac.value || !/^\d{6,10}$/.test(dni.value)) throw Error("Completá DNI, nombre, apellido y nacimiento.");
+        if (!nom.value.trim() || !ape.value.trim() || !nac.value || !/^\d{6,10}$/.test(dni.value)) throw Error("Completá DNI, nombre, apellido y nacimiento.");
+        if (nac.value > hoy) throw Error("El nacimiento del titular no puede ser futuro.");
         particular = { nombre: nom.value, apellido: ape.value, fecha_nacimiento: nac.value, dni: dni.value, parentesco_id: 1, tipo_persona_id: 4 };
+        if (particularPadron) particular.id = particular.padron_id = particularPadron.id;
         titular = titularMostrado = particular;
         particularSinFicha = false;
         familia = [particular];
@@ -747,6 +755,7 @@
         if (!editar) {
           titular = f.titular;
           particular = null;
+          particularPadron = f.particular_padron || null;
           viajeros = [];
         }
         familia = f.personas;
@@ -759,7 +768,16 @@
             dni.value = f.titular.dni;
             viajeros = [Object.assign({}, f.titular)];
           }
-        } else if (particularSinFicha) mostrarParticular();
+        } else if (particularSinFicha) {
+          if (particularPadron) {
+            dni.value = particularPadron.dni;
+            nom.value = particularPadron.nombre || "";
+            ape.value = particularPadron.apellido;
+            nac.value = particularPadron.fecha_nacimiento || "";
+          }
+          mostrarParticular();
+          if (particularPadron) (nom.readOnly ? nac : nom).focus();
+        }
         pintarPersonas();
       });
     }
@@ -767,6 +785,8 @@
     dni.oninput = function () {
       titular = null;
       particular = null;
+      particularPadron = null;
+      nom.value = ape.value = nac.value = "";
       titularMostrado = null;
       particularSinFicha = false;
       familia = [];

@@ -8,6 +8,8 @@ const { seleccionArticulos, cotizarAlquileres } = require("./recepcion-alquilere
 const VEHICULOS = require("./recepcion-vehiculos");
 const { repartir } = require("../../predios/lib/cuenta-estadia");
 const Catalogo = require("./recepcion-catalogo");
+const { buscarPadron } = require("./padron-miramar");
+const { esDniValido } = require("../security/dni");
 const {
   serviciosDe
 } = require("./predios-central");
@@ -61,15 +63,50 @@ async function opciones(c, codigos) {
     parentescos: await todos(c, "SELECT id,nombre FROM parentesco")
   };
 }
-async function familia(c, q, pid, soloDni = false) {
+// El legajo identifica una ficha, no acredita la afiliación. Sólo se puede
+// completar una cuenta nueva del padrón que siga sin acceso ni grupo familiar.
+async function particularPadron(c, id, dni, bloquear = false) {
+  const p = await uno(c, `SELECT u.id,u.documento AS dni,u.nombre,u.apellido,u.fecha_nacimiento
+    FROM usuario u JOIN usuario_padron pad ON pad.usuario_id=u.id AND pad.creado=1
+    WHERE u.id=? AND u.documento=? AND u.rol_id=4 AND u.tipo_persona_id=4 AND u.parentesco_id=1
+      AND u.habilitado='N' AND u.usuario_familiar_id IS NULL AND u.es_familiar='N' AND COALESCE(u.email,'')=''
+      AND u.area_turismo=0 AND u.area_coseguro=0
+      AND u.modulo_turismo=0 AND u.modulo_coseguro=0 AND u.modulo_olimpiadas=0
+      AND u.password LIKE '!sin-acceso:%'
+      AND NOT EXISTS (SELECT 1 FROM recepcion_particular rp WHERE rp.usuario_id=u.id)
+    LIMIT 1${bloquear ? " FOR UPDATE OF u" : ""}`, [id, dni]);
+  if (!p || String(p.dni) !== dni) throw U.error("Esa ficha no se puede registrar como particular. Volvé a buscar al titular.", 409);
+  return p;
+}
+
+async function familia(c, q, predio, soloDni = false) {
   q = U.texto(q, {
     requerido: true,
     max: 30
   });
+  const numero = q.replace(/[.\s/-]/g, "");
+  const consultarPadron = !soloDni && predio.codigo === "MIRAMAR" && /^\d{1,12}$/.test(numero);
+  if (consultarPadron) q = String(Number(numero));
   const t = await uno(c, `SELECT ${personaCols},u.departamental_id, (rp.usuario_id IS NULL) AS afiliado FROM usuario u
     LEFT JOIN recepcion_particular rp ON rp.usuario_id=u.id
     WHERE (u.documento=?${soloDni ? "" : " OR u.legajo=?"}) AND ((u.rol_id=2 AND u.habilitado='Y' AND u.usuario_familiar_id IS NULL) OR rp.predio_id=?)
-    ORDER BY (u.documento=?) DESC LIMIT 1`, [...(soloDni ? [q] : [q, q]), pid, q]);
+    ORDER BY (u.documento=?) DESC LIMIT 1`, [...(soloDni ? [q] : [q, q]), predio.id, q]);
+  if (consultarPadron && (!t || String(t.dni) !== q)) {
+    const fichas = await buscarPadron(c, { numero: q });
+    const porDni = fichas.filter(f => f.documento === q);
+    const posibles = porDni.length ? porDni : fichas;
+    if (new Set(posibles.map(f => f.usuario_id)).size > 1) throw U.error("Ese legajo coincide con más de una persona. Buscá por DNI.", 409);
+    const ficha = posibles[0];
+    if (ficha && (!t || Number(t.id) !== ficha.usuario_id)) {
+      if (t && !porDni.length) throw U.error("Ese legajo coincide con más de una persona. Buscá por DNI.", 409);
+      if (!esDniValido(ficha.documento)) throw U.error("El legajo no tiene un DNI válido en Mi AJB. Revisá la ficha antes de reservar.", 409);
+      // Los legajos alternativos también resuelven a quien ya usó Recepción o tiene acceso.
+      const actual = await familia(c, ficha.documento, predio, true);
+      if (actual.titular && Number(actual.titular.id) === ficha.usuario_id) return actual;
+      const particular = await particularPadron(c, ficha.usuario_id, ficha.documento);
+      return { titular: null, personas: [], particular_padron: particular };
+    }
+  }
   if (!t) return {
     titular: null,
     personas: []
@@ -634,13 +671,16 @@ async function guardar(c, predio, actor, b, codigos, previa) {
   } else {
     const d = String(b.titular_dni || "");
     if (!/^\d{6,10}$/.test(d)) throw U.error("Ingresá el DNI del titular.");
-    titular = (await familia(c, d, predio.id, true)).titular;
+    titular = (await familia(c, d, predio, true)).titular;
+    if (b.particular?.padron_id != null && (titular || predio.codigo !== "MIRAMAR" || !esDniValido(d) || String(b.particular.dni) !== d)) {
+      throw U.error("La ficha del titular cambió. Volvé a buscar por DNI.", 409);
+    }
     if (!titular) {
       if (!b.particular) throw U.error("Buscá el afiliado por DNI o elegí registrar un particular.");
       const p = b.particular,
         nom = U.texto(p.nombre, {
           requerido: true,
-          max: 70
+          max: p.padron_id != null ? 45 : 70
         }),
         ape = U.texto(p.apellido, {
           requerido: true,
@@ -648,21 +688,32 @@ async function guardar(c, predio, actor, b, codigos, previa) {
         }),
         nac = fecha(p.fecha_nacimiento);
       if (nac > U.hoy()) throw U.error("El nacimiento del titular no puede ser futuro.");
-      if (await uno(c, "SELECT id FROM usuario WHERE documento=?", [d])) throw U.error("Ya hay una ficha con ese DNI. Revisá los datos del titular.", 409);
-      const [res] = await c.query("INSERT INTO usuario (rol_id,tipo_persona_id,parentesco_id,documento,nombre,apellido,fecha_nacimiento,password,habilitado,modulo_turismo,modulo_coseguro,modulo_olimpiadas) VALUES (4,4,1,?,?,?,?,NULL,'N',0,0,0)", [d, nom, ape, nac]);
-      await c.query("INSERT INTO recepcion_particular(usuario_id,predio_id) VALUES(?,?)", [res.insertId, predio.id]);
-      titular = {
-        id: res.insertId,
-        dni: d,
-        nombre: nom,
-        apellido: ape,
-        departamental_id: null,
-        afiliado: 0
-      };
+      let id;
+      if (p.padron_id != null) {
+        if (!previa && !b.cotizacion_esperada) throw U.error("Revisá el importe antes de confirmar la reserva.", 409);
+        const ficha = await particularPadron(c, U.id(p.padron_id), d, true);
+        if (U.texto(ficha.apellido) !== ape || (U.texto(ficha.nombre) && U.texto(ficha.nombre) !== nom) ||
+            (ficha.fecha_nacimiento && ficha.fecha_nacimiento !== nac)) throw U.error("La ficha cambió. Volvé a buscar al titular.", 409);
+        id = ficha.id;
+        // Turismo calcula la edad leyendo la ficha. Al cotizar, el SAVEPOINT
+        // de operar revierte estos datos aun si la tarifa o la reserva fallan.
+        if (!ficha.fecha_nacimiento || !U.texto(ficha.nombre)) {
+          await c.query(`UPDATE usuario SET fecha_nacimiento=COALESCE(fecha_nacimiento,?),
+            nombre=CASE WHEN TRIM(COALESCE(nombre,''))='' THEN ? ELSE nombre END WHERE id=? AND documento=?`, [nac, nom, id, d]);
+        }
+      } else {
+        if (await uno(c, "SELECT id FROM usuario WHERE documento=?", [d])) throw U.error("Ya hay una ficha con ese DNI. Revisá los datos del titular.", 409);
+        const [res] = await c.query("INSERT INTO usuario (rol_id,tipo_persona_id,parentesco_id,documento,nombre,apellido,fecha_nacimiento,password,habilitado,modulo_turismo,modulo_coseguro,modulo_olimpiadas) VALUES (4,4,1,?,?,?,?,NULL,'N',0,0,0)", [d, nom, ape, nac]);
+        id = res.insertId;
+      }
+      if (!previa) await c.query("INSERT INTO recepcion_particular(usuario_id,predio_id) VALUES(?,?)", [id, predio.id]);
+      titular = { id, dni: d, nombre: nom, apellido: ape, departamental_id: null, afiliado: 0 };
     }
   }
   const viajeros = b.personas;
   const grupo = await T.obtenerUsuarioPrincipalFamilia(c, titular.id);
+  // La departamental histórica no habilita tarifas ni descuentos para particulares.
+  if (!Number(titular.afiliado)) titular.departamental_id = grupo.departamentalId = null;
   const existentesParticular = Number(titular.afiliado) ? null : new Set((await todos(c, "SELECT documento FROM usuario WHERE documento IN (?)", [viajeros.map(p => String(p.dni))])).map(x => String(x.documento)));
   const personas = await T.crearOBuscarUsuariosReserva(c, viajeros.map(p => ({
     dni: p.dni,
@@ -827,7 +878,8 @@ async function guardar(c, predio, actor, b, codigos, previa) {
     cotizacion.salida = salida;
     cotizacion.diferenciales = diferenciales;
   }
-  const huellaCotizacion = firma(cotizacion);
+  const huellaCotizacion = !anterior && b.particular?.padron_id != null
+    ? firma({ cotizacion, titular: titular.id, particular: b.particular }) : firma(cotizacion);
   if (!previa && b.cotizacion_esperada != null && b.cotizacion_esperada !== huellaCotizacion) {
     throw U.error("El importe cambió desde la revisión. Volvé a revisar la cotización antes de guardar.", 409);
   }
@@ -1048,7 +1100,7 @@ async function operar(c, predio, actor, accion, b) {
     if (accion === "guardarAdicional") return Catalogo.guardarAdicional(c, predio, codigos, actor, b);
     if (accion === "resumenEstadias") return Catalogo.estadisticas(c, predio, codigos, b);
     if (accion === "alquileres") return Catalogo.alquileres(c, predio, codigos, b);
-    if (accion === "familia") return familia(c, b.q, predio.id);
+    if (accion === "familia") return familia(c, b.q, predio);
     if (accion === "vencidas") return contarVencidas(c, codigos, predio.id, U.hoy());
     if (accion === "movimientos") return require("./recepcion-movimientos").listarMovimientos(c, codigos, predio.id, b, resumenCambios);
     if (accion === "listar") return listar(c, codigos, {

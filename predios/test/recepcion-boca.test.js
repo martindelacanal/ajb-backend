@@ -85,6 +85,35 @@ test("Recepción identifica cada venta y conserva al particular sólo en el comp
   assert.equal(otra.ticket.afiliado, null);
 });
 
+test("Recepción identifica empleados por el padrón y valida la selección al cobrar sin abrirles cuenta", async t => {
+  const e = await escenario(t);
+  const persona = { usuario_id: 9, legajo: "2", nombre: "Prueba, Ana", documento: "33222111", afiliado: false };
+  const servicios = { padron: (_, f) => f.numero === "2" || (f.usuario_id === 9 && f.legajo === "2") ? [persona] : [] };
+  const caja = { ...await e.turnoDe(e.cajaRecepcion, "Caja"), servicios };
+  const p = await e.producto({ nombre: "Alquiler de mesa", destino: "ALQUILER", precio_venta_manual: 1000 });
+  const venta = { items: [{ producto_id: p.id, cantidad: 1 }], forma_pago: "DESCUENTO" };
+  const identificacion = { padron_id: 9, legajo: "2" };
+  const datos = await e.get(caja, "/afiliados/buscar", { q: "02", identificacion: 1, recepcion: 1 });
+  assert.deepEqual(datos, { resultados: [], padron: [{ ...identificacion, nombre: persona.nombre, dni: persona.documento }] });
+  await assert.rejects(e.post(caja, "/ventas", { ...venta, cliente: { ...identificacion, legajo: "20" } }), { status: 409 });
+  await assert.rejects(e.post(caja, "/ventas", { ...venta, cliente: { ...identificacion, afiliado_id: 2 } }), { status: 400 });
+  await assert.rejects(e.post(caja, "/ventas", { ...venta, cliente: { legajo: "2", nombre: "Dato manual" } }), /figura en el padrón/);
+  for (const forma_pago of ["DESCUENTO", "EFECTIVO", "DESCUENTO_TURISMO"]) {
+    const r = await e.post(caja, "/ventas", { ...venta, forma_pago, cliente: { ...identificacion, nombre: "Ignorar dato" } });
+    assert.deepEqual(r.ticket.afiliado, {
+      id: null, nombre: persona.nombre, legajo: persona.legajo, dni: persona.documento, departamental: null, disponible: null,
+    });
+  }
+  const otra = { ...await e.turnoDe(e.cajaProveeduria, "Caja 2"), servicios };
+  const producto = await e.producto({ nombre: "Galletas", destino: "VENTA_DIRECTA", precio_venta_manual: 1000, cantidad_almacen: 2, boca_stock_id: e.proveeduria.id });
+  await assert.rejects(e.post(otra, "/ventas", {
+    items: [{ producto_id: producto.id, cantidad: 1 }], forma_pago: "ORDEN_COMPRA", cliente: identificacion,
+  }), /ficha de Gestión/);
+  for (const tabla of ["predio_afiliado", "predio_liquidacion", "predio_estadia_mov", "predio_huesped"]) {
+    assert.equal((await e.db.get("SELECT COUNT(*) AS n FROM " + tabla)).n, 0, tabla);
+  }
+});
+
 test("la planilla manual queda en la venta de Recepción, sin alta en el padrón ni cargos en otras bocas", async (t) => {
   const e = await escenario(t);
   const { db, admin, post, get, put } = e;

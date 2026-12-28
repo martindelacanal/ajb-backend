@@ -15905,10 +15905,16 @@ router.post("/tabla/usuarios", verifyToken, async (req, res) => {
       const queryBuscarParams = [];
       if (buscar) {
         const like = `%${buscar}%`;
+        // Incluir legajos históricos dentro del mismo ámbito departamental.
+        const porLegajo = /^[1-9]\d{0,8}$/.test(buscar);
+        const otrosLegajos = porLegajo ? `OR u.id IN
+          (SELECT usuario_id FROM usuario_padron WHERE legajo = ? AND principal = 0)` : "";
         queryBuscar = `AND (CAST(u.id AS CHAR) LIKE ? OR u.nombre LIKE ? OR u.apellido LIKE ?
           OR CAST(u.documento AS CHAR) LIKE ? OR u.legajo LIKE ? OR r.nombre LIKE ?
-          OR DATE_FORMAT(u.fecha_nacimiento, '%d/%m/%Y') LIKE ? OR DATE_FORMAT(u.fecha_creacion, '%d/%m/%Y') LIKE ?)`;
+          OR DATE_FORMAT(u.fecha_nacimiento, '%d/%m/%Y') LIKE ? OR DATE_FORMAT(u.fecha_creacion, '%d/%m/%Y') LIKE ?
+          ${otrosLegajos})`;
         queryBuscarParams.push(...Array(8).fill(like));
+        if (porLegajo) queryBuscarParams.push(String(buscar));
       }
 
       // Construcción de filtros específicos
@@ -16251,11 +16257,12 @@ router.get("/usuario", verifyToken, async (req, res) => {
             fecha_nacimiento, 
             telefono, 
             email, 
-            rol_id as rol, 
-            departamental_id 
-          FROM usuario 
-          WHERE documento = ?`,
-          [documento]
+            rol_id as rol,
+            departamental_id
+          FROM usuario
+          WHERE documento = ? AND (habilitado = 'Y' OR ? = 'admin'
+            OR (? = 'departamental' AND departamental_id = ?))`,
+          [documento, cabecera.rol, cabecera.rol, cabecera.departamental_id || null]
         );
       res.status(200).json(rows);
     } else {
