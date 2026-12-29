@@ -13,6 +13,7 @@
       return {
         boca: esCaja ? f.caja : f.boca || "Total",
         esCaja: !!esCaja,
+        comparacion: f.comparacion,
         costo: esCaja ? "" : faltaTodo ? "Sin costo registrado" : P.f.pesos(f.costo),
         faltante: f.sin_costo && !faltaTodo ? "Parcial · " + P.f.entero(f.sin_costo) + " sin costo" : "",
         mediodia: P.f.pesos(f.mediodia),
@@ -20,7 +21,7 @@
         vendido: P.f.pesos(f.vendido),
       };
     }
-    function actividad(f) { return f.renglones || f.ventas ? 1 : 0; }
+    function actividad(f) { return f.renglones || f.ventas || f.comparacion?.detalle.length ? 1 : 0; }
     var filas = [];
     d.filas.slice().sort(function (a, b) { return actividad(b) - actividad(a); }).forEach(function (f) {
       filas.push(fila(f));
@@ -40,9 +41,59 @@
     };
   }
 
+  function verDiferencia(d, f) {
+    var c = f.comparacion;
+    var titulo = "Envíos y recepciones · " + f.boca;
+    var pendientes = c.detalle.filter(function (e) { return !e.fecha_recepcion; }).length;
+    var parcial = c.detalle.some(function (e) { return e.costo === null; });
+    function importe(texto, valor, incompleto) {
+      return h("div", h("span", texto), h("strong", incompleto && !valor ? "Sin determinar" :
+        P.f.pesos(valor) + (incompleto ? " (parcial)" : "")));
+    }
+    var totales = h("div.datos.comparacion-boca",
+      importe("Enviado", c.enviado, c.sin_costo_enviado),
+      importe("Recibido", c.recibido, c.sin_costo_recibido),
+      importe("Diferencia (enviado menos recibido)", c.diferencia, parcial));
+    function renglon(e) {
+      var motivo = e.criterio === "recepcion" ? "Enviado antes del período" :
+        e.fecha_recepcion ? "Recibido después del período" : "En camino";
+      var cantidad = P.f.cantidad(e.cantidad, e.unidad);
+      if (e.unidad !== "KG") cantidad += " " + (e.unidad || "un.");
+      return h("tr",
+        h("td", h("strong", e.producto), h("div", "Envío N° " + e.lote + " · " + motivo)),
+        h("td.der", { "data-titulo": "Cantidad" }, cantidad),
+        h("td.numero", { "data-titulo": "Envío" }, P.f.fechaHora(e.fecha_despacho)),
+        h("td.numero", { "data-titulo": "Recepción" }, e.fecha_recepcion ? P.f.fechaHora(e.fecha_recepcion) : h("strong.pendiente", "Pendiente")),
+        h("td.der", { "data-titulo": "Costo" }, e.costo === null ? "Sin precio" : P.f.pesos(e.costo)));
+    }
+    var detalle = h("table.tabla.detalle-envios", { "aria-label": titulo },
+      h("thead", h("tr", h("th", "Producto"), h("th.der", "Cantidad"), h("th", "Envío"),
+        h("th", "Recepción"), h("th.der", "Costo"))),
+      h("tbody", c.detalle.map(renglon)));
+    var contenido = h("div.columna", totales,
+      h("div", "Estos movimientos explican la diferencia del período. ",
+        h("strong", pendientes ? P.f.cuantos(pendientes, "renglón pendiente de recepción.", "renglones pendientes de recepción.") :
+          "Todos estos productos ya se recibieron.")),
+      h("div.tabla-desplazable", detalle),
+      c.sin_costo_enviado || c.sin_costo_recibido ? h("div", "Los importes excluyen los productos sin precio de compra al despachar.") : null);
+    var ventana = P.modal({ titulo: titulo, subtitulo: d.periodo, ancho: "muy-ancha", contenido: contenido,
+      acciones: [
+        P.btn("Imprimir detalle", { icono: "imprimir", onclick: function (ev) {
+          P.ejecutar(ev.currentTarget, function () { return P.imprimirDiferenciaBoca(d, titulo, contenido); }).catch(function () {});
+        } }),
+        P.btn("Volver al resumen", { tipo: "primario", onclick: function () { ventana.cerrar(); } }),
+      ] });
+  }
+
   function tabla(d) {
     function renglon(f) {
-      return h(f.esCaja ? "tr.por-caja" : "tr", h("td", f.boca),
+      var boton;
+      if (f.comparacion?.detalle.length) {
+        boton = P.btn("Ver diferencia", { tipo: "suave", icono: "reloj", chico: true, onclick: function () { verDiferencia(d, f); } });
+        boton.setAttribute("aria-label", "Ver diferencia de " + f.boca);
+        boton.setAttribute("aria-haspopup", "dialog");
+      }
+      return h(f.esCaja ? "tr.por-caja" : "tr", h("td", f.boca, boton),
         h("td.der.costo", { "data-titulo": d.tituloCosto }, f.costo, f.faltante ? h("div.chico", f.faltante) : null),
         h("td.der", { "data-titulo": "Mediodía · antes de " + d.corte }, f.mediodia),
         h("td.der", { "data-titulo": "Noche · desde " + d.corte }, f.noche),
@@ -70,7 +121,8 @@
           P.btn("Descargar PDF", { icono: "descargar", onclick: accion(function () { return P.descargarResumenBocas(d); }) }),
           P.btn("Imprimir", { tipo: "primario", icono: "imprimir", onclick: accion(function () { return P.imprimirResumenBocas(d, listado); }) }))),
       d.aviso ? P.mensaje(d.aviso, "aviso") : null,
-      !datos.totales.renglones && !datos.totales.ventas ? P.mensaje("Sin movimientos para esta selección.") : null,
+      !datos.totales.renglones && !datos.totales.ventas && !datos.filas.some(function (f) { return f.comparacion?.detalle.length; })
+        ? P.mensaje("Sin movimientos para esta selección.") : null,
       h("div.tabla-desplazable", listado),
       h("div.hoja-cuerpo.texto-2", d.nota));
   }

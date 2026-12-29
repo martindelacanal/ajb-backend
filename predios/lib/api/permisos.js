@@ -291,28 +291,51 @@ async function resumenBocas(ctx) {
   const porBoca = new Map();
   for (const b of bocas) {
     const id = Number(b.id);
-    if (!bocaId || id === bocaId) porBoca.set(id, { boca_id: id, boca: b.nombre, cajas: [], ...importes() });
+    if (bocaId && id !== bocaId) continue;
+    const comparacion = { enviado: 0, recibido: 0, sin_costo_enviado: 0, sin_costo_recibido: 0, detalle: [] };
+    porBoca.set(id, { boca_id: id, boca: b.nombre, cajas: [], comparacion, ...importes() });
   }
   if (porBoca.size) {
     const ids = [...porBoca.keys()];
     const lista = db.lista(ids.length);
     const params = [pid, ...ids, desde, fin];
-    const fecha = criterio === "despacho" ? "s.fecha_despacho" : "s.fecha_recepcion";
-    const estado = criterio === "despacho" ? "s.estado IN ('DESPACHADA','RECIBIDA')" : "s.estado = 'RECIBIDA'";
-    // El costo general vigente al salir no cambia con una compra posterior,
-    // ni con los márgenes de venta específicos de una boca.
-    const envios = await db.all(`SELECT s.boca_destino_id, s.cantidad,
+    // Un mismo envío puede aparecer en dos días distintos. Leemos una sola vez
+    // cada renglón que interviene en el período y usamos el mismo costo al despacho.
+    const envios = await db.all(`SELECT s.id, s.lote, s.boca_destino_id, s.cantidad, s.producto_id,
+      p.nombre AS producto, p.unidad, SUBSTR(s.fecha_despacho, 1, 19) AS fecha_despacho,
+      CASE WHEN s.estado = 'RECIBIDA' THEN SUBSTR(s.fecha_recepcion, 1, 19) END AS fecha_recepcion,
       (SELECT h.precio_compra FROM predio_precio_historial h
        WHERE h.predio_id = s.predio_id AND h.producto_id = s.producto_id
          AND h.boca_id IS NULL AND h.fecha <= s.fecha_despacho
        ORDER BY h.fecha DESC, h.id DESC LIMIT 1) AS precio
-      FROM predio_solicitud s WHERE s.predio_id = ? AND s.boca_destino_id IN (${lista})
-        AND ${estado} AND ${fecha} >= ? AND ${fecha} < ?`, params);
+      FROM predio_solicitud s
+      LEFT JOIN predio_producto p ON p.predio_id = s.predio_id AND p.id = s.producto_id
+      WHERE s.predio_id = ? AND s.boca_destino_id IN (${lista}) AND s.estado IN ('DESPACHADA','RECIBIDA')
+        AND ((s.fecha_despacho >= ? AND s.fecha_despacho < ?)
+          OR (s.estado = 'RECIBIDA' AND s.fecha_recepcion >= ? AND s.fecha_recepcion < ?))
+      ORDER BY s.fecha_despacho, s.id`, [...params, desde, fin]);
     for (const e of envios) {
       const fila = porBoca.get(Number(e.boca_destino_id));
-      fila.renglones++;
-      if (Number(e.precio) > 0) fila.costo += Math.round(subtotalCompra(e.cantidad, e.precio) * 100);
-      else fila.sin_costo++;
+      const c = fila.comparacion;
+      const enviado = !!e.fecha_despacho && e.fecha_despacho >= desde && e.fecha_despacho < fin;
+      const recibido = !!e.fecha_recepcion && e.fecha_recepcion >= desde && e.fecha_recepcion < fin;
+      const costo = Number(e.precio) > 0 ? subtotalCompra(e.cantidad, e.precio) : null;
+      const centavos = costo === null ? 0 : Math.round(costo * 100);
+      if (enviado) {
+        c.enviado += centavos;
+        if (costo === null) c.sin_costo_enviado++;
+      }
+      if (recibido) {
+        c.recibido += centavos;
+        if (costo === null) c.sin_costo_recibido++;
+      }
+      if (criterio === "despacho" ? enviado : recibido) fila.renglones++;
+      // Mostramos también cruces que se compensan entre sí o no tienen precio.
+      if (enviado !== recibido) c.detalle.push({
+        id: Number(e.id), lote: Number(e.lote || e.id), producto: e.producto || "Producto N° " + e.producto_id,
+        cantidad: Number(e.cantidad), unidad: e.unidad, costo, criterio: enviado ? "despacho" : "recepcion",
+        fecha_despacho: e.fecha_despacho, fecha_recepcion: e.fecha_recepcion,
+      });
     }
     // Una caja puede atender ambos servicios sin un cierre intermedio. El
     // corte se aplica a la hora local de cada ticket, incluso en turnos abiertos.
@@ -348,7 +371,13 @@ async function resumenBocas(ctx) {
   const filas = [];
   for (const b of bocas) {
     const fila = porBoca.get(Number(b.id));
-    if (!fila || (!bocaId && !Number(b.activo) && !fila.renglones && !fila.ventas)) continue;
+    if (!fila || (!bocaId && !Number(b.activo) && !fila.renglones && !fila.ventas && !fila.comparacion.detalle.length)) continue;
+    const c = fila.comparacion;
+    fila.costo = criterio === "despacho" ? c.enviado : c.recibido;
+    fila.sin_costo = criterio === "despacho" ? c.sin_costo_enviado : c.sin_costo_recibido;
+    c.diferencia = (c.enviado - c.recibido) / 100;
+    c.enviado /= 100;
+    c.recibido /= 100;
     fila.cajas.sort((a, b) => a.caja.localeCompare(b.caja, "es", { numeric: true }));
     for (const k of Object.keys(totales)) totales[k] += fila[k];
     filas.push(fila);

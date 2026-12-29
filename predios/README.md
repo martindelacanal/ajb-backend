@@ -645,6 +645,11 @@ pendiente. El descuento de haberes siempre queda pendiente de la departamental.
   Las anteriores a esa hora cuentan en **Mediodía** y las demás en **Noche**.
   Cambiar esa hora no modifica el total ni los cierres de caja.
   **Imprimir** y **Descargar PDF** mantienen los filtros y los importes de pantalla.
+  Cuando solo el envío o solo la recepción caen dentro de las fechas elegidas,
+  tocá **Ver diferencia** junto a la boca. Podés comparar ambos costos y ver los
+  productos, cantidades, importes, números de envío y horarios. **Pendiente**
+  indica que todavía no se confirmó la recepción. Si se confirmó en otra fecha,
+  se muestra esa fecha. **Imprimir detalle** imprime solo esa comparación.
 - En Miramar, Administración y Supervisión disponen de dos acciones por envío.
   Desde **Solicitudes → Para recibir**, la boca de destino elige **Recibir todo** en
   cualquier renglón del envío. Revisá el número, los productos, las cantidades y las

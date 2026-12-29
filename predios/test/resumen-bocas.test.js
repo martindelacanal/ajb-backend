@@ -101,9 +101,55 @@ test("la fecha del ingreso y la del despacho pueden diferir, y un envío cancela
   const salida = await consultar(dia);
   assert.equal(salida.criterio, "despacho");
   assert.equal(salida.totales.costo, 300);
+  const { detalle } = salida.filas.find(f => f.costo === 300).comparacion;
+  assert.deepEqual(detalle.map(d => [d.costo, d.fecha_recepcion]), [[100, "2026-12-28 00:00:00"], [200, null]]);
   const periodo = { ...dia, hasta: "2026-12-28" };
   assert.equal((await consultar({ ...periodo, criterio: "recepcion" })).totales.costo, 100);
   assert.equal((await consultar({ ...periodo, criterio: "despacho" })).totales.costo, 300);
+});
+
+test("el detalle del Comedor explica la diferencia del 27 y la recepción del 28 sin volver a contar el envío", async t => {
+  const { comedor, producto, precio, envio, consultar } = await escenario(t);
+  const boca = { boca_destino_id: comedor };
+  const picadillo = await producto("Picadillo", 919);
+  const aceitunas = await producto("Aceitunas", 43204.90);
+  await precio(picadillo, "2026-12-26 10:00:00", 919);
+  await precio(aceitunas, "2026-12-26 10:00:00", 43204.90);
+  await precio(aceitunas, "2026-12-28 09:00:00", 50000);
+  const recibido = "2026-12-28 11:57:39";
+  await envio(picadillo, 1, boca); // Ambas fechas dentro del período.
+  await envio(aceitunas, 1, { ...boca, lote: 105, fecha_despacho: "2026-12-27 19:26:10", fecha_recepcion: recibido });
+  const id = await envio(picadillo, 24, { ...boca, lote: 104, fecha_despacho: "2026-12-27 19:25:36", fecha_recepcion: recibido });
+  const filtro = { ...dia, boca_id: comedor };
+  const comparar = async cambios => (await consultar({ ...filtro, ...cambios })).filas[0].comparacion;
+  const salida = await comparar();
+  assert.deepEqual([salida.enviado, salida.recibido, salida.diferencia], [66179.90, 919, 65260.90]);
+  assert.deepEqual(salida.detalle.map(d => [d.producto, d.cantidad, d.costo, d.criterio]),
+    [["Picadillo", 24, 22056, "despacho"], ["Aceitunas", 1, 43204.90, "despacho"]]);
+  const item = salida.detalle[0];
+  assert.deepEqual([item.id, item.lote, item.fecha_despacho, item.fecha_recepcion], [id, 104, "2026-12-27 19:25:36", recibido]);
+  assert.deepEqual(await comparar({ criterio: "recepcion" }), salida);
+  const ingreso = await comparar({ desde: "2026-12-28", hasta: "2026-12-28" });
+  assert.equal(ingreso.diferencia, -65260.90);
+  assert.deepEqual(ingreso.detalle.map(d => d.criterio), ["recepcion", "recepcion"]);
+  assert.deepEqual((await comparar({ hasta: "2026-12-28" })).detalle, []);
+});
+
+test("Supervisión ve solo las diferencias propias aunque se compensen o falte el costo", async t => {
+  const { comedor, confiteria, producto, precio, envio, consultar } = await escenario(t);
+  const pan = await producto("Pan", 10.125);
+  await precio(pan, "2026-12-26 08:00:00", 10.125);
+  const enCamino = { estado: "DESPACHADA", fecha_recepcion: null };
+  await envio(pan, 1, { ...enCamino, boca_destino_id: comedor });
+  await envio(pan, 1, { fecha_solicitud: "2026-12-26 09:00:00", fecha_despacho: "2026-12-26 23:59:59" });
+  await envio(pan, 1, enCamino);
+  await envio(await producto("Leche", 0), 3, enCamino);
+  const supervisor = { id: 2, rol: "SUPERVISOR", bocas: [confiteria] };
+  const { filas } = await consultar(dia, supervisor);
+  assert.deepEqual(filas.map(f => f.boca_id), [confiteria]);
+  const c = filas[0].comparacion;
+  assert.deepEqual([c.diferencia, c.sin_costo_enviado, c.sin_costo_recibido], [0, 1, 0]);
+  assert.deepEqual(c.detalle.map(d => [d.criterio, d.costo]), [["recepcion", 10.13], ["despacho", 10.13], ["despacho", null]]);
 });
 
 test("el informe suma una vez cada ticket confirmado y filtra ambos importes por boca y día", async t => {

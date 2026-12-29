@@ -71,12 +71,19 @@
   P.imprimirResumenBocas = function (d, tabla) {
     var nodo = h("div", h("div.cab", h("div", h("h1", "Resumen por boca"), d.predio), h("strong.der", d.periodo)),
       tabla.cloneNode(true), d.aviso ? h("p", h("strong", d.aviso)) : null, h("p.gris", d.nota));
-    var estilo = ESTILO_A4 + "tr { break-inside: avoid; } td { overflow-wrap: anywhere; padding: 7px 5px; }" +
+    var estilo = ESTILO_A4 + "button { display: none; } tr { break-inside: avoid; } td { overflow-wrap: anywhere; padding: 7px 5px; }" +
       "th div { font-weight: normal; text-transform: none; letter-spacing: normal; } .vendido { font-weight: bold; }" +
       ".por-caja { color: #36556f; font-size: 11px; break-before: avoid; } .por-caja td:first-child { padding-left: 18px; }" +
       ".der { text-align: right; font-variant-numeric: tabular-nums; } .chico { font-size: 11px; color: #854600; }" +
       "tfoot { display: table-row-group; } tfoot td { border-top: 2px solid #0d5482; font-weight: bold; }";
     return imprimirHtml(nodo, estilo, d.archivo);
+  };
+
+  P.imprimirDiferenciaBoca = function (d, titulo, contenido) {
+    var nodo = h("div", h("div.cab", h("div", h("h1", titulo), d.predio), h("strong.der", d.periodo)), contenido.cloneNode(true));
+    var estilo = ESTILO_A4 + ".columna > div { margin-top: 16px; } .der { text-align: right; } tr { break-inside: avoid; }" +
+      "td { overflow-wrap: anywhere; padding: 8px 6px; } td div { font-size: 11px; color: #36556f; } .numero { width: 17%; }";
+    return imprimirHtml(nodo, estilo, "Detalle de " + d.archivo);
   };
 
   // Un único diálogo de impresión. En A5 cada ejemplar comienza en su propia hoja.

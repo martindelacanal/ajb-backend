@@ -724,8 +724,26 @@ table.tabla { width: 100%; border-collapse: separate; border-spacing: 0; font-si
 .resumen-bocas .por-caja td { padding-block: 6px; color: var(--texto-2); font-size: 14px; font-weight: 400; }
 .resumen-bocas .por-caja td:first-child { padding-left: 30px; }
 .resumen-bocas .chico { color: #854600; font-weight: 700; }
+.resumen-bocas td .btn { display: flex; margin-top: 4px; }
+.comparacion-boca { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; padding: 16px; background: var(--papel); border-radius: var(--radio); }
+.comparacion-boca span { color: var(--texto-2); }
+.comparacion-boca strong { display: block; font-size: 19px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.comparacion-boca > div:last-child { color: var(--azul); }
+.detalle-envios td:first-child { overflow-wrap: anywhere; }
+.detalle-envios td div { margin-top: 3px; font-size: 13px; color: var(--texto-2); }
+.detalle-envios .pendiente { color: #854600; }
+.detalle-envios td.der { white-space: nowrap; }
 .resumen-bocas tfoot td { background: var(--cielo); color: var(--azul-hondo); font-size: 16px; font-weight: 800; }
 @media (max-width: 760px) {
+  .comparacion-boca { grid-template-columns: 1fr; padding: 12px; gap: 6px; }
+  .comparacion-boca > div { display: flex; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
+  .comparacion-boca strong { font-size: 16px; }
+  .detalle-envios thead { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0, 0, 0, 0); }
+  .detalle-envios, .detalle-envios tbody { display: block; }
+  .detalle-envios tr { display: block; border-top: 1px solid var(--borde); padding: 8px 0; }
+  .tabla.detalle-envios td { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px; border: 0; padding: 4px 0; }
+  .tabla.detalle-envios td:first-child { display: block; }
+  .detalle-envios td[data-titulo]::before { content: attr(data-titulo); color: var(--texto-2); }
   .tabla-filtros.filtros-bocas > .campo, .tabla-filtros.filtros-bocas > button { flex: 1 1 calc(50% - 6px); }
   .tabla-filtros.filtros-bocas > .filtro-rango-fechas { flex-basis: 100%; }
   .resumen-bocas thead { position: absolute; clip: rect(0, 0, 0, 0); }
