@@ -8,12 +8,14 @@
   function informe(d) {
     var enviada = d.criterio === "despacho";
     var unDia = d.desde === d.hasta;
+    var fechas = d.desde + (unDia ? "" : "-al-" + d.hasta);
     function fila(f, esCaja) {
       var faltaTodo = f.sin_costo > 0 && f.sin_costo === f.renglones;
       return {
         boca: esCaja ? f.caja : f.boca || "Total",
         esCaja: !!esCaja,
         comparacion: f.comparacion,
+        productos: f.productos,
         costo: esCaja ? "" : faltaTodo ? "Sin costo registrado" : P.f.pesos(f.costo),
         faltante: f.sin_costo && !faltaTodo ? "Parcial · " + P.f.entero(f.sin_costo) + " sin costo" : "",
         mediodia: P.f.pesos(f.mediodia),
@@ -30,7 +32,8 @@
     return {
       predio: P.estado.sesion.predio.nombre || "Predio AJB",
       periodo: unDia ? P.f.fecha(d.desde) : "Del " + P.f.fecha(d.desde) + " al " + P.f.fecha(d.hasta),
-      archivo: "resumen-bocas-" + d.criterio + "-" + d.desde + (unDia ? "" : "-al-" + d.hasta),
+      fechas: fechas,
+      archivo: "resumen-bocas-" + d.criterio + "-" + fechas,
       corte: d.corte,
       tituloCosto: enviada ? "Costo enviado" : "Costo recibido",
       nota: (enviada ? "Incluye los envíos en camino. " : "Solo incluye los envíos recibidos en el período. ") +
@@ -41,59 +44,109 @@
     };
   }
 
-  function verDiferencia(d, f) {
+  function accion(fn) {
+    return function (ev) { P.ejecutar(ev.currentTarget, fn).catch(function () {}); };
+  }
+
+  function producto(e) {
+    var motivo = e.criterio === "ambos" ? "" : e.criterio === "recepcion" ? "Enviado antes del período" :
+      e.fecha_recepcion ? "Recibido después del período" : "En camino";
+    return {
+      producto: e.producto,
+      referencia: "Envío N° " + e.lote + (motivo ? " · " + motivo : ""),
+      cantidad: P.f.cantidad(e.cantidad, e.unidad) + (e.unidad === "KG" ? "" : " un."),
+      envio: P.f.fechaHora(e.fecha_despacho),
+      recepcion: e.fecha_recepcion ? P.f.fechaHora(e.fecha_recepcion) : "Pendiente",
+      unitario: e.costo_unitario == null ? "Sin precio" : P.f.costo(e.costo_unitario),
+      costo: e.costo === null ? "Sin precio" : P.f.pesos(e.costo),
+    };
+  }
+
+  function tablaProductos(datos) {
+    function renglon(e) {
+      return h("tr",
+        h("td", h("strong", e.producto), h("div", e.referencia)),
+        h("td.der", { "data-titulo": "Cantidad" }, e.cantidad),
+        h("td.numero", { "data-titulo": "Envío" }, e.envio),
+        h("td.numero", { "data-titulo": "Recepción" }, e.recepcion === "Pendiente" ? h("strong.pendiente", e.recepcion) : e.recepcion),
+        h("td.der", { "data-titulo": "Costo unitario" }, e.unitario),
+        h("td.der", { "data-titulo": "Costo total" }, h("strong", e.costo)));
+    }
+    return h("table.tabla.detalle-envios", { "aria-label": datos.titulo + " · " + datos.filtro },
+      h("thead", h("tr", h("th", "Producto"), h("th.der", "Cantidad"), h("th", "Envío"),
+        h("th", "Recepción"), h("th.der", "Costo unitario"), h("th.der", "Costo total"))),
+      h("tbody", datos.filas.map(renglon)));
+  }
+
+  function verDetalle(d, f, diferencias) {
     var c = f.comparacion;
-    var titulo = "Envíos y recepciones · " + f.boca;
-    var pendientes = c.detalle.filter(function (e) { return !e.fecha_recepcion; }).length;
+    var titulo = (diferencias ? "Diferencia de mercadería" : "Detalle de mercadería") + " · " + f.boca;
     var parcial = c.detalle.some(function (e) { return e.costo === null; });
     function importe(texto, valor, incompleto) {
-      return h("div", h("span", texto), h("strong", incompleto && !valor ? "Sin determinar" :
-        P.f.pesos(valor) + (incompleto ? " (parcial)" : "")));
+      return { texto: texto, valor: incompleto && !valor ? "Sin determinar" : P.f.pesos(valor) + (incompleto ? " (parcial)" : "") };
     }
-    var totales = h("div.datos.comparacion-boca",
+    var totales = [
       importe("Enviado", c.enviado, c.sin_costo_enviado),
       importe("Recibido", c.recibido, c.sin_costo_recibido),
-      importe("Diferencia (enviado menos recibido)", c.diferencia, parcial));
-    function renglon(e) {
-      var motivo = e.criterio === "recepcion" ? "Enviado antes del período" :
-        e.fecha_recepcion ? "Recibido después del período" : "En camino";
-      var cantidad = P.f.cantidad(e.cantidad, e.unidad);
-      if (e.unidad !== "KG") cantidad += " " + (e.unidad || "un.");
-      return h("tr",
-        h("td", h("strong", e.producto), h("div", "Envío N° " + e.lote + " · " + motivo)),
-        h("td.der", { "data-titulo": "Cantidad" }, cantidad),
-        h("td.numero", { "data-titulo": "Envío" }, P.f.fechaHora(e.fecha_despacho)),
-        h("td.numero", { "data-titulo": "Recepción" }, e.fecha_recepcion ? P.f.fechaHora(e.fecha_recepcion) : h("strong.pendiente", "Pendiente")),
-        h("td.der", { "data-titulo": "Costo" }, e.costo === null ? "Sin precio" : P.f.pesos(e.costo)));
+      importe("Diferencia (enviado menos recibido)", c.diferencia, parcial),
+    ];
+    var filtros = {
+      todos: "Envíos y recepciones", despacho: "Enviados en el período",
+      recepcion: "Recibidos en el período", diferencias: "Solo diferencias",
+    };
+    var productos = diferencias ? c.detalle : f.productos;
+    function incluidos(criterio) {
+      return productos.filter(function (e) { return e.criterio === "ambos" || e.criterio === criterio; });
     }
-    var detalle = h("table.tabla.detalle-envios", { "aria-label": titulo },
-      h("thead", h("tr", h("th", "Producto"), h("th.der", "Cantidad"), h("th", "Envío"),
-        h("th", "Recepción"), h("th.der", "Costo"))),
-      h("tbody", c.detalle.map(renglon)));
-    var contenido = h("div.columna", totales,
-      h("div", "Estos movimientos explican la diferencia del período. ",
-        h("strong", pendientes ? P.f.cuantos(pendientes, "renglón pendiente de recepción.", "renglones pendientes de recepción.") :
-          "Todos estos productos ya se recibieron.")),
-      h("div.tabla-desplazable", detalle),
-      c.sin_costo_enviado || c.sin_costo_recibido ? h("div", "Los importes excluyen los productos sin precio de compra al despachar.") : null);
+    // No hacen falta filtros si las dos listas coinciden o una está vacía.
+    var selector;
+    if (!diferencias && c.detalle.length && incluidos("despacho").length && incluidos("recepcion").length) {
+      selector = P.segmentado([
+        { valor: "todos", texto: "Todos" }, { valor: "despacho", texto: "Enviados" }, { valor: "recepcion", texto: "Recibidos" },
+      ], "todos", mostrar);
+      selector.setAttribute("aria-label", "Productos del período");
+    }
+    var listado = h("div.columna", { "aria-live": "polite" });
+    var contenido = h("div.columna",
+      h("div.datos.comparacion-boca", totales.map(function (i) { return h("div", h("span", i.texto), h("strong", i.valor)); })),
+      selector ? h("div.filtros-envios", selector) : null, listado);
+    var datos;
+    function mostrar(criterio) {
+      var visibles = criterio === "todos" || diferencias ? productos : incluidos(criterio);
+      var pendientes = visibles.filter(function (e) { return !e.fecha_recepcion; }).length;
+      var estado = pendientes ? P.f.cuantos(pendientes, "renglón pendiente de recepción.", "renglones pendientes de recepción.") :
+        "Todos estos productos ya se recibieron.";
+      var nota = diferencias ? "Solo una de las dos fechas cae dentro del período." : "Costo de compra al momento del envío.";
+      datos = {
+        predio: d.predio, titulo: titulo, periodo: d.periodo, filtro: filtros[criterio], totales: totales,
+        archivo: "mercaderia-" + P.normalizarTexto(f.boca).replace(/[^a-z0-9]+/g, "-") + "-" + criterio + "-" + d.fechas,
+        nota: nota + " " + estado,
+        aviso: c.sin_costo_enviado || c.sin_costo_recibido ? "Los importes excluyen los productos sin precio de compra al despachar." : "",
+        filas: visibles.map(producto),
+      };
+      P.reemplazar(listado, h("div", nota + " ", h("strong", estado)),
+        h("div.tabla-desplazable", tablaProductos(datos)), datos.aviso ? h("div", datos.aviso) : null);
+    }
+    mostrar(diferencias ? "diferencias" : "todos");
     var ventana = P.modal({ titulo: titulo, subtitulo: d.periodo, ancho: "muy-ancha", contenido: contenido,
       acciones: [
-        P.btn("Imprimir detalle", { icono: "imprimir", onclick: function (ev) {
-          P.ejecutar(ev.currentTarget, function () { return P.imprimirDiferenciaBoca(d, titulo, contenido); }).catch(function () {});
-        } }),
+        P.btn("Descargar PDF", { icono: "descargar", onclick: accion(function () { return P.descargarDetalleBoca(datos); }) }),
+        P.btn("Imprimir detalle", { icono: "imprimir", onclick: accion(function () { return P.imprimirDetalleBoca(datos, contenido); }) }),
         P.btn("Volver al resumen", { tipo: "primario", onclick: function () { ventana.cerrar(); } }),
       ] });
   }
 
   function tabla(d) {
     function renglon(f) {
-      var boton;
-      if (f.comparacion?.detalle.length) {
-        boton = P.btn("Ver diferencia", { tipo: "suave", icono: "reloj", chico: true, onclick: function () { verDiferencia(d, f); } });
-        boton.setAttribute("aria-label", "Ver diferencia de " + f.boca);
+      function abrir(texto, icono, diferencias) {
+        var boton = P.btn(texto, { tipo: "suave", icono: icono, chico: true, onclick: function () { verDetalle(d, f, diferencias); } });
+        boton.setAttribute("aria-label", texto + " de " + f.boca);
         boton.setAttribute("aria-haspopup", "dialog");
+        return boton;
       }
-      return h(f.esCaja ? "tr.por-caja" : "tr", h("td", f.boca, boton),
+      var detalle = f.productos?.length ? abrir("Ver detalle", "lista", false) : null;
+      var diferencia = f.comparacion?.detalle.length ? abrir("Ver diferencia", "reloj", true) : null;
+      return h(f.esCaja ? "tr.por-caja" : "tr", h("td", f.boca, detalle || diferencia ? h("div.fila", detalle, diferencia) : null),
         h("td.der.costo", { "data-titulo": d.tituloCosto }, f.costo, f.faltante ? h("div.chico", f.faltante) : null),
         h("td.der", { "data-titulo": "Mediodía · antes de " + d.corte }, f.mediodia),
         h("td.der", { "data-titulo": "Noche · desde " + d.corte }, f.noche),
@@ -112,9 +165,6 @@
     if (!datos.filas.length) return P.mensaje("No hay bocas asignadas para consultar.");
     var d = informe(datos);
     var listado = tabla(d);
-    function accion(fn) {
-      return function (ev) { P.ejecutar(ev.currentTarget, fn).catch(function () {}); };
-    }
     return h("section.hoja",
       h("div.hoja-cuerpo.fila-separada", h("h2.seccion-titulo", d.periodo),
         h("div.fila",

@@ -79,11 +79,13 @@
     return imprimirHtml(nodo, estilo, d.archivo);
   };
 
-  P.imprimirDiferenciaBoca = function (d, titulo, contenido) {
-    var nodo = h("div", h("div.cab", h("div", h("h1", titulo), d.predio), h("strong.der", d.periodo)), contenido.cloneNode(true));
-    var estilo = ESTILO_A4 + ".columna > div { margin-top: 16px; } .der { text-align: right; } tr { break-inside: avoid; }" +
-      "td { overflow-wrap: anywhere; padding: 8px 6px; } td div { font-size: 11px; color: #36556f; } .numero { width: 17%; }";
-    return imprimirHtml(nodo, estilo, "Detalle de " + d.archivo);
+  P.imprimirDetalleBoca = function (d, contenido) {
+    var nodo = h("div", h("div.cab", h("div", h("h1", d.titulo), d.predio, h("div.gris", d.filtro)),
+      h("strong.der", d.periodo)), contenido.cloneNode(true));
+    var estilo = ESTILO_A4 + ".filtros-envios { display: none; } .columna > div { margin-top: 16px; }" +
+      ".der { text-align: right; } tr { break-inside: avoid; } td.der { white-space: nowrap; }" +
+      "td, th { padding: 7px 4px; } td:first-child, h1 { overflow-wrap: anywhere; } td div { font-size: 11px; color: #36556f; } .numero { width: 14%; }";
+    return imprimirHtml(nodo, estilo, d.archivo);
   };
 
   // Un único diálogo de impresión. En A5 cada ejemplar comienza en su propia hoja.

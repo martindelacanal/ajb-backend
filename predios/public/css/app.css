@@ -724,7 +724,7 @@ table.tabla { width: 100%; border-collapse: separate; border-spacing: 0; font-si
 .resumen-bocas .por-caja td { padding-block: 6px; color: var(--texto-2); font-size: 14px; font-weight: 400; }
 .resumen-bocas .por-caja td:first-child { padding-left: 30px; }
 .resumen-bocas .chico { color: #854600; font-weight: 700; }
-.resumen-bocas td .btn { display: flex; margin-top: 4px; }
+.resumen-bocas td .fila { margin-top: 4px; gap: 6px; }
 .comparacion-boca { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; padding: 16px; background: var(--papel); border-radius: var(--radio); }
 .comparacion-boca span { color: var(--texto-2); }
 .comparacion-boca strong { display: block; font-size: 19px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
@@ -733,8 +733,13 @@ table.tabla { width: 100%; border-collapse: separate; border-spacing: 0; font-si
 .detalle-envios td div { margin-top: 3px; font-size: 13px; color: var(--texto-2); }
 .detalle-envios .pendiente { color: #854600; }
 .detalle-envios td.der { white-space: nowrap; }
+@media (min-width: 761px) and (max-width: 960px) {
+  .tabla.detalle-envios :is(td, th) { padding-inline: 6px; font-size: 13px; }
+  .tabla.detalle-envios th { white-space: normal; font-size: 11px; }
+}
 .resumen-bocas tfoot td { background: var(--cielo); color: var(--azul-hondo); font-size: 16px; font-weight: 800; }
 @media (max-width: 760px) {
+  .filtros-envios .segmentado button { font-size: 13px; padding-inline: 8px; }
   .comparacion-boca { grid-template-columns: 1fr; padding: 12px; gap: 6px; }
   .comparacion-boca > div { display: flex; justify-content: space-between; gap: 6px; flex-wrap: wrap; }
   .comparacion-boca strong { font-size: 16px; }

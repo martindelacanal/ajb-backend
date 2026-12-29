@@ -33,15 +33,19 @@ class Nodo extends EventTarget {
   select() {}
 }
 
-function pantalla(rol = "SUPERVISOR", bocas = [1, 2], codigo = "MIRAMAR") {
-  const s = { consultas: [], envios: [], avisos: [], recargas: 0 };
+function cargarPantalla(nombre) {
   const document = { documentElement: { getAttribute: () => null }, addEventListener() {},
     createElement: tag => new Nodo(tag), createElementNS: (_, tag) => new Nodo(tag), createTextNode: String };
   const entorno = { window: {}, Node: Nodo, document };
-  for (const archivo of ["nucleo", "componentes", "pantallas/stock"]) {
+  for (const archivo of ["nucleo", "componentes", "pantallas/" + nombre]) {
     vm.runInNewContext(fs.readFileSync(path.join(__dirname, "../public/js/" + archivo + ".js"), "utf8"), entorno);
   }
-  const P = s.P = entorno.window.P;
+  return entorno.window.P;
+}
+
+function pantalla(rol = "SUPERVISOR", bocas = [1, 2], codigo = "MIRAMAR") {
+  const s = { consultas: [], envios: [], avisos: [], recargas: 0 };
+  const P = s.P = cargarPantalla("stock");
   const puestos = [{ boca_id: 1, boca: "Almacén", es_almacen: true, es_origen: true }, { boca_id: 2, boca: "Confitería", es_destino: true }];
   P.estado.sesion = { usuario: { rol, bocas }, predio: { codigo }, puestos };
   Object.assign(P, {
@@ -131,4 +135,55 @@ test("Supervisión y Administración pueden marcar solo el café en traspasos y 
   cajero.P.formSolicitud("envio");
   await esperar();
   assert.equal(cajero.ventana.contenido.buscar("input").some(n => n.type === "checkbox"), false);
+});
+
+test("Resumen por boca permite descargar el detalle sin diferencias y respeta el filtro del listado", async () => {
+  const P = cargarPantalla("resumen-bocas");
+  const cafe = { ...lineas[0], criterio: "ambos", costo_unitario: 1500, costo: 750,
+    fecha_despacho: "2026-12-27 10:00:00", fecha_recepcion: "2026-12-27 11:00:00" };
+  const agua = { ...lineas[1], criterio: "despacho", costo_unitario: null, costo: null,
+    fecha_despacho: "2026-12-27 19:25:00", fecha_recepcion: null };
+  const comparacion = { enviado: 750, recibido: 750, diferencia: 0, detalle: [] };
+  const fila = { boca: "Confitería", costo: 750, cajas: [], renglones: 1, comparacion, productos: [cafe] };
+  P.estado.sesion = { predio: { nombre: "Miramar" } };
+  P.get = async () => ({ desde: "2026-12-27", hasta: "2026-12-27", corte: "17:00", criterio: "despacho",
+    bocas: [], filas: [fila], totales: { costo: 750, renglones: fila.renglones } });
+  let ventana, pdf;
+  P.modal = opciones => { ventana = opciones; };
+  P.descargarDetalleBoca = datos => { pdf = datos; };
+  async function abrir() {
+    const vista = P.h("div");
+    await P.rutas.find(r => r.patron.test("/inicio/resumen-bocas")).pantalla(vista);
+    const botones = vista.buscar("button");
+    botones.find(b => b.texto === "Ver detalle").click();
+    return botones.find(b => b.texto === "Ver diferencia");
+  }
+  async function descargar() {
+    pdf = null;
+    ventana.acciones.find(b => b.texto === "Descargar PDF").click();
+    await esperar();
+    assert.equal(pdf.filas.length, ventana.contenido.buscar("tbody")[0].buscar("tr").length);
+    return Array.from(pdf.filas, f => f.producto);
+  }
+  assert.equal(await abrir(), undefined);
+  assert.deepEqual(await descargar(), ["Café"]);
+  assert.equal(pdf.periodo, "27/12/2026");
+  assert.match(pdf.titulo, /Confitería/);
+  assert.equal(pdf.filas[0].cantidad, "0,500 kg");
+  assert.equal(pdf.filas[0].unitario, P.f.costo(1500));
+  assert.equal(pdf.filas[0].costo, P.f.pesos(750));
+  assert.equal(pdf.filas[0].recepcion, "27/12/2026 11:00");
+
+  fila.productos.push(agua);
+  fila.renglones++;
+  comparacion.detalle.push(agua);
+  comparacion.sin_costo_enviado = 1;
+  const diferencia = await abrir();
+  assert.deepEqual(await descargar(), ["Café", "Agua"]);
+  ventana.contenido.buscar("button").find(b => b.texto === "Recibidos").click();
+  assert.deepEqual(await descargar(), ["Café"]);
+  diferencia.click();
+  assert.deepEqual(await descargar(), ["Agua"]);
+  assert.equal(pdf.filas[0].recepcion, "Pendiente");
+  assert.equal(pdf.filas[0].costo, "Sin precio");
 });
