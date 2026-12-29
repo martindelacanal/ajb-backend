@@ -246,21 +246,22 @@
     });
   };
 
-  // La caja quedó abierta a nombre de otro usuario y quien llega la toma igual. Si ese turno
-  // tuvo ventas o movimientos, cuenta el efectivo: con eso se cierra lo anterior. Resuelve
-  // con lo que devuelve entrar(), o con null si decide no tomarla.
+  // El servidor indica si corresponde contar o si sólo cambia la persona que atiende.
   function tomarCaja(boca, caja, datos, entrar) {
     var quien = datos.ocupante || "Otro usuario";
     var contado = datos.contar === false ? null : P.dinero({ placeholder: "Contá el efectivo", autofocus: true });
     return new Promise(function (resolver) {
       var tomar = P.btn(datos.sin_arrastre ? "Cerrar y empezar en cero" : "Tomar la caja", { tipo: "primario", icono: "check", onclick: function () {
         var extra = { relevo: true };
+        if (datos.turno_anterior_id != null) extra.turno_anterior_id = datos.turno_anterior_id;
         if (datos.sin_arrastre) extra.sin_arrastre = true;
         if (contado) {
           extra.efectivo_contado = P.leerImporte(contado);
           if (extra.efectivo_contado === null) return;
         }
-        P.ejecutar(tomar, function () { return entrar(extra).then(function (r) { m.cerrar(r); }); }).catch(function () {});
+        P.ejecutar(tomar, function () { return entrar(extra).then(function (r) { m.cerrar(r); }); }).catch(function (e) {
+          if (e.codigo === "TURNO_CAMBIADO") m.cerrar();
+        });
       } });
       if (contado) {
         contado.addEventListener("input", function () { contado.classList.remove("invalido"); });
@@ -272,8 +273,9 @@
         modalFijo: true,
         alCerrar: function (r) { resolver(r || null); },
         contenido: h("div.columna",
-          h("p", { style: { margin: 0 } }, quien + " no la cerró" + (datos.desde ? " (turno del " + P.f.fechaHora(datos.desde) + ")" : "") + "."
+          h("p", { style: { margin: 0 } }, "La caja está a nombre de " + quien + (datos.desde ? " desde el " + P.f.fechaHora(datos.desde) : "") + "."
             + (datos.ultima_actividad ? " Su última venta o movimiento fue el " + P.f.fechaHora(datos.ultima_actividad) + "." : " No registró ventas ni movimientos.")),
+          datos.continua ? h("p", { style: { margin: 0 } }, "Al tomarla termina su turno y empieza el tuyo. Dejá el efectivo en la caja. El cierre definitivo incluirá las ventas de todos los turnos.") : null,
           h("p", { style: { margin: 0 } }, h("strong", "Tomala sólo si " + quien + " ya no la está usando.")),
           contado ? P.campo("Efectivo que hay en la caja", h("div.campo-con-prefijo.campo-grande", h("span", "$"), contado), { requerido: true,
             ayuda: datos.sin_arrastre ? "Contá y retirá todo el efectivo del turno anterior, incluido el cambio. Entregalo junto con el ticket. Después vas a poder declarar tu cambio inicial."
@@ -320,14 +322,16 @@
 
   P.pantallaPuesto = function (contenedor) {
     var ses = P.estado.sesion;
+    var cajeroMiramar = (P.predioCodigo || ses.predio?.codigo) === "MIRAMAR" && ses.usuario?.rol === "CAJERO";
     var puestos = (ses.puestos || []).filter(function (p) { return P.puedeGestionarCajas() ? p.cajas.length : true; });
     contenedor.appendChild(h("div.pagina-cabecera", h("div",
       h("h1.titulo-pagina", P.puedeGestionarCajas() ? "Trabajar en una caja" : "¿Dónde trabajás hoy?"),
       h("p.subtitulo", P.puedeGestionarCajas() ? "Elegí la caja para operar." :
         (puestos.length > 1 ? "Tu rol es Usuario de boca y se mantiene al cambiar de boca. " : "") +
-        "Elegí tu boca y caja. Si quien estaba antes no la cerró, podés tomarla igual: contás el efectivo y seguís."))));
+        (cajeroMiramar ? "Elegí tu boca y caja. Si quedó abierta, podés tomarla y seguir vendiendo sin contar ni retirar el efectivo."
+          : "Elegí tu boca y caja. Si quien estaba antes no la cerró, podés tomarla igual: contás el efectivo y seguís.")))));
     if (P.puesto() && P.puesto().caja_id) {
-      contenedor.appendChild(P.btn("Cerrar " + P.puesto().caja, { tipo: "primario", icono: "candado", onclick: function () { P.cerrarCaja(P.puesto().caja_id); } }));
+      contenedor.appendChild(P.btn(cajeroMiramar ? "Terminar turno" : "Cerrar " + P.puesto().caja, { tipo: "primario", icono: "candado", onclick: function () { P.cerrarCaja(P.puesto().caja_id); } }));
       return;
     }
     if (!puestos.length) {
@@ -357,7 +361,6 @@
   P.despuesDePuesto = function (relevo) {
     P.repintarMarco();
     P.ruta.ir("/vender");
-    // El relevo de Recepción permite declarar el propio cambio después del cierre.
     if (relevo && P.relevoHecho) { P.relevoHecho(relevo); return; }
     setTimeout(function () { if (P.verificarApertura) P.verificarApertura(false); }, 300);
   };

@@ -570,3 +570,89 @@ test("al imprimir, el foco vuelve al botón o al campo donde estaba", async () =
     assert.equal(s.documento.activeElement, s.documento.body);
   }
 });
+
+test("el ticket de gestión incluye las ventas de los turnos anteriores aunque el último corte esté vacío", async () => {
+  for (const ancho of [58, 80]) {
+    const { P, trabajos } = impresora();
+    await P.imprimirCierre({
+      ancho, empresa: ticket.empresa,
+      cierre: { id: 48, fecha: ticket.venta.fecha, boca: "Confitería", caja: "Caja 1", autorizacion: "ADMIN",
+        saldo_inicial: 0, ingresos: 0, egresos: 0, saldo_esperado: 0, efectivo_contado: 0,
+        diferencia: 0, retiro: 0, queda_en_caja: 0, ventas_cantidad: 0, ventas_total: 0 },
+      jornada: { completo: true, cierres: [45, 46, 48], ventas_total: 20400, ventas_cantidad: 3,
+        ventas_por_forma: [{ forma_pago: "EFECTIVO", cantidad: 2, total: 16400 }, { forma_pago: "QR", cantidad: 1, total: 4000 }] },
+    });
+    const [papel] = partes(trabajos[0]);
+    verificarPapel([papel], ancho === 58 ? 32 : 40, true);
+    const recibo = papel.replace(/\s+/g, " ");
+    assert.match(recibo, /INCLUYE CIERRES NRO 45, 46, 48/);
+    assert.match(recibo, /EFECTIVO DE VENTAS \$ 16\.400,00 PAGO ELECTRONICO \$ 4\.000,00 - QR \$ 4\.000,00/);
+    assert.match(recibo, /TOTAL VENDIDO \(3\) \$ 20\.400,00/);
+  }
+});
+
+test("la hoja del cierre identifica la boca y muestra el pago electrónico con QR, planilla y orden por separado", async () => {
+  const { P, trabajos } = impresora();
+  const datos = {
+    empresa: ticket.empresa, cierre: { id: 55, cierres: [52, 55], fecha: ticket.venta.fecha, caja: "Caja 1", boca: "Confitería" },
+    confirmadas: 2, total: 800, ventas: [
+      { id: 15, fecha: ticket.venta.fecha, total: 600, pagos: [{ forma: "QR", importe: 350.10 }, { forma: "ORDEN_COMPRA", importe: 249.90 }] },
+      { id: 16, fecha: ticket.venta.fecha, total: 200, pagos: [{ forma: "TARJETA_DEBITO", importe: 200 }] },
+    ],
+    por_forma: [{ forma: "QR", total: 350.10 }, { forma: "ORDEN_COMPRA", total: 249.90 }, { forma: "TARJETA_DEBITO", total: 200 }],
+  };
+  await P.imprimirVentasRecepcion(datos);
+  assert.equal(trabajos[0].title, "Ventas de Confitería cierre 55");
+  const hoja = texto(trabajos[0].body).replace(/\s+/g, " ");
+  assert.match(hoja, /Ventas de Confitería Caja 1 · Cierre N° 55 .*Incluye los cierres N° 52, 55/);
+  assert.match(hoja, /Efectivo \$ 0,00 Pago electrónico \$ 550,10 QR \$ 350,10 Tarjeta de débito \$ 200,00/);
+  assert.match(hoja, /Orden de compra \$ 249,90 Descuento por planilla \$ 0,00 Total vendido \$ 800,00/);
+  assert.doesNotMatch(hoja, /Recepción/);
+});
+
+test("el cierre definitivo A4 muestra los turnos, las ventas y los movimientos sin sumar dos veces el fondo de caja", async () => {
+  const { P, trabajos } = impresora();
+  P.f.fechaHora = s => s.slice(0, 16);
+  const inicio = "2026-12-28 09:00:00", relevo = "2026-12-28 15:30:00", fecha = "2026-12-29 08:00:00";
+  const datos = {
+    empresa: ticket.empresa, cierre: { id: 48, cierres: [45, 48], fecha, caja: "Caja 1", boca: "Confitería" },
+    confirmadas: 2, total: 20400,
+    ventas: [
+      { id: 1, fecha: inicio, usuario_nombre: "Ana", total: 4000, pagos: [{ forma: "QR", importe: 4000 }] },
+      { id: 2, fecha: relevo, usuario_nombre: "Juan", total: 16400, pagos: [{ forma: "EFECTIVO", importe: 16400 }] },
+      { id: 3, fecha: relevo, usuario_nombre: "Juan", total: 100, anulada: true, pagos: [{ forma: "EFECTIVO", importe: 100 }] },
+    ],
+    por_forma: [{ forma: "QR", total: 4000 }, { forma: "EFECTIVO", total: 16400 }],
+    arqueo: {
+      turnos: [{ id: 21, usuario_nombre: "Ana", inicio, fin: relevo }, { id: 22, usuario_nombre: "Juan", inicio: relevo, fin: fecha }],
+      cierres: [
+        { id: 45, fecha: relevo, usuario_nombre: "Juan", saldo_inicial: 0, ingresos: 30000, egresos: 0, saldo_esperado: 30000,
+          efectivo_contado: 30000, diferencia: 0, retiro: 0, queda_en_caja: 30000 },
+        { id: 48, fecha, usuario_nombre: "Adrián", saldo_inicial: 30000, ingresos: 16500, egresos: 2100, saldo_esperado: 44400,
+          efectivo_contado: 44300, diferencia: -100, retiro: 14300, queda_en_caja: 30000, observaciones: "Revisar faltante" },
+      ],
+      movimientos: [
+        { id: 10, fecha: inicio, cierre_id: 45, usuario_nombre: "Ana", concepto: "SALDO_APERTURA", tipo: "INGRESO", importe: 30000 },
+        { id: 11, fecha: relevo, cierre_id: 48, usuario_nombre: "Juan", concepto: "VENTA", tipo: "INGRESO", venta_id: 2, importe: 16400 },
+        { id: 12, fecha: relevo, cierre_id: 48, usuario_nombre: "Juan", concepto: "VENTA", tipo: "INGRESO", venta_id: 3, importe: 100 },
+        { id: 13, fecha: relevo, cierre_id: 48, usuario_nombre: "Juan", concepto: "ANULACION_VENTA", tipo: "EGRESO", venta_id: 3, importe: 100 },
+        { id: 14, fecha, cierre_id: 48, usuario_nombre: "Adrián", concepto: "RETIRO_DINERO", tipo: "EGRESO", importe: 2000, recibo: "R-12" },
+        { id: 15, fecha, cierre_id: 48, usuario_nombre: "Adrián", concepto: "OTROS", tipo: "EGRESO", importe: 100, observaciones: "Faltante en el cierre N° 48" },
+        { id: 16, fecha, cierre_id: 48, usuario_nombre: "Adrián", concepto: "CIERRE_CAJA", tipo: "EGRESO", importe: 14300 },
+      ],
+    },
+  };
+  await P.imprimirVentasRecepcion(datos);
+  const hoja = texto(trabajos[0].body).replace(/\s+/g, " ");
+  assert.match(hoja, /Cierre definitivo · Confitería Caja 1 · Cierre N° 48 · 2026-12-29 08:00 Cerró Adrián Incluye los cierres N° 45, 48/);
+  assert.match(hoja, /Total vendido \$ 20\.400,00/);
+  assert.match(hoja, /Ana 2026-12-28 09:00 2026-12-28 15:30 .*Juan 2026-12-28 15:30 2026-12-29 08:00/);
+  assert.match(hoja, /Saldo anterior Efectivo esperado Contado Diferencia Retiro al cerrar Saldo final/);
+  assert.match(hoja, /N° 48 2026-12-29 08:00 30\.000,00 44\.400,00 44\.300,00 -100,00 14\.300,00 30\.000,00 .*Revisar faltante/);
+  assert.match(hoja, /Atendió Ana QR .*Atendió Juan Efectivo/);
+  assert.match(hoja, /Venta en efectivo N° 2 .*Anulación de venta N° 3 .*Retiro de dinero Recibo R-12 .*Ajuste Faltante en el cierre N° 48 .*Retiro al cerrar Adrián/);
+  assert.match(hoja, /Total de movimientos 46\.500,00 16\.500,00 Diferencia neta \$ -100,00 .*Total de retiros \$ 16\.300,00/);
+  assert.match(texto(trabajos[0].head), /thead \{ display: table-header-group/);
+  await P.imprimirVentasRecepcion({ ...datos, arqueo: { cierres: [datos.arqueo.cierres[0]], turnos: [], movimientos: [] } });
+  assert.match(texto(trabajos[1].body), /Sin movimientos de efectivo/);
+});

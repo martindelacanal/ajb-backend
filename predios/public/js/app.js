@@ -90,7 +90,7 @@
     var items = [];
     if (P.modo === "local") {
       if (!esSeguridad() && !(P.puesto() && P.puesto().caja_id)) items.push({ texto: P.puedeGestionarCajas() ? "Trabajar en una caja" : "Elegir boca o caja", icono: "caja", accion: function () { P.ruta.ir("/puesto"); } });
-      if (P.puesto() && P.puesto().caja_id) items.push({ texto: "Cerrar mi caja", icono: "candado", accion: function () { P.cerrarCaja(P.puesto().caja_id); } });
+      if (P.puesto() && P.puesto().caja_id) items.push({ texto: ses.predio?.codigo === "MIRAMAR" && !P.puedeGestionarCajas() ? "Terminar turno" : "Cerrar mi caja", icono: "candado", accion: function () { P.cerrarCaja(P.puesto().caja_id); } });
       if (P.puesto() && P.puesto().caja_id) items.push({ texto: "Saldo de apertura", icono: "efectivo", accion: function () { P.verificarApertura(true); } });
       if (P.puesto() && P.puesto().caja_id) items.push({ texto: "Cargar dinero recibido", icono: "mas", accion: function () { P.cargarDineroRecibido(); } });
       if (!ses.usuario.es_admin_general) items.push({ texto: "Cambiar mi contraseña", icono: "candado", accion: cambiarClave });

@@ -208,24 +208,28 @@ test("flujo completo del camping", async () => {
   const paginaVieja = await api("POST", "/caja/cierre/temporal", { token: cajero, cuerpo: { efectivo_ventas: 5000, efectivo_cambio: 500 } });
   assert.equal(paginaVieja.status, 409);
   assert.equal(paginaVieja.json.codigo, "PAGINA_ANTERIOR");
-  const delCajero = await ok("POST", "/caja/cierre", { token: cajero, operacion: "cierre-del-cajero", cuerpo: { efectivo_contado: 500, queda_en_caja: 0 } });
-  assert.equal(delCajero.diferencia, undefined, "cuenta a ciegas");
-  const repetido = await ok("POST", "/caja/cierre", { token: cajero, operacion: "cierre-del-cajero", cuerpo: { efectivo_contado: 500, queda_en_caja: 0 } });
-  assert.equal(repetido.id, delCajero.id);
+  assert.equal((await api("POST", "/caja/cierre", { token: cajero, cuerpo: { efectivo_contado: 500 } })).status, 403);
+  const fin = await ok("POST", "/caja/fin-turno", { token: cajero, cuerpo: { turno_id: previa.turno.id, revision: previa.revision } });
+  assert.equal(fin.turno_id, previa.turno.id);
+  const solicitud = { token: admin, operacion: "cierre-administracion", cuerpo: { caja_id: cajaProv, efectivo_contado: 500 } };
+  const primerCierre = await ok("POST", "/caja/cierre", solicitud);
+  assert.equal(primerCierre.diferencia, -5100);
+  const repetido = await ok("POST", "/caja/cierre", solicitud);
+  assert.equal(repetido.id, primerCierre.id);
   // Contó $500 y había $5.600: Administración lo anula y la caja vuelve a estar abierta.
-  const { anulacion } = await ok("GET", `/caja/cierres/${delCajero.id}`, { token: admin });
+  const { anulacion } = await ok("GET", `/caja/cierres/${primerCierre.id}`, { token: admin });
   assert.equal(anulacion.reabrir, true);
-  assert.equal((await api("POST", `/caja/cierres/${delCajero.id}/anular`, { token: cajero, cuerpo: { modo: "REABRIR", motivo: "Conté mal" } })).status, 403);
-  await ok("POST", `/caja/cierres/${delCajero.id}/anular`, { token: admin, cuerpo: { modo: "REABRIR", motivo: "Contó mal", revision: anulacion.revision } });
+  assert.equal((await api("POST", `/caja/cierres/${primerCierre.id}/anular`, { token: cajero, cuerpo: { modo: "REABRIR", motivo: "Conté mal" } })).status, 403);
+  await ok("POST", `/caja/cierres/${primerCierre.id}/anular`, { token: admin, cuerpo: { modo: "REABRIR", motivo: "Contó mal", revision: anulacion.revision } });
   assert.equal((await ok("GET", "/caja/cierre/previa?caja_id=" + cajaProv, { token: admin })).resumen.saldo_esperado, 5600);
-  const cierre = await ok("POST", "/caja/cierre", { token: admin, cuerpo: { caja_id: cajaProv, efectivo_contado: 5500, queda_en_caja: 500 } });
+  const cierre = await ok("POST", "/caja/cierre", { token: admin, cuerpo: { caja_id: cajaProv, efectivo_contado: 5500, queda_en_caja: 0 } });
   assert.equal(cierre.diferencia, -100);
   const { caja } = await ok("GET", `/cajas/${cajaProv}`, { token: admin });
   await ok("PUT", `/cajas/${cajaProv}`, { token: admin, cuerpo: { ...caja, ancho_ticket: 58 } });
   const ticketCierre = await ok("GET", `/caja/cierres/${cierre.id}`, { token: cajero });
   assert.equal(ticketCierre.ancho, 58);
   const estado2 = await ok("GET", "/caja/estado?caja_id=" + cajaProv, { token: cajero });
-  assert.equal(estado2.cambio_inicial, 500);
+  assert.equal(estado2.cambio_inicial, 0);
 
   // Liquidación y modificación masiva
   const liq = await ok("POST", `/afiliados/${af.id}/liquidaciones`, { token: admin, cuerpo: { forma_pago: "DESCUENTO_HABERES", porcentaje_descuento: 10, cuotas: 3 } });

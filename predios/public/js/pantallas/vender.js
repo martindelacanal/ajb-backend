@@ -136,7 +136,7 @@
               if (!ultimaVenta) { P.aviso("Todavía no hiciste ventas en esta caja desde esta PC. Buscalas en Caja > Mis ventas.", "error"); return; }
               P.reimprimirVenta(ultimaVenta);
             } }),
-            P.btn("Cerrar caja", { tipo: "secundario", icono: "candado", onclick: function () { P.cerrarCaja(puesto.caja_id); } })))));
+            P.btn(miramar && !P.puedeGestionarCajas() ? "Terminar turno" : "Cerrar caja", { tipo: "secundario", icono: "candado", onclick: function () { P.cerrarCaja(puesto.caja_id); } })))));
     if (vista) {
       c.appendChild(h("div.vender-vista", P.mensaje(h("div",
         h("strong", "Estás viendo " + puesto.boca + " · " + puesto.caja + " desde Mi AJB. "),

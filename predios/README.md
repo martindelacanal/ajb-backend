@@ -342,13 +342,25 @@ Comprobar el acuse de la orden y comparar cantidades y huellas con la réplica.
 - Cada caja tiene un responsable hasta el cierre. Si se interrumpe la conexión o cierra
   sesión, al volver a ingresar recupera su turno. El panel de cajas muestra quién atiende.
   Un turno que cruza la medianoche conserva su apertura y se cierra a la hora real.
-- El **cierre de caja** es uno solo y es definitivo. Lo hace quien atiende la caja, desde
-  su turno («Cerrar caja»), o Administración y Supervisión desde su cuenta, en las bocas
-  asignadas y también a distancia. En **Recepción de Miramar** contá y entregá todo el
-  efectivo, incluido el cambio. La diferencia queda en ese cierre. El siguiente turno
-  empieza en cero en todos los medios de pago y puede declarar su propio cambio inicial.
-  En las demás bocas se escribe cuánto queda para el próximo turno y se retira el resto.
-- El cajero **cuenta a ciegas**. Puede controlar los cobros por QR, planilla y los demás
+- En **todas las bocas de Miramar**, el cajero elige **Terminar turno** (`POST /caja/fin-turno`).
+  Quedan registrados el horario y la persona que atendió. El puesto queda libre, con la
+  misma caja abierta. Las ventas, el fondo de cambio y los movimientos siguen acumulándose
+  aunque cambie el cajero o pase la medianoche.
+- **Cerrar caja** en Miramar corresponde a Administración y Supervisión en sus bocas,
+  también a distancia. Contá y retirá todo el efectivo, incluido el cambio. El sobrante o
+  faltante queda en el cierre definitivo. La siguiente apertura empieza en cero en todos
+  los medios de pago y permite declarar un nuevo fondo de cambio.
+- **Informe de cierre**. Al cerrar se imprimen el ticket y el documento A4. Para obtener
+  otra copia, en **Caja → Cierres de caja** abrí el número y elegí **Imprimir informe completo**.
+  Incluye turnos, ventas por ticket, pagos combinados, anulaciones, totales por medio de
+  pago, ingresos y egresos, diferencias, retiros y saldo final. El QR forma parte de Pago
+  electrónico. Planilla, orden de compra y Descuento Turismo se muestran por separado.
+  Si la versión anterior hizo cierres de cajero o relevo desde el último cierre de gestión,
+  el informe los identifica y reúne sus ventas. Cada arqueo conserva sus importes originales.
+  El listado y el CSV muestran cada corte por separado para poder sumarlos una sola vez.
+- En el **Parador** también puede cerrar quien atiende la caja. Se declara cuánto queda
+  para el próximo turno y se retira el resto. El cajero **cuenta a ciegas**. Puede
+  controlar los cobros por QR, planilla y los demás
   medios sin efectivo, incluso la parte correspondiente de cada pago combinado, y repasa
   los importes antes de confirmar. El efectivo esperado y la diferencia no se le muestran
   en ningún lado: los ve Administración, que recibe un aviso por cada cierre de un cajero
@@ -400,8 +412,8 @@ Comprobar el acuse de la orden y comparar cantidades y huellas con la réplica.
 - Los retiros del día se descuentan primero de la recaudación.
 - En Usuarios se delega «Anular tickets». El permiso histórico «Cerrar caja» ya no se usa.
 - El saldo de apertura fija el **fondo de cambio** del período abierto (lo que quedó del
-  último cierre + aperturas cargadas): no absorbe lo ya cobrado. Quien sigue arranca con
-  lo que quedó en la caja; el administrador puede cargarle otro saldo, también a distancia,
+  último cierre + aperturas cargadas). En Miramar, después del cierre definitivo el fondo
+  queda en cero. El administrador puede cargar otro saldo, también a distancia,
   y al cajero le aparece enseguida para confirmarlo.
 - Un turno sin ventas ni movimientos de caja se libera al salir o al cambiar de caja,
   sin cierre (queda auditado «Turno sin movimientos liberado»).
@@ -454,12 +466,8 @@ En **Recepción de Miramar** cada venta identifica a la persona.
    (ambos en una hoja si entran). Usá el mismo papel en la impresora e impresión
    a una cara. La comanda de preparación, si se activa, es adicional.
 
-Cuando Administración o Supervisión hace el **cierre de Recepción**, después del
-resumen de caja se abre la impresión del **listado de ventas** en A4. Si la cerró
-quien la atendía, o para volver a imprimir sólo el listado, abrí el aviso del
-cierre (o **Caja → Cierres de caja** y elegí el cierre) y tocá
-**Imprimir ventas**. Administración y Supervisión de esa boca también pueden
-consultar el informe en **Caja → Ventas de Recepción**. **Turno actual** muestra
+Además del informe de cierre, Administración y Supervisión de esa boca pueden
+consultar el listado en **Caja → Ventas de Recepción**. **Turno actual** muestra
 las ventas de la caja elegida desde su último cierre, por medio de pago. Para ver
 varios turnos y cajas juntos, en **Historial por fecha** elegí **Desde** y
 **Hasta** (ambas fechas incluidas) o usá **Hoy**, **Este mes** o **Mes anterior**.
@@ -551,19 +559,15 @@ pendiente. El descuento de haberes siempre queda pendiente de la departamental.
 - **Varias sesiones**: un usuario puede tener el sistema abierto en varias PCs o pestañas
   a la vez; todas comparten su turno. Lo único exclusivo es el turno abierto de cada caja.
 - **Salir sin cerrar la caja**: «Cerrar sesión» no exige el cierre. El turno con ventas o
-  movimientos queda abierto a nombre del usuario y lo recupera al volver a ingresar. Dejar
-  el puesto o pasar a otra caja sigue exigiendo el cierre.
+  movimientos queda abierto a nombre del usuario y lo recupera al volver a ingresar. Para
+  dejar el puesto en Miramar, el cajero elige **Terminar turno**.
 - **Tomar una caja abierta**: si alguien se fue sin cerrar, quien llega puede tomarla
   (`POST /sesion/puesto` con `relevo: true`, previa confirmación en pantalla). Un turno
-  vacío sólo se libera. Si tuvo ventas o movimientos, quien llega cuenta el efectivo que
-  hay (`efectivo_contado`, a ciegas; sin ese dato responde 409 `FALTA_CONTAR`) y con ese
-  conteo queda cerrado el turno anterior (`predio_cierre.autorizacion = "RELEVO"`).
-  En Recepción de Miramar, **Cerrar y empezar en cero** confirma el retiro total
-  (`sin_arrastre: true`). Entregá el efectivo y el ticket antes de declarar el cambio
-  de tu turno. Un recuento conserva el retiro total y deja intacta la apertura siguiente.
-  En las demás bocas lo contado sigue como saldo inicial del turno nuevo.
-  Administración recibe el aviso con la diferencia. Las
-  anulaciones pendientes no dejan tomar la caja.
+  vacío sólo se libera. En Miramar se confirma el turno anterior (`turno_anterior_id`),
+  se registra el relevo y la caja sigue abierta. En el Parador quien llega cuenta el
+  efectivo a ciegas y con ese conteo queda cerrado el turno anterior. Lo contado sigue
+  como saldo de apertura y Administración recibe un aviso con la diferencia.
+  Las anulaciones pendientes no dejan tomar la caja.
   - En los relevos que trasladan efectivo, si se contó mal, al rehacer el cierre cambia también el saldo con el
     que arrancó el turno actual. Cuando ese turno ya se cerró, la diferencia quedó en su
     cierre y el anterior no se toca (409 `CIERRE_POSTERIOR`).
@@ -574,9 +578,7 @@ pendiente. El descuento de haberes siempre queda pendiente de la departamental.
     pedido se rechaza con `CAJA_EN_USO` (dice desde qué hora se puede). Se destraba solo
     al pasar ese tiempo, o en el acto si el responsable cierra sesión. Administración y
     Supervisión, que pueden cerrar cualquier caja, no tienen ese freno.
-  - No se pide autorización de un administrador a propósito: la idea es que quien
-    llega pueda seguir cobrando. El resguardo es el registro (auditoría con los dos
-    nombres, ticket y aviso inmediato a Administración), no un bloqueo.
+  - El relevo queda en la auditoría con los nombres de quienes intervinieron.
 - **Cambio inicial**: al empezar, quien atiende declara con cuánto cambio arranca
   (`POST /caja/apertura/declarar`); si lo deja para después, se le vuelve a preguntar la
   próxima vez que entra. Sólo suma: si declara menos de lo que el sistema
@@ -691,7 +693,7 @@ pendiente. El descuento de haberes siempre queda pendiente de la departamental.
   stock en rondas: no se repite un producto hasta contar todos. Las diferencias avisan
   (`CONTEO_DIFERENCIA`) a Administración —también en Mi AJB— y a Supervisión de la boca, que en
   Gestión → Productos y stock → Más → Conteos de stock ajusta cada una al conteo (movimiento
-  `AJUSTE_CONTEO` por la diferencia) o la mantiene con motivo. El cierre del cajero exige el
+  `AJUSTE_CONTEO` por la diferencia) o la mantiene con motivo. Al terminar su turno el cajero debe tener el
   conteo enviado (409 `CONTEO_PENDIENTE`); si el turno se cierra sin contar, queda ANULADO.
   Al anular un cierre, el conteo ya enviado sigue valiendo para el que lo reemplaza.
 - **Stock mínimo**: el aviso es para Administración y Supervisión de la boca; los cajeros ya

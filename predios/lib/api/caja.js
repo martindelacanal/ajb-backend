@@ -4,12 +4,12 @@
 // ajustes manuales, cierre de caja y estado del día. El saldo de cada caja es la suma
 // de sus movimientos: ingresos menos egresos.
 //
-// El cierre es uno solo y es definitivo. Lo hace quien atiende la caja, desde su turno, o
-// Administración y Supervisión desde su cuenta: se cuenta el efectivo, se decide cuánto
+// En Miramar los turnos no cortan la caja. La cierran Administración y Supervisión.
+// En los demás predios también puede cerrarla quien la atiende. Se decide cuánto
 // queda para el próximo turno y lo demás se registra como retiro. El cajero cuenta a
 // ciegas: nunca ve lo que esperaba el sistema ni la diferencia.
 //
-// Si alguien se fue sin cerrar, quien llega cuenta el efectivo al tomar la caja y con ese
+// Fuera de Miramar, si alguien se fue sin cerrar, quien llega cuenta el efectivo y con ese
 // conteo queda cerrado el turno anterior (relevar). Un cierre mal hecho lo anula
 // Administración o Supervisión para hacerlo de nuevo (anularCierre): el anulado queda como si
 // no se hubiera hecho y en su lugar vale el nuevo, con otro número. Las ventas no se tocan.
@@ -22,18 +22,11 @@ const N = require("../negocio");
 const { esAdmin, esSupervisor, puedeGestionarCajas, exigirBoca, bocasDe, turnoDeCaja, ROLES_GESTION_CAJA } = require("./comun");
 const { emitirAviso } = require("../avisos");
 
-const { turnoAbierto, verificarOperador, liberarTurnoVacio } = require("../turnos-caja");
+const { turnoAbierto, verificarOperador, liberarTurnoVacio, finalizarTurno } = require("../turnos-caja");
 
 const CONCEPTOS_AJUSTE = ["CIERRE_CAJA", "INGRESO_DINERO", "RETIRO_DINERO", "OTROS"];
-const { ACCIONES_CIERRE, leerJson, lugarDe, ultimaVenta, ultimoCierre, cierreQueReemplaza, cierrePorRehacer } = require("../cierres");
+const { ACCIONES_CIERRE, leerJson, lugarDe, ultimaVenta, ultimoCierre, cierreQueReemplaza, cierrePorRehacer, cierresDeJornada } = require("../cierres");
 const { bocasPermitidas: recepciones } = require("./ventas-recepcion");
-const OpcionesBoca = require("../opciones-boca");
-
-// Recepción de Miramar entrega todo el efectivo al cerrar. Si el próximo
-// turno recibe cambio lo declara por separado, aunque sea el mismo día.
-async function sinArrastre(db, ctx, caja) {
-  return !!(await OpcionesBoca.leer(db, ctx, caja.boca_id)).recepcion;
-}
 
 // Al declarar $0 no se genera un movimiento. Si el cierre sin arrastre cae en el
 // mismo segundo, el orden de auditoría distingue la apertura consumida de una nueva.
@@ -178,6 +171,17 @@ function resumenVisible(ctx, r) {
   };
 }
 
+// Si ya se cobró en otro turno de esta caja, el dinero recibido sigue dentro
+// del mismo período. No volver a pedirlo ni sumarlo como fondo de cambio.
+async function continuaCaja(t, ctx, turno, ultimo) {
+  if (ctx.codigoPredio !== "MIRAMAR" || !turno) return false;
+  const corte = ultimo && ultimo.ultima_venta_id === undefined ? "fecha>?" : "id>?";
+  const params = [ctx.pid, turno.caja_id, turno.id];
+  return !!(await t.get(`SELECT id FROM predio_venta WHERE predio_id=? AND caja_id=? AND COALESCE(turno_id,0)<>? AND ${corte} LIMIT 1`,
+    [...params, ultimo?.ultima_venta_id ?? ultimo?.fecha ?? 0])
+    || await t.get(`SELECT id FROM predio_caja_movimiento WHERE predio_id=? AND caja_id=? AND turno_id<>? AND cierre_id IS NULL LIMIT 1`, params));
+}
+
 async function estado(ctx) {
   const db = ctx.db;
   const cajaId = cajaDelPedido(ctx, ctx.query.caja_id);
@@ -197,11 +201,12 @@ async function estado(ctx) {
   }
   // Quien atiende la caja puede declarar su cambio inicial mientras nadie lo haya cargado.
   const operador = esOperador(ctx, cajaId, responsable);
+  const continua = operador && !apertura && await continuaCaja(db, ctx, responsable, resumen.ultimo_cierre);
   return {
     caja, jornada, responsable, boca: boca ? { id: boca.id, nombre: boca.nombre } : null, apertura: apertura || null,
     resumen: resumenVisible(ctx, resumen), turno, cambio_inicial: resumen.efectivo.saldo_inicial,
     por_rehacer: await cierrePorRehacer(db, ctx.pid, cajaId),
-    operador, puede_declarar_apertura: operador && !apertura,
+    operador, puede_declarar_apertura: operador && !apertura && !continua, continua,
   };
 }
 
@@ -266,6 +271,9 @@ async function declararApertura(ctx) {
     const turno = await turnoAbierto(t, ctx.pid, cajaId);
     if (!esOperador(ctx, cajaId, turno)) throw U.error("El cambio inicial lo declara quien está atendiendo la caja, desde su turno.", 403, { codigo: "SIN_TURNO" });
     await verificarOperador(t, ctx, cajaId);
+    if (ctx.codigoPredio === "MIRAMAR" && await continuaCaja(t, ctx, turno, await ultimoCierre(t, ctx.pid, cajaId))) {
+      throw U.error("La caja sigue abierta desde el turno anterior. Si te dieron más cambio, cargalo como dinero recibido.", 409, { codigo: "CAJA_CONTINUA" });
+    }
     const fecha = turno.inicio.slice(0, 10);
     const existente = await t.get("SELECT * FROM predio_apertura WHERE predio_id = ? AND caja_id = ? AND fecha = ?", [ctx.pid, cajaId, fecha]);
     const vigente = existente ? await aperturaVigente(t, ctx.pid, cajaId, fecha) : null;
@@ -352,7 +360,7 @@ async function verificarApertura(ctx) {
       throw U.error("La caja ya se cerró. Volvé a abrir el detalle para revisar el cambio de este turno.", 409, { codigo: "APERTURA_CERRADA" });
     }
     // La apertura de otro turno del mismo día puede reutilizar el ID de la anterior.
-    if (!puedeGestionarCajas(ctx) && await sinArrastre(t, ctx, caja)) {
+    if (!puedeGestionarCajas(ctx) && ctx.codigoPredio === "MIRAMAR") {
       const turno = await verificarOperador(t, ctx, caja.id);
       if (!esOperador(ctx, caja.id, turno)) throw U.error("Volvé a elegir tu caja para confirmar el cambio.", 409, { codigo: "SIN_TURNO" });
     }
@@ -404,18 +412,53 @@ function esOperador(ctx, cajaId, turno) {
   return !!turno && Number(ctx.sesion?.caja_id) === Number(cajaId) && Number(turno.id) === Number(ctx.sesion?.turno_id);
 }
 
+// El arqueo se hace con los movimientos abiertos. Para mostrar lo facturado
+// también se incluyen los turnos ya asentados por la versión anterior, sin
+// trasladar su efectivo ni sus diferencias a un segundo cierre.
+async function ventasDeJornada(ctx, cierre) {
+  const cortes = await cierresDeJornada(ctx.db, ctx.pid, cierre);
+  const porForma = new Map();
+  let cantidad = 0, total = 0, completo = true;
+  for (const c of cortes) {
+    cantidad += Number(c.ventas_cantidad);
+    const centavos = Math.round(Number(c.ventas_total) * 100);
+    total += centavos;
+    const medios = c.ventas_por_forma || leerJson(c.ventas_detalle, []);
+    let suma = 0;
+    for (const p of Array.isArray(medios) ? medios : []) {
+      const forma = p.forma_pago;
+      const importe = Math.round(Number(p.total) * 100);
+      const anterior = porForma.get(forma) || { forma_pago: forma, cantidad: 0, total: 0 };
+      anterior.cantidad += Number(p.cantidad);
+      anterior.total += importe;
+      porForma.set(forma, anterior);
+      suma += importe;
+      if (forma === "MIXTO") completo = false;
+    }
+    if (suma !== centavos) completo = false;
+  }
+  return {
+    cierres: cortes.filter(c => c.id).map(c => Number(c.id)), ventas_cantidad: cantidad, ventas_total: total / 100,
+    ventas_por_forma: Array.from(porForma.values(), p => ({ ...p, total: p.total / 100 })), completo,
+  };
+}
+
 async function previaCierre(ctx) {
   const cajaId = cajaDelPedido(ctx, ctx.query.caja_id);
   const caja = await exigirAccesoCaja(ctx.db, ctx, cajaId);
   const turno = await turnoAbierto(ctx.db, ctx.pid, cajaId);
   const resumen = await resumenAbierto(ctx.db, ctx, caja);
+  const gestiona = puedeGestionarCajas(ctx);
+  const miramar = ctx.codigoPredio === "MIRAMAR";
   return {
     caja, turno, resumen: resumenVisible(ctx, resumen), revision: revisionResumen(resumen),
-    sin_arrastre: await sinArrastre(ctx.db, ctx, caja),
+    ...(miramar && gestiona ? { jornada: await ventasDeJornada(ctx, { ...resumen, caja_id: cajaId, boca_id: caja.boca_id }) } : {}),
+    sin_arrastre: miramar,
     // El cambio lo cargó o lo contó quien atiende la caja: no revela lo que espera el sistema.
     cambio: resumen.efectivo.cambio,
     por_rehacer: await cierrePorRehacer(ctx.db, ctx.pid, cajaId),
-    puede_cerrar: puedeGestionarCajas(ctx) || esOperador(ctx, cajaId, turno),
+    puede_cerrar: gestiona || (!miramar && esOperador(ctx, cajaId, turno)),
+    puede_terminar_turno: miramar && !gestiona && esOperador(ctx, cajaId, turno),
   };
 }
 
@@ -484,7 +527,7 @@ async function generarMovimientos(t, ctx, cierre, { diferencia, retiro, fecha, t
 // cierra los movimientos y el turno y libera el puesto.
 async function asentarCierre(t, ctx, { caja, turno, r, contado, queda, observaciones, autorizacion }) {
   const cajaId = Number(caja.id);
-  const sinSaldo = await sinArrastre(t, ctx, caja);
+  const sinSaldo = ctx.codigoPredio === "MIRAMAR";
   if (autorizacion.metodo === "RELEVO") {
     // Las pantallas viejas anuncian que el dinero sigue en la caja. No
     // registrar un retiro sin que se haya mostrado el destino del conteo.
@@ -494,7 +537,7 @@ async function asentarCierre(t, ctx, { caja, turno, r, contado, queda, observaci
     queda = sinSaldo ? 0 : contado;
   }
   if (sinSaldo && queda !== 0) {
-    throw U.error("En Recepción se retira todo al cerrar. Actualizá la página y declará el cambio al iniciar el próximo turno.", 409, { codigo: "CIERRE_SIN_ARRASTRE" });
+    throw U.error("En Miramar se retira todo al cerrar. Actualizá la página y declará el cambio al iniciar la próxima caja.", 409, { codigo: "CIERRE_SIN_ARRASTRE" });
   }
   const diferencia = U.redondear(contado - r.saldo_esperado, 2);
   const turnoId = turno?.id || null;
@@ -524,9 +567,15 @@ async function asentarCierre(t, ctx, { caja, turno, r, contado, queda, observaci
   const ultima = await t.get("SELECT COALESCE(MAX(id),0) AS id FROM predio_venta WHERE predio_id=? AND caja_id=?", [ctx.pid, cajaId]);
   // Un conteo de stock que quedó sin enviar ya no se puede completar después del cierre.
   await require("./conteo").anularPendientes(t, ctx, { cajaId });
-  const conteo = turno ? await t.get("SELECT id FROM predio_conteo WHERE predio_id = ? AND turno_id = ? AND estado <> 'ANULADO' ORDER BY id DESC LIMIT 1",
-    [ctx.pid, turno.id]) : null;
-  if (conteo) await N.actualizar(t, ctx, "predio_conteo", conteo.id, { cierre_id: cierreId });
+  // En Miramar puede haber varios turnos ya terminados antes del único cierre.
+  if (ctx.codigoPredio === "MIRAMAR") {
+    await t.run(`UPDATE predio_conteo SET cierre_id=? WHERE predio_id=? AND caja_id=?
+      AND turno_id IS NOT NULL AND cierre_id IS NULL AND estado <> 'ANULADO'`, [cierreId, ctx.pid, cajaId]);
+  } else if (turno) {
+    const conteo = await t.get("SELECT id FROM predio_conteo WHERE predio_id = ? AND turno_id = ? AND estado <> 'ANULADO' ORDER BY id DESC LIMIT 1",
+      [ctx.pid, turno.id]);
+    if (conteo) await N.actualizar(t, ctx, "predio_conteo", conteo.id, { cierre_id: cierreId });
+  }
   // Las instalaciones anteriores podían tener turnos superpuestos en una caja.
   // Un único cierre contable libera todos sus turnos y tokens asociados.
   await t.run("UPDATE predio_turno SET fin=?, estado='CERRADO' WHERE predio_id=? AND caja_id=? AND estado='ABIERTO'", [ahora, ctx.pid, cajaId]);
@@ -557,10 +606,31 @@ async function lugarDeCaja(t, ctx, caja) {
   return `${boca?.nombre || "Caja"} · ${caja.nombre}`;
 }
 
-// Cierre de una caja abierta: quien la atiende, desde su turno, o Administración y
-// Supervisión desde su cuenta (también a distancia).
+// El cajero de Miramar libera su puesto sin retirar dinero ni cortar las ventas.
+async function terminarTurno(ctx) {
+  if (ctx.codigoPredio !== "MIRAMAR") throw U.error("Esta operación es para el cajero de Miramar.", 403);
+  const cajaId = cajaDelPedido(ctx, ctx.body.caja_id);
+  return ctx.db.tx(async t => {
+    const caja = await exigirAccesoCaja(t, ctx, cajaId, true);
+    const turno = await verificarOperador(t, ctx, cajaId);
+    if (!esOperador(ctx, cajaId, turno) || Number(ctx.body.turno_id) !== Number(turno.id)) {
+      throw U.error("Cambió el turno. Volvé a elegir tu caja.", 409, { codigo: "SIN_TURNO" });
+    }
+    const r = await resumenAbierto(t, ctx, caja);
+    comprobarCorte(ctx, turno, r.ultimo_cierre);
+    comprobarRevision(ctx, r);
+    await exigirSinAnulacionesPendientes(t, ctx, cajaId, r.ultimo_cierre);
+    await require("./conteo").exigirConteoDelTurno(t, ctx, turno);
+    await finalizarTurno(t, ctx, turno, "Fin de turno sin cierre de caja");
+    return { turno_id: turno.id, mensaje: "Terminaste tu turno. Las ventas y el efectivo siguen en la caja para el cierre de Administración." };
+  });
+}
+
 async function cerrar(ctx) {
   const gestiona = puedeGestionarCajas(ctx);
+  if (!gestiona && ctx.codigoPredio === "MIRAMAR") {
+    throw U.error("En Miramar solo Administración y Supervisión cierran la caja. Actualizá la página con F5 y elegí «Terminar turno».", 403, { codigo: "CIERRE_GESTION" });
+  }
   const cajaId = cajaDelPedido(ctx, ctx.body.caja_id);
   const contado = leerContado(ctx);
   const queda = leerQueda(ctx, contado, 0);
@@ -781,7 +851,7 @@ async function rehacerCierre(t, ctx, c, motivo, puede) {
   // La caja pudo seguir trabajando mientras se completaba el formulario. Nunca confirmar
   // un retiro distinto al que se le mostró a quien está corrigiendo el cierre.
   if (puede.sin_arrastre && ctx.body.queda_en_caja != null && leerQueda(ctx, contado, 0) !== 0) {
-    throw U.error("En Recepción se retira todo el efectivo al cerrar.", 409, { codigo: "CIERRE_SIN_ARRASTRE" });
+    throw U.error("En Miramar se retira todo el efectivo al cerrar.", 409, { codigo: "CIERRE_SIN_ARRASTRE" });
   }
   if (puede.queda_fija && ctx.body.revision !== undefined && ctx.body.queda_en_caja != null
       && U.numero(ctx.body.queda_en_caja, { min: 0, max: 99999999, campo: "Lo que queda en la caja" }) !== quedaba) {
@@ -941,6 +1011,8 @@ async function detalleCierre(ctx) {
   return {
     ...comun,
     cierre: { ...c, tipo: c.tipo || "DEFINITIVO", estado: c.estado || "CERRADO" },
+    ...(ctx.codigoPredio === "MIRAMAR" && (c.estado || "CERRADO") === "CERRADO"
+      ? { jornada: await ventasDeJornada(ctx, c) } : {}),
     anulaciones_efectivo: await anulacionesDeVenta(ctx.db, ctx.pid, c),
     listado_recepcion: (c.estado || "CERRADO") === "CERRADO" && (await recepciones(ctx)).includes(Number(c.boca_id)),
     ventas_por_forma: leerJson(c.ventas_detalle, []),
@@ -1001,6 +1073,7 @@ async function configurarComanda(ctx) {
 
 module.exports = {
   ultimoCierre,
+  exigirSinAnulacionesPendientes,
   saldoCaja,
   separarEfectivo,
   relevar,
@@ -1017,6 +1090,7 @@ module.exports = {
     { m: "POST", p: "/caja/ingreso", h: registrarIngreso, escritura: true, soloLocal: true },
     { m: "POST", p: "/caja/ajuste", h: ajuste, escritura: true, roles: ROLES_GESTION_CAJA },
     { m: "GET", p: "/caja/cierre/previa", h: previaCierre },
+    { m: "POST", p: "/caja/fin-turno", h: terminarTurno, roles: ["CAJERO"], escritura: true, soloLocal: true },
     { m: "POST", p: "/caja/cierre", h: cerrar, escritura: true },
     { m: "POST", p: "/caja/cierre/temporal", h: cierreDeVersionAnterior, escritura: true, soloLocal: true },
     { m: "GET", p: "/caja/temporales", h: temporalesPendientes, roles: ROLES_GESTION_CAJA },

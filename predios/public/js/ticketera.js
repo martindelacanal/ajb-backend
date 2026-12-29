@@ -215,6 +215,19 @@
     p.par(d === 0 ? "SIN DIFERENCIA" : d > 0 ? "SOBRANTE" : "FALTANTE", P.f.pesos(Math.abs(d)));
   }
 
+  function ventasDeJornada(p, jornada) {
+    p.texto("VENTAS DE LA CAJA", "centro");
+    if (jornada.cierres.length > 1) p.texto("INCLUYE CIERRES NRO " + jornada.cierres.join(", "));
+    if (jornada.completo) {
+      var d = P.desgloseCierre(jornada.ventas_por_forma);
+      p.par("EFECTIVO DE VENTAS", P.f.pesos(d.grupos.efectivo));
+      p.par("PAGO ELECTRONICO", P.f.pesos(d.grupos.electronico));
+      d.electronicos.forEach(function (m) { p.par("  - " + P.FORMAS[m.forma], P.f.pesos(m.total)); });
+      d.otros.forEach(function (m) { p.par(P.FORMAS[m.forma] || m.forma, P.f.pesos(m.total)); });
+    } else p.texto("DESGLOSE HISTORICO INCOMPLETO");
+    p.par("TOTAL VENDIDO (" + jornada.ventas_cantidad + ")", P.f.pesos(jornada.ventas_total));
+  }
+
   function resumenCierre(datos, ancho) {
     var c = datos.cierre, e = datos.empresa || {}, ef = datos.efectivo;
     var temporal = c.tipo === "TEMPORAL", relevo = c.autorizacion === "RELEVO";
@@ -286,12 +299,15 @@
       p.par("QUEDA EN CAJA", P.f.pesos(c.queda_en_caja));
     }
     p.separar();
-    if (control) p.par("VENTAS (" + c.ventas_cantidad + ")", P.f.pesos(c.ventas_total));
-    else p.texto("VENTAS (" + c.ventas_cantidad + ")");
-    (datos.ventas_por_forma || []).forEach(function (v) {
-      if (!control && (v.forma_pago === "EFECTIVO" || v.forma_pago === "MIXTO")) return;
-      p.par((P.FORMAS[v.forma_pago] || v.forma_pago) + " (" + v.cantidad + ")", P.f.pesos(v.total));
-    });
+    if (control && datos.jornada) ventasDeJornada(p, datos.jornada);
+    else {
+      if (control) p.par("VENTAS (" + c.ventas_cantidad + ")", P.f.pesos(c.ventas_total));
+      else p.texto("VENTAS (" + c.ventas_cantidad + ")");
+      (datos.ventas_por_forma || []).forEach(function (v) {
+        if (!control && (v.forma_pago === "EFECTIVO" || v.forma_pago === "MIXTO")) return;
+        p.par((P.FORMAS[v.forma_pago] || v.forma_pago) + " (" + v.cantidad + ")", P.f.pesos(v.total));
+      });
+    }
     if (control) (datos.anulaciones_efectivo || []).forEach(function (a) {
       p.texto("VENTA NRO " + a.venta_id + " ANULADA. LOS MOVIMIENTOS " + a.ingreso_id + " Y " + a.egreso_id + " SE COMPENSAN.");
     });

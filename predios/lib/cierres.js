@@ -30,8 +30,9 @@ function lugarDe(cierre) {
   return Number(detalle?.reemplaza ? detalle.lugar : cierre.id);
 }
 
-function buscarCierre(db, pid, cajaId, { condicion = "1 = 1", params = [], dir = "DESC" }) {
-  return db.get(`SELECT x.id, x.fecha, x.caja_id, x.estado, x.efectivo_detalle FROM predio_cierre x
+function buscarCierre(db, pid, cajaId, { condicion = "1 = 1", params = [], dir = "DESC", ventas = false }) {
+  const campos = ventas ? ", x.boca_id, x.tipo, x.autorizacion, x.ventas_cantidad, x.ventas_total, x.ventas_detalle" : "";
+  return db.get(`SELECT x.id, x.fecha, x.caja_id, x.estado, x.efectivo_detalle${campos} FROM predio_cierre x
     WHERE x.predio_id = ? AND x.caja_id = ? AND ${condicion} ORDER BY ${lugarSql("x")} ${dir}, x.id ${dir} LIMIT 1`, [pid, cajaId, ...params]);
 }
 
@@ -60,8 +61,31 @@ async function ultimoCierre(db, pid, cajaId) {
 function cierreAnterior(db, pid, cierre) {
   const lugar = lugarDe(cierre);
   return buscarCierre(db, pid, cierre.caja_id, {
+    ventas: true,
     condicion: `${vigenteSql("x")} AND (${lugarSql("x")} < ? OR (${lugarSql("x")} = ? AND x.id < ?))`, params: [lugar, lugar, cierre.id],
   });
+}
+
+// En Miramar un relevo o el fin del turno del cajero podían dejar las ventas en
+// otro comprobante antes de que Administración cerrara a la mañana. Para informar
+// la jornada seguimos los cortes vigentes de esa caja, sin volver a asentarlos.
+// La fecha calendario no sirve para delimitar un turno que pasa de medianoche.
+async function cierresDeJornada(db, pid, cierre) {
+  const cortes = [cierre];
+  if (cierre.tipo === "TEMPORAL" || (cierre.estado && cierre.estado !== "CERRADO")) return cortes;
+  let anterior = cierre.id ? await cierreAnterior(db, pid, cierre)
+    : await buscarCierre(db, pid, cierre.caja_id, { condicion: vigenteSql("x"), ventas: true });
+  while (anterior && Number(anterior.boca_id) === Number(cierre.boca_id)
+    && anterior.tipo === "DEFINITIVO" && anterior.estado === "CERRADO") {
+    // Un recuento de Administración conserva el corte original y su lugar.
+    const origen = lugarDe(anterior) === Number(anterior.id) ? anterior : await db.get(
+      "SELECT autorizacion, tipo FROM predio_cierre WHERE predio_id=? AND caja_id=? AND id=?",
+      [pid, cierre.caja_id, lugarDe(anterior)]);
+    if (origen?.tipo !== "DEFINITIVO" || !["CAJERO", "RELEVO"].includes(origen.autorizacion)) break;
+    cortes.push(anterior);
+    anterior = await cierreAnterior(db, pid, anterior);
+  }
+  return cortes.reverse();
 }
 
 // El que vale en lugar de uno anulado: el primero que quedó en pie desde ahí.
@@ -80,5 +104,5 @@ async function cierrePorRehacer(db, pid, cajaId) {
 
 module.exports = {
   ACCIONES_CIERRE, rehechoSql, reemplazaSql, lugarSql, vigenteSql, porRehacerSql,
-  leerJson, lugarDe, ultimaVenta, ultimoCierre, cierreAnterior, cierreQueReemplaza, cierrePorRehacer,
+  leerJson, lugarDe, ultimaVenta, ultimoCierre, cierreAnterior, cierresDeJornada, cierreQueReemplaza, cierrePorRehacer,
 };

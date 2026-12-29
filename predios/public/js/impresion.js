@@ -143,15 +143,32 @@
 
   // La hoja y la consulta manual agrupan las mismas partes del pago.
   // Saldo de estadía y los descuentos no son cobros electrónicos de esta venta.
+  var ELECTRONICOS = ["QR", "TRANSFERENCIA", "TARJETA_DEBITO", "TARJETA_CREDITO"];
   P.importesVentasRecepcion = function (pagos) {
     var efectivo = 0, electronico = 0, otros = 0;
     pagos.forEach(function (p) {
       var centavos = Math.round((p.importe == null ? p.total : p.importe) * 100);
       if (p.forma === "EFECTIVO") efectivo += centavos;
-      else if (["QR", "TRANSFERENCIA", "TARJETA_DEBITO", "TARJETA_CREDITO"].includes(p.forma)) electronico += centavos;
+      else if (ELECTRONICOS.includes(p.forma)) electronico += centavos;
       else otros += centavos;
     });
     return { efectivo: efectivo / 100, electronico: electronico / 100, otros: otros / 100 };
+  };
+
+  // El ticket, la pantalla y la hoja A4 usan el mismo desglose. El QR forma
+  // parte del subtotal electrónico, no se vuelve a sumar al total vendido.
+  P.desgloseCierre = function (pagos) {
+    var medios = pagos.map(function (p) { return { forma: p.forma || p.forma_pago, cantidad: p.cantidad, total: p.total }; });
+    var grupos = P.importesVentasRecepcion(medios);
+    var electronicos = medios.filter(function (p) { return ELECTRONICOS.includes(p.forma); });
+    var otros = medios.filter(function (p) { return p.forma !== "EFECTIVO" && !ELECTRONICOS.includes(p.forma); });
+    function incluir(lista, forma) {
+      if (!lista.some(function (p) { return p.forma === forma; })) lista.push({ forma: forma, total: 0 });
+    }
+    incluir(electronicos, "QR");
+    incluir(otros, "DESCUENTO");
+    incluir(otros, "ORDEN_COMPRA");
+    return { grupos: grupos, electronicos: electronicos, otros: otros };
   };
 
   P.periodoVentasRecepcion = function (datos) {
@@ -163,12 +180,87 @@
     return "Historial de todas las cajas y turnos · Del " + P.f.fecha(datos.desde) + " al " + P.f.fecha(datos.hasta);
   };
 
+  // En las jornadas con varios cortes, el saldo que quedó pasa al siguiente.
+  // Se suman las diferencias y los retiros, nunca los saldos ni los conteos.
+  function arqueoDeCaja(a, importe) {
+    var conceptos = {
+      SALDO_APERTURA: "Saldo de apertura", INGRESO_DINERO: "Ingreso de dinero", RETIRO_DINERO: "Retiro de dinero",
+      VENTA: "Venta en efectivo", ANULACION_VENTA: "Anulación de venta", OTROS: "Ajuste",
+      CIERRE_CAJA: "Retiro al cerrar", CIERRE_TEMPORAL: "Retiro al cerrar", COBRO_LIQUIDACION: "Cobro de liquidación",
+      SALDO_ESTADIA: "Saldo de estadía", LIQUIDACION_ESTADIA: "Liquidación de estadía", DIFERENCIA_RESERVA: "Diferencia de alojamiento",
+      LIQUIDACION_SALIDA: "Liquidación de salida", ADICIONAL_ESTADIA: "Adicional de estadía", NOTA_CREDITO: "Nota de crédito",
+    };
+    var ingresos = 0, egresos = 0, retiros = 0;
+    function centavos(n) { return Math.round(Number(n) * 100); }
+    function sumar(clave) {
+      if (a.cierres.some(function (x) { return x[clave] == null; })) return null;
+      return a.cierres.reduce(function (s, x) { return s + centavos(x[clave]); }, 0);
+    }
+    function total(etiqueta, valor) { return h("div", etiqueta + " ", h("strong", valor == null ? "—" : P.f.pesos(valor / 100))); }
+    function turno(t) {
+      return h("tr", h("td", "N° " + t.id), h("td", t.usuario_nombre), h("td", P.f.fechaHora(t.inicio)), h("td", P.f.fechaHora(t.fin) || "—"));
+    }
+    function corte(x) {
+      return h("tbody.corte",
+        h("tr", h("td", "N° " + x.id, h("div.gris", P.f.fechaHora(x.fecha))),
+          importe(x.saldo_inicial), importe(x.saldo_esperado), importe(x.efectivo_contado), importe(x.diferencia), importe(x.retiro), importe(x.queda_en_caja)),
+        h("tr", h("td.nota-corte", { colspan: 7 }, "Cerró " + (x.usuario_nombre || "—"),
+          " · Ingresos antes del cierre " + P.f.pesos(x.ingresos) + " · Egresos antes del cierre " + P.f.pesos(x.egresos),
+          x.observaciones ? h("div", x.observaciones) : null)));
+    }
+    function movimiento(m) {
+      var entra = m.tipo === "INGRESO", valor = centavos(m.importe);
+      if (entra) ingresos += valor;
+      else egresos += valor;
+      if (m.concepto === "RETIRO_DINERO") retiros += entra ? -valor : valor;
+      var concepto = conceptos[m.concepto] || m.concepto;
+      if (m.venta_id) concepto += " N° " + m.venta_id;
+      var nota = m.observaciones;
+      if (nota === "Venta N° " + m.venta_id) nota = "";
+      return h("tr", h("td", String(m.id)), h("td.fecha", P.f.fechaHora(m.fecha)), h("td", String(m.cierre_id)),
+        h("td", concepto, m.recibo ? h("div", "Recibo " + m.recibo) : null, nota ? h("div.gris", nota) : null), h("td", m.usuario_nombre || "—"),
+        entra ? importe(m.importe) : h("td"), entra ? h("td") : importe(m.importe));
+    }
+    var filas = a.movimientos.map(movimiento);
+    var alCerrar = sumar("retiro");
+    return {
+      resumen: [
+        a.turnos.length ? h("table.arqueo",
+          h("thead", h("tr", h("th", "Turno"), h("th", "Cajero"), h("th", "Inicio"), h("th", "Fin"))),
+          h("tbody", a.turnos.map(turno))) : null,
+        h("h2", "Arqueo de caja ($)"),
+        h("table.arqueo", h("thead", h("tr", h("th", "Cierre"), h("th.num", "Saldo anterior"), h("th.num", "Efectivo esperado"),
+          h("th.num", "Contado"), h("th.num", "Diferencia"), h("th.num", "Retiro al cerrar"), h("th.num", "Saldo final"))), a.cierres.map(corte)),
+      ],
+      detalle: [
+        h("h2", "Movimientos de caja ($)"),
+        filas.length ? h("table.arqueo", h("thead", h("tr", h("th", "N°"), h("th", "Fecha y hora"), h("th", "Cierre"),
+          h("th", "Concepto"), h("th", "Usuario"), h("th.num", "Ingreso"), h("th.num", "Egreso"))),
+        h("tbody", filas), h("tbody", h("tr.total", h("td", { colspan: 5 }, "Total de movimientos"), importe(ingresos / 100), importe(egresos / 100))))
+          : h("p.gris", "Sin movimientos de efectivo."),
+        h("div.resumen.balance", total("Diferencia neta", sumar("diferencia")), total("Retiros durante la jornada", retiros),
+          total("Retiros al cerrar", alCerrar), total("Total de retiros", alCerrar == null ? null : retiros + alCerrar)),
+      ],
+    };
+  }
+
   P.imprimirVentasRecepcion = function (datos) {
     var c = datos.cierre, t = datos.turno_actual, empresa = datos.empresa;
+    var arqueo = c && c.cierres && datos.arqueo;
+    var titulo = arqueo ? "Cierre definitivo · " + c.boca : "Ventas de " + (c && c.boca || "Recepción");
     var periodo = P.periodoVentasRecepcion(datos);
     var formato = new Intl.NumberFormat("es-AR", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
-    function importe(n) { return h("td.num", formato.format(n)); }
+    function importe(n) { return h("td.num", n == null ? "—" : formato.format(n)); }
     function medio(p) { return FORMAS[p.forma] || p.forma; }
+    function totalMedio(p) { return h("div", medio(p) + " ", h("strong", P.f.pesos(p.total))); }
+    function resumenCierre() {
+      var d = P.desgloseCierre(datos.por_forma), grupos = d.grupos;
+      return h("div.desglose-cierre",
+        totalMedio({ forma: "EFECTIVO", total: grupos.efectivo }),
+        h("div", "Pago electrónico ", h("strong", P.f.pesos(grupos.electronico)), h("div.detalle", d.electronicos.map(totalMedio))),
+        h("div", "Otros ", h("strong", P.f.pesos(grupos.otros)), h("div.detalle", d.otros.map(totalMedio))),
+        h("div", "Total vendido ", h("strong", P.f.pesos(datos.total))));
+    }
     function importes(pagos, total) {
       var r = P.importesVentasRecepcion(pagos);
       return [importe(r.efectivo), importe(r.electronico), importe(r.otros), importe(total)];
@@ -177,7 +269,8 @@
       return h("tr", h("td", String(v.id).padStart(6, "0")),
         h("td.fecha", P.f.fecha(v.fecha), h("div.gris", P.f.hora(v.fecha))),
         h("td.identidad", v.legajo || (v.dni ? ["DNI ", h("span.fecha", documento(v.dni))] : "—")),
-        h("td.nombre", v.nombre || "Sin identificar", v.anulada ? h("div.anulada", "ANULADA") : null),
+        h("td.nombre", v.nombre || "Sin identificar", v.anulada ? h("div.anulada", "ANULADA") : null,
+          v.usuario_nombre ? h("div.gris", "Atendió " + v.usuario_nombre) : null),
         h("td.medio", v.pagos.map(function (p) {
           return h("div", medio(p) + (v.pagos.length > 1 && !v.anulada ? " " + formato.format(p.importe) : ""));
         })),
@@ -192,11 +285,27 @@
       ".identidad { width: 10%; } .nombre { width: 24%; } .medio { width: 14%; } td.identidad, td.nombre { overflow-wrap: anywhere; }" +
       "td.num, .fecha, td:first-child { white-space: nowrap; } td:last-child, .anulada { font-weight: 700; }" +
       ".total td { border-top: 2px solid #0d5482; border-bottom: 0; padding-top: 6px; font-weight: 700; }" +
-      ".medios { display: flex; flex-wrap: wrap; gap: 6px 20px; margin-top: 8px; } .anulada { color: #961f1a; }";
+      ".medios { display: flex; flex-wrap: wrap; gap: 6px 20px; margin-top: 8px; } .anulada { color: #961f1a; }" +
+      ".desglose-cierre { display: grid; grid-template-columns: 1fr 1.4fr 1.8fr 1fr; gap: 10px; font-variant-numeric: tabular-nums; }" +
+      ".desglose-cierre strong { white-space: nowrap; } .desglose-cierre .detalle { margin-top: 5px; font-size: 10px; line-height: 1.5; }";
+    var balance = arqueo && arqueoDeCaja(arqueo, importe);
+    if (arqueo) estilo += "h2 { break-after: avoid; margin: 14px 0 4px; font-size: 12px; } .cab, .corte { break-inside: avoid; }" +
+      ".arqueo { margin-top: 10px; } .arqueo td { overflow-wrap: anywhere; } .arqueo td:last-child { font-weight: normal; }" +
+      ".arqueo .nota-corte { color: #36556f; white-space: normal; padding: 2px 3px 6px; } .corte tr:first-child td { border: none; }" +
+      ".balance { display: flex; justify-content: space-between; gap: 12px; margin-top: 12px; padding-top: 8px; border-top: 2px solid #0d5482; }" +
+      ".balance strong { display: block; margin-top: 3px; font-size: 13px; white-space: nowrap; }" +
+      "@page { @bottom-left { content: 'Cierre N° " + Number(c.id) + "'; font: 10px Arial; color: #36556f; }" +
+      "@bottom-right { content: 'Página ' counter(page) ' de ' counter(pages); font: 10px Arial; color: #36556f; } }";
+    var resumen = h("div.resumen", h("h2", "Totales por medio de pago"),
+      c && c.cierres ? resumenCierre() : h("div.medios", datos.por_forma.map(totalMedio)),
+      anuladas ? h("p.gris", "Las ventas anuladas no suman en los totales.") : null);
     var nodo = h("div",
       h("div.cab", h("div", [empresa.razon_social, empresa.nombre_predio].filter(Boolean).join(" · ")),
-        h("h1", "Ventas de Recepción"), h("strong", periodo),
+        h("h1", titulo), h("strong", periodo),
+        arqueo && arqueo.cierres.length ? h("div", "Cerró " + (arqueo.cierres[arqueo.cierres.length - 1].usuario_nombre || "—")) : null,
+        c && c.cierres && c.cierres.length > 1 ? h("div", "Incluye los cierres N° " + c.cierres.join(", ")) : null,
         c && c.reemplaza ? h("div", "Reemplaza al cierre N° " + c.reemplaza + ", que quedó anulado. Se conservaron las ventas del turno.") : null),
+      balance ? [resumen, balance.resumen, h("h2", "Ventas por ticket")] : null,
       h("table",
         h("thead", h("tr", h("th", "Ticket"), h("th", "Fecha"), h("th", "Legajo / DNI"), h("th", "Apellido y nombre"),
           h("th", "Forma de pago"), h("th.num", "Efectivo"), h("th.num", "Pago electrónico"), h("th.num", "Otros"), h("th.num", "Total ($)"))),
@@ -204,10 +313,8 @@
         h("tbody", h("tr.total", h("td", { colspan: 5 }, "Total · " + datos.confirmadas + (datos.confirmadas === 1 ? " confirmada" : " confirmadas") +
           " · " + anuladas + (anuladas === 1 ? " anulada" : " anuladas")),
           importes(datos.por_forma, datos.total)))),
-      h("div.resumen", h("h2", "Totales por medio de pago"),
-        h("div.medios", datos.por_forma.map(function (p) { return h("div", medio(p) + " ", h("strong", P.f.pesos(p.total))); })),
-        anuladas ? h("p.gris", "Las ventas anuladas no suman en los totales.") : null));
-    return imprimirHtml(nodo, estilo, "Ventas de Recepción " + (c ? "cierre " + c.id : t ? t.caja + " sin cerrar" : datos.desde + " al " + datos.hasta));
+      balance ? balance.detalle : resumen);
+    return imprimirHtml(nodo, estilo, titulo + " " + (c ? "cierre " + c.id : t ? t.caja + " sin cerrar" : datos.desde + " al " + datos.hasta));
   };
 
   P.imprimirLiquidacion = function (datos) {

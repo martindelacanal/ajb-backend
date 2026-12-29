@@ -410,7 +410,31 @@ test("Caja permite ver el mes completo sin imprimir, imprimir lo consultado y ca
   assert.equal(s.escrituras.length, 0);
 });
 
-test("desde Vender, el cajero cierra la caja contando a ciegas: coteja QR y planilla, dice cuánto queda y repasa antes de cerrar", async () => {
+test("en Miramar, Terminar turno libera el puesto sin pedir efectivo, imprimir ni cerrar la caja", async () => {
+  const puesto = { caja_id: 3, caja: "Caja 1", boca_id: 5, boca: "Confitería", turno_id: 40, opciones: {} };
+  const s = pantalla({ modo: "local", rol: "CAJERO", puesto });
+  const P = s.P;
+  P.estado.sesion.predio = { codigo: "MIRAMAR" };
+  vm.runInNewContext(fs.readFileSync(path.join(PUBLICO, "pantallas/caja.js"), "utf8"), { window: { P } });
+  await s.abrir();
+  assert.ok(!s.botones().includes("Cerrar caja"));
+  P.repintarMarco = () => {};
+  P.get = async () => ({ puede_terminar_turno: true, puede_cerrar: false, caja: { nombre: puesto.caja },
+    turno: { id: 40 }, revision: "corte", resumen: { ultimo_cierre: { id: 12 } } });
+  P.conteoDeCierre = async () => true;
+  P.confirmar = async () => false;
+  s.boton("Terminar turno").click();
+  await resolver();
+  assert.equal(s.escrituras.length, 0);
+  P.confirmar = async () => true;
+  s.boton("Terminar turno").click();
+  await resolver();
+  assert.deepEqual(s.escrituras.map(p => p.url), ["/caja/fin-turno"]);
+  assert.deepEqual({ ...s.escrituras[0].cuerpo }, { caja_id: 3, turno_id: 40, ultimo_cierre_id: 12, revision: "corte" });
+  assert.equal(P.puesto(), null);
+});
+
+test("fuera de Miramar, el cajero cierra la caja contando a ciegas: coteja QR y planilla, dice cuánto queda y repasa antes de cerrar", async () => {
   const puesto = { caja_id: 3, caja: "Caja 1", boca_id: 5, boca: "Confitería", turno_id: 40, opciones: {} };
   const s = pantalla({ modo: "local", rol: "CAJERO", puesto });
   const P = s.P;

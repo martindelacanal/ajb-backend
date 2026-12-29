@@ -1096,6 +1096,46 @@ L.cierres = {
   ],
 };
 
+// El corte ya separó los pagos combinados. Agrupar antes de unir al listado
+// evita repetir ventas, retiros y diferencias por cada medio de pago.
+function cierresConPagos(def, db) {
+  const formas = FORMAS_PAGO.filter(f => f.valor !== "MIXTO");
+  const electronicos = ["QR", "TRANSFERENCIA", "TARJETA_DEBITO", "TARJETA_CREDITO"];
+  const medios = [
+    { valor: "EFECTIVO", texto: "Efectivo de ventas" },
+    { valor: "ELECTRONICO", texto: "Pago electrónico", incluye: electronicos },
+    { valor: "QR", texto: "QR (incluido)" },
+    ...formas.filter(f => !["EFECTIVO", "QR"].includes(f.valor)),
+  ];
+  const doc = "CASE WHEN JSON_VALID(x.ventas_detalle) AND SUBSTR(TRIM(x.ventas_detalle), 1, 1) = '[' THEN x.ventas_detalle ELSE '[]' END";
+  const mysql = db?.dialecto === "mysql";
+  const tabla = mysql
+    ? `JSON_TABLE(${doc}, '$[*]' COLUMNS (forma VARCHAR(40) PATH '$.forma_pago', importe DECIMAL(16,2) PATH '$.total')) j`
+    : `json_each(${doc}) j`;
+  const campo = (nombre, clave) => mysql ? `j.${nombre}` : `CASE WHEN j.type = 'object' THEN json_extract(j.value, '$.${clave}') END`;
+  const lista = valores => valores.map(v => `'${v}'`).join(",");
+  const sumas = medios.map(m => `SUM(CASE WHEN forma IN (${lista(m.incluye || [m.valor])}) THEN importe ELSE 0 END) AS ventas_${m.valor.toLowerCase()}`);
+  // Si el histórico no trae todo el desglose, dejarlo en blanco, también en
+  // los totales del filtro. El efectivo se guardaba además por separado.
+  const from = `${def.from} LEFT JOIN (
+    SELECT predio_id, id, ${sumas.join(", ")}
+    FROM (SELECT x.predio_id, x.id, x.ventas_total, ${campo("forma", "forma_pago")} AS forma, ${campo("importe", "total")} AS importe
+      FROM predio_cierre x JOIN ${tabla} ON 1=1 WHERE x.predio_id = :pid) partes
+    GROUP BY predio_id, id, ventas_total
+    HAVING ROUND(SUM(importe), 2) = ventas_total AND COUNT(importe) = COUNT(*)
+      AND COUNT(CASE WHEN forma IN (${lista(formas.map(f => f.valor))}) THEN 1 END) = COUNT(*)
+  ) pagos ON pagos.predio_id = ci.predio_id AND pagos.id = ci.id`;
+  const columnas = medios.map(({ valor, texto }) => {
+    const clave = "ventas_" + valor.toLowerCase();
+    const importe = `CASE WHEN ci.ventas_total = 0 THEN 0 ELSE pagos.${clave} END`;
+    return { clave, titulo: texto, tipo: "money", oculta: !["EFECTIVO", "ELECTRONICO", "QR", "DESCUENTO", "ORDEN_COMPRA"].includes(valor),
+      expr: valor === "EFECTIVO" ? `COALESCE(ci.ventas_efectivo, ${importe})` : importe };
+  });
+  const totales = columnas.map(({ clave, expr }) => ({ clave, admiteNulo: true,
+    expr: `CASE WHEN COUNT(CASE WHEN ${vigenteSql("ci")} AND (${expr}) IS NULL THEN 1 END) = 0 THEN ${sumaDeCierres(expr)} END` }));
+  return { ...def, from, columnas: def.columnas.flatMap(c => c.clave === "ventas_total" ? [c, ...columnas] : c), totales: [...def.totales, ...totales] };
+}
+
 const sqlConsumo = recepcion => `LEFT JOIN (SELECT afiliado_id,
       SUM(COALESCE(importe_haberes,total)) AS consumido,
       SUM(CASE WHEN liquidacion_id IS NULL THEN COALESCE(importe_haberes,total) ELSE 0 END) AS pendiente
@@ -1532,6 +1572,7 @@ function convertirValor(col, v) {
 // de contar el efectivo. Usar el mismo alcance al exportar y al mostrar.
 function listadoPorRol(ctx, nombre, def) {
   if (nombre === "compras_productos" && ctx.codigoPredio === "MIRAMAR") return { ...def, roles: ROLES_GESTION };
+  if (nombre === "cierres" && ctx.codigoPredio === "MIRAMAR") return cierresConPagos(def, ctx.db);
   if (ROLES_GESTION.includes(ctx.usuario?.rol)) return def;
   if (nombre === "ventas") return { ...def, totales: def.totales.filter(t => t.clave !== "total"), resumen: null };
   if (nombre !== "caja") return def;
@@ -1619,7 +1660,7 @@ async function ejecutar(ctx, nombre, query = {}) {
       [...valoresFrom, ...valores]
     );
     totales = {};
-    for (const t of totalesDef) totales[t.clave] = redondear(Number(fila?.[t.clave] || 0), 3);
+    for (const t of totalesDef) totales[t.clave] = t.admiteNulo && fila?.[t.clave] == null ? null : redondear(Number(fila?.[t.clave] || 0), 3);
   }
   // La sugerencia respeta los mismos filtros y queda fuera de filas, totales,
   // selección masiva y exportaciones. No se toma como coincidencia del código.

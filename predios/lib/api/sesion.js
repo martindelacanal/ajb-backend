@@ -7,7 +7,7 @@
 const U = require("../util");
 const N = require("../negocio");
 const acceso = require("../acceso");
-const { turnoAbierto, turnoUsuario, turnoVacio, exigirCierreOLiberar, liberarTurnoVacio } = require("../turnos-caja");
+const { turnoAbierto, turnoUsuario, turnoVacio, exigirCierreOLiberar, finalizarTurno, liberarTurnoVacio } = require("../turnos-caja");
 const clavesUsuario = require("../claves-usuario");
 const OpcionesBoca = require("../opciones-boca");
 const { puedeEnviar } = require("../permiso-envio");
@@ -302,6 +302,22 @@ async function cajaEnUsoHasta(t, turno, actividad) {
   return abierta ? U.fechaHora(new Date(limite)) : null;
 }
 
+// En Miramar el relevo sólo cambia quién atiende. El cierre definitivo de la caja
+// incluye todas las ventas de los turnos que se sucedieron desde el último cierre.
+async function continuarCaja(t, ctx, turno) {
+  const { ultimoCierre, exigirSinAnulacionesPendientes } = require("./caja");
+  const anterior = await ultimoCierre(t, ctx.pid, turno.caja_id);
+  await exigirSinAnulacionesPendientes(t, ctx, turno.caja_id, anterior,
+    "Hay ventas pendientes de anulación. Administración o un supervisor autorizado debe resolverlas antes de que tomes la caja.");
+  const datos = { anterior: turno.usuario_nombre, desde: turno.inicio };
+  if (await liberarTurnoVacio(t, ctx, turno)) return { liberado: true, ...datos };
+  if (ctx.body.turno_anterior_id == null || ctx.body.efectivo_contado != null || ctx.body.sin_arrastre) {
+    throw U.error("El relevo cambió. Actualizá la página con F5 y volvé a tomar la caja sin contar ni retirar el efectivo.", 409, { codigo: "PAGINA_ANTERIOR" });
+  }
+  await finalizarTurno(t, ctx, turno, "Fin de turno por relevo");
+  return { continua: true, ...datos };
+}
+
 async function elegirPuesto(ctx) {
   const bocaId = U.id(ctx.body.boca_id, "La boca");
   const cajaId = ctx.body.caja_id ? U.id(ctx.body.caja_id, "La caja") : null;
@@ -317,10 +333,13 @@ async function elegirPuesto(ctx) {
       const caja = await N.exigir(t, ctx, "predio_caja", cajaId, "No encontramos la caja", { bloquear: true });
       if (Number(caja.boca_id) !== bocaId || !Number(caja.activo)) throw U.error("La caja no pertenece a esa boca");
       const responsable = await turnoAbierto(t, ctx.pid, cajaId);
+      const miramar = ctx.codigoPredio === "MIRAMAR";
+      if (miramar && ctx.body.relevo === true && ctx.body.turno_anterior_id != null &&
+          Number(ctx.body.turno_anterior_id) !== Number(responsable?.id)) {
+        throw U.error("El turno cambió. Volvé a elegir la caja para ver quién la está atendiendo.", 409, { codigo: "TURNO_CAMBIADO" });
+      }
       if (responsable && Number(responsable.usuario_id) !== Number(u.id)) {
-        // Quien llega puede seguir trabajando aunque el anterior no haya cerrado. Hay que
-        // confirmarlo, porque corta el turno del otro usuario, y contar el efectivo: con
-        // ese conteo queda cerrado el turno anterior.
+        // Siempre hay que confirmar antes de terminar el turno del otro usuario.
         const actividad = await ultimaActividadTurno(t, ctx.pid, responsable.id);
         // Lo que no se puede es sacarle la caja a quien la está usando en este momento.
         // Administración y Supervisión, que pueden cerrar cualquier caja, no tienen ese freno.
@@ -330,13 +349,20 @@ async function elegirPuesto(ctx) {
             { codigo: "CAJA_EN_USO", ocupante: responsable.usuario_nombre, desde: responsable.inicio, ultima_actividad: actividad, disponible_desde: enUsoHasta });
         }
         if (ctx.body.relevo !== true) {
-          const contar = !(await turnoVacio(t, ctx.pid, responsable.id));
+          const conActividad = !(await turnoVacio(t, ctx.pid, responsable.id));
+          const contar = !miramar && conActividad;
           const sinSaldo = contar && !!(await OpcionesBoca.leer(t, ctx, bocaId)).recepcion;
-          throw U.error(`${responsable.usuario_nombre} dejó abierta esta caja. ${contar ? "Para tomarla, contá el efectivo que hay: con eso queda cerrado su turno y empieza el tuyo."
-            : "Su turno no tuvo ventas ni movimientos: podés tomarla y empezar el tuyo."}`, 409,
-            { codigo: "CAJA_OCUPADA", ocupante: responsable.usuario_nombre, desde: responsable.inicio, ultima_actividad: actividad, puede_relevar: true, contar, sin_arrastre: sinSaldo });
+          const aviso = contar ? "Para tomarla, contá el efectivo que hay: con eso queda cerrado su turno y empieza el tuyo."
+            : conActividad ? "Al tomarla termina su turno y empieza el tuyo. La caja sigue abierta con todas las ventas y el efectivo."
+              : "Su turno no tuvo ventas ni movimientos: podés tomarla y empezar el tuyo.";
+          throw U.error(`${responsable.usuario_nombre} dejó abierta esta caja. ${aviso}`, 409, {
+            codigo: "CAJA_OCUPADA", ocupante: responsable.usuario_nombre, desde: responsable.inicio, ultima_actividad: actividad,
+            puede_relevar: true, contar, sin_arrastre: sinSaldo,
+            ...(miramar ? { turno_anterior_id: responsable.id, continua: conActividad } : {}),
+          });
         }
-        relevo = await require("./caja").relevar(t, ctx, caja, responsable, ctx.body.efectivo_contado);
+        relevo = miramar ? await continuarCaja(t, ctx, responsable)
+          : await require("./caja").relevar(t, ctx, caja, responsable, ctx.body.efectivo_contado);
       } else turnoId = responsable?.id;
       if (!turnoId) {
         const inicio = U.fechaHora();

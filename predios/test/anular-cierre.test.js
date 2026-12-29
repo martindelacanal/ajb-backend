@@ -20,13 +20,14 @@ async function escenario(t) {
   const db = crearSqlite(":memory:", { predioId: 1 });
   t.after(() => db.cerrar());
   asegurarEsquema(db);
-  const admin = { db, pid: 1, codigoPredio: "MIRAMAR", modo: "local", origen: "LOCAL", ip: "10.0.0.1", usuario: { id: 1, rol: "ADMIN", nombre: "Admin", bocas: [] }, sesion: {} };
+  // El Parador conserva el cierre por cajero con fondo para el turno siguiente.
+  const admin = { db, pid: 1, codigoPredio: "PARADOR", modo: "local", origen: "LOCAL", ip: "10.0.0.1", usuario: { id: 1, rol: "ADMIN", nombre: "Admin", bocas: [] }, sesion: {} };
   await db.tx(async (tx) => {
-    await sembrarPredio(tx, admin, "MIRAMAR");
+    await sembrarPredio(tx, admin, admin.codigoPredio);
     await N.insertar(tx, admin, "predio_usuario", { usuario: "admin", nombre: "Admin", rol: "ADMIN", activo: 1, password_hash: U.hashPassword(CLAVE) });
   });
-  const boca = await db.get("SELECT * FROM predio_boca WHERE nombre = 'Proveeduría'");
-  const otraBoca = await db.get("SELECT * FROM predio_boca WHERE nombre = 'Recepción'");
+  const boca = await db.get("SELECT * FROM predio_boca WHERE nombre = 'Recepción'");
+  const otraBoca = await db.get("SELECT * FROM predio_boca WHERE nombre = 'Almacén'");
   const caja = await db.get("SELECT * FROM predio_caja WHERE boca_id = ? ORDER BY id LIMIT 1", [boca.id]);
   for (const nombre of ["Ana", "Beto"]) {
     const id = await N.insertar(db, admin, "predio_usuario", { usuario: nombre.toLowerCase(), nombre, rol: "CAJERO", activo: 1, password_hash: U.hashPassword(CLAVE) });
