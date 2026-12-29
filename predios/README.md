@@ -225,6 +225,30 @@ inventario. La notebook archiva cada documento en una clave interna replicada
 la importación omite comprobantes idénticos y rechaza datos contradictorios.
 Comprobar el acuse de la orden y comparar cantidades y huellas con la réplica.
 
+### Compra de Torres y Liva de noviembre de 2026
+
+El complemento de Miramar incorpora los cinco comprobantes del 4 y 5 de noviembre
+que se cargaron en AJBGestion el 10 de noviembre. Se consultan por proveedor en
+**Compras → Sistema anterior**. Si se filtra por fecha de carga, incluir el día 10.
+El corte general de diciembre sigue vigente.
+
+El archivo privado reúne el inventario original, las cabeceras y los renglones,
+las fichas cotejadas, las entregas confirmadas y las altas manuales identificadas.
+La central y la notebook comprueban su huella. Usar el respaldo y los controles
+del inventario inicial. Simular con el siguiente comando en el backend publicado.
+
+```sh
+node scripts/importar-inventario-ajbgestion.js --completar-noviembre --archivo complemento.json --allow-production
+```
+
+Si figura aplicado, conservar el recibo de auditoría. Para la primera ejecución,
+cotejar cada cantidad por boca y agregar `--aplicar REVISION` a la simulación.
+La orden firmada archiva las facturas y suma sólo lo pendiente en una transacción.
+Conserva las recepciones ya acreditadas, las altas manuales y las salidas cubiertas
+por otras compras. Las entregas a Eventos se descuentan de Almacén sin sumar stock
+en Eventos. No se vuelven a despachar los pedidos. Verificar el acuse, los saldos
+y los comprobantes en la notebook y en la réplica.
+
 ## Ingreso y red local
 
 - El ingreso es igual al de Mi AJB. Las fotos salen de la galería del login del sistema general

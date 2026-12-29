@@ -451,6 +451,12 @@ async function ejecutarOrden(t, cuerpo, { config, equipoId, instancia, consultar
     "El inventario requiere la notebook como único servidor con escritura");
   const ctx = { db: t, pid: 1, codigoPredio: config.predio_codigo, modo: "local", origen: "SISTEMA",
     usuario: { id: null, rol: "ADMIN", nombre: "Migración de AJBGestion" } };
+  if (orden.noviembre !== undefined) {
+    exigir(orden.noviembre === true && orden.compras === undefined && orden.despachar === undefined,
+      "El complemento de noviembre debe viajar solo");
+    const complemento = require("./complemento-ajbgestion");
+    return complemento.importar(ctx, complemento.verificarLote(orden.datos), orden.revision);
+  }
   if (orden.compras !== undefined) {
     exigir(orden.compras === true && orden.despachar === undefined, "La orden de compras debe viajar sola");
     return require("./compras-ajbgestion").importarCompras(ctx, orden.datos, orden.revision);
@@ -459,4 +465,5 @@ async function ejecutarOrden(t, cuerpo, { config, equipoId, instancia, consultar
   return importarInventario(ctx, orden.datos, orden.revision);
 }
 
-module.exports = { DESDE, calcularSaldos, conciliar, simularInventario, simularDespachos, importarInventario, ejecutarOrden };
+module.exports = { DESDE, calcularSaldos, conciliar, simularInventario, simularDespachos, importarInventario, ejecutarOrden,
+  guardarProducto };

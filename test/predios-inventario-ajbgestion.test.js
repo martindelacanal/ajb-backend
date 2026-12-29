@@ -121,5 +121,8 @@ test("la revisión calculada por Mi AJB coincide con la notebook y la orden no c
     assert.equal(listado.filas[0].proveedor, "Café");
     assert.equal(listado.filas[0].total_items, 1600);
     assert.equal(listado.filas[0].remito, null);
+    const porNombre = await api.ejecutar({ ...ctx, query: { q: "CAFE" } }, "GET", "/listados/compras_anteriores");
+    assert.equal(porNombre.total, 1);
+    assert.equal(porNombre.filas[0].proveedor, "Café");
     assert.equal((await api.ejecutar(ctx, "GET", "/compras-anteriores/" + doc.id)).items.length, 1);
   });

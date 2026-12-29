@@ -16,6 +16,11 @@ function origenListado(_query, ctx) {
     const dato = ctx.db.dialecto === "mysql" ? `JSON_VALUE(${valor}, '$.${campo}')` : `json_extract(${valor}, '$.${campo}')`;
     if (["codigo", "items", "boca_id"].includes(campo)) return `CAST(${dato} AS SIGNED) AS ${campo}`;
     if (campo.startsWith("total")) return `CAST(${dato} AS DECIMAL(14,2)) AS ${campo}`;
+    // JSON_VALUE usa cotejo binario. Buscar como en el resto del catálogo
+    // y como en SQLite, sin distinguir mayúsculas ni tildes.
+    if (ctx.db.dialecto === "mysql" && ["proveedor", "factura", "remito"].includes(campo)) {
+      return `${dato} COLLATE utf8mb4_0900_ai_ci AS ${campo}`;
+    }
     return `${dato} AS ${campo}`;
   });
   return `(SELECT predio_id, id, ${proyeccion.join(", ")} FROM predio_config
@@ -45,7 +50,7 @@ function clave(r) {
   return r.ID_EMPRESA + "/" + r.CODIGO;
 }
 
-function convertir(datos, almacen) {
+function convertir(datos, almacen, noviembre = false) {
   exigir(Array.isArray(datos?.cabeceras) && datos.cabeceras.length &&
     Array.isArray(datos.renglones), "Faltan los comprobantes o sus renglones");
   const compras = new Map();
@@ -53,7 +58,12 @@ function convertir(datos, almacen) {
     const ref = clave(h);
     exigir(!compras.has(ref), "Comprobante duplicado en el origen " + ref);
     const carga = fecha(h.FECHA_CARGA);
-    exigir(carga && carga >= "2026-12-01", "Compra fuera del corte de diciembre " + ref);
+    if (noviembre) {
+      exigir(carga?.slice(0, 10) === "2026-11-10" && h.ID_EMPRESA === 1 && h.CODIGO >= 3701 && h.CODIGO <= 3705,
+        "Compra ajena al complemento de noviembre " + ref);
+    } else {
+      exigir(carga && carga >= "2026-12-01", "Compra fuera del corte de diciembre " + ref);
+    }
     const anulacion = fecha(h.FECHA_ANULACION);
     const total = h.IMPORTE_TOTAL;
     exigir(total == null || Number.isFinite(total), "Importe inválido en " + ref);
@@ -88,10 +98,10 @@ function convertir(datos, almacen) {
   });
 }
 
-async function simularCompras(t, datos) {
+async function planificarArchivo(t, datos, noviembre) {
   const alm = await t.all("SELECT id FROM predio_boca WHERE predio_id = 1 AND es_almacen = 1 AND activo = 1");
   exigir(alm.length === 1, "Revisá la boca que recibe las compras");
-  const filas = convertir(datos, alm[0].id);
+  const filas = convertir(datos, alm[0].id, noviembre);
   const previas = await t.all("SELECT clave, valor FROM predio_config WHERE predio_id = 1 AND clave LIKE ?", [PREFIJO + "%"]);
   const porCodigo = new Map(previas.map(p => [p.clave, JSON.parse(p.valor)]));
   const nuevas = [];
@@ -109,19 +119,31 @@ async function simularCompras(t, datos) {
   return { nuevas, resumen, revision, aplicado: !nuevas.length };
 }
 
+function simularCompras(t, datos) {
+  return planificarArchivo(t, datos, false);
+}
+
+function simularArchivoNoviembre(t, datos) {
+  return planificarArchivo(t, datos, true);
+}
+
+async function archivar(t, ctx, filas) {
+  for (const fila of filas) await N.insertar(t, ctx, "predio_config", {
+    clave: PREFIJO + fila.empresa + "/" + fila.codigo, valor: JSON.stringify(fila),
+  });
+}
+
 async function importarCompras(ctx, datos, revision) {
   exigir(ctx.pid === 1 && ctx.codigoPredio === "MIRAMAR" && ctx.modo === "local", "Destino de compras incorrecto");
   return ctx.db.tx(async t => {
     const plan = await simularCompras(t, datos);
     if (plan.aplicado) return { aplicado: true, resumen: plan.resumen };
     exigir(revision === plan.revision, "Cambió el archivo de compras desde la simulación");
-    for (const fila of plan.nuevas) await N.insertar(t, ctx, "predio_config", {
-      clave: PREFIJO + fila.empresa + "/" + fila.codigo, valor: JSON.stringify(fila),
-    });
+    await archivar(t, ctx, plan.nuevas);
     const recibo = { revision, resumen: plan.resumen };
     await N.auditar(t, ctx, "Archivo de compras de AJBGestion desde el 01/12/2026", "compra_anterior", null, recibo);
     return recibo;
   });
 }
 
-module.exports = { PREFIJO, origenListado, simularCompras, importarCompras };
+module.exports = { PREFIJO, origenListado, simularCompras, importarCompras, simularArchivoNoviembre, archivar };
