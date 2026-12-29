@@ -1,7 +1,7 @@
 const { verifyToken, getCabecera, crearErrorHttp, responderError } = require('../services/olimpiadas-comun');
 
 module.exports = function registrarCanchas(router, { enTransaccion, historial, leerTexto, soloSuperior, idDeRuta }) {
-  const ruta = '/olimpiadas/sedes/:sedeId(\\d+)/canchas';
+  const ruta = '/olimpiadas/sedes/:sedeId/canchas';
   const gestionar = operacion => async (req, res) => {
     try {
       const sedeId = idDeRuta(req.params.sedeId);
@@ -46,6 +46,6 @@ module.exports = function registrarCanchas(router, { enTransaccion, historial, l
     } catch (error) { responderError(res, error, 'No se pudo guardar el cambio en la cancha'); }
   };
   router.post(ruta, verifyToken, soloSuperior, gestionar('CREATE'));
-  router.put(ruta + '/:canchaId(\\d+)', verifyToken, soloSuperior, gestionar('UPDATE'));
-  router.delete(ruta + '/:canchaId(\\d+)', verifyToken, soloSuperior, gestionar('DELETE'));
+  router.put(ruta + '/:canchaId', verifyToken, soloSuperior, gestionar('UPDATE'));
+  router.delete(ruta + '/:canchaId', verifyToken, soloSuperior, gestionar('DELETE'));
 };

@@ -428,7 +428,7 @@ function registrarPruebas(router, helpers) {
   // -------------------------------------------------------------------------
   // Lectura para la gestión, el veedor y el portal con sesión
   // -------------------------------------------------------------------------
-  router.get('/olimpiadas/:id(\\d+)/pruebas', verificarAccesoCompeticion, endpoint(async (req, res) => {
+  router.get('/olimpiadas/:id/pruebas', verificarAccesoCompeticion, endpoint(async (req, res) => {
     const cabecera = getCabecera(req), olimpiadaId = idDeRuta(req.params.id);
     const olimpiada = await cargarOlimpiada(db, olimpiadaId, cabecera);
     const asignadas = await exigirEdicionVoluntario({ db, cabecera, olimpiadaId });
@@ -452,7 +452,7 @@ function registrarPruebas(router, helpers) {
   // -------------------------------------------------------------------------
   // Categorías y mesas
   // -------------------------------------------------------------------------
-  router.post('/olimpiadas/:id(\\d+)/pruebas', verificarAccesoCompeticion, endpoint(async (req, res) => {
+  router.post('/olimpiadas/:id/pruebas', verificarAccesoCompeticion, endpoint(async (req, res) => {
     const olimpiadaId = idDeRuta(req.params.id), body = req.body || {};
     const disciplinaId = normalizarIdPositivo(body.disciplina_id);
     if (!disciplinaId) throw crearErrorHttp('Elegí la disciplina');
@@ -493,7 +493,7 @@ function registrarPruebas(router, helpers) {
     res.status(201).json(await respuesta(olimpiadaId, disciplinaId, { id, message: `${nombreFinal} creada` }));
   }, 'No se pudo crear la categoría'));
 
-  router.put('/olimpiadas/pruebas/:pruebaId(\\d+)', verificarAccesoCompeticion, endpoint(async (req, res) => {
+  router.put('/olimpiadas/pruebas/:pruebaId', verificarAccesoCompeticion, endpoint(async (req, res) => {
     await exigirEsquema();
     const pruebaId = idDeRuta(req.params.pruebaId), body = req.body || {};
     const previa = await cargarPrueba(db, pruebaId);
@@ -530,7 +530,7 @@ function registrarPruebas(router, helpers) {
     res.json(await respuesta(previa.olimpiada_id, previa.disciplina_id, { id: pruebaId, message: mensaje }));
   }, 'No se pudieron guardar los cambios'));
 
-  router.delete('/olimpiadas/pruebas/:pruebaId(\\d+)', verificarAccesoCompeticion, endpoint(async (req, res) => {
+  router.delete('/olimpiadas/pruebas/:pruebaId', verificarAccesoCompeticion, endpoint(async (req, res) => {
     await exigirEsquema();
     const pruebaId = idDeRuta(req.params.pruebaId);
     const previa = await cargarPrueba(db, pruebaId);
@@ -584,7 +584,7 @@ function registrarPruebas(router, helpers) {
    * Por tiempo van a una categoría; en póker, a una mesa o sin mesa; en pesca son de la disciplina
    * (los mismos compiten en todas las categorías) y `prueba_id` no cuenta.
    */
-  router.post('/olimpiadas/:id(\\d+)/pruebas/participantes', verificarAccesoCompeticion, endpoint(async (req, res) => {
+  router.post('/olimpiadas/:id/pruebas/participantes', verificarAccesoCompeticion, endpoint(async (req, res) => {
     const olimpiadaId = idDeRuta(req.params.id), body = req.body || {};
     const disciplinaId = normalizarIdPositivo(body.disciplina_id);
     if (!disciplinaId) throw crearErrorHttp('Elegí la disciplina');
@@ -666,7 +666,7 @@ function registrarPruebas(router, helpers) {
     res.status(agregados.length ? 201 : 200).json(await respuesta(olimpiadaId, disciplinaId, { ids: agregados, message, avisos }));
   }, 'No se pudieron agregar los participantes'));
 
-  router.put('/olimpiadas/pruebas/participantes/:participanteId(\\d+)', verificarAccesoCompeticion, endpoint(async (req, res) => {
+  router.put('/olimpiadas/pruebas/participantes/:participanteId', verificarAccesoCompeticion, endpoint(async (req, res) => {
     await exigirEsquema();
     const participanteId = idDeRuta(req.params.participanteId), body = req.body || {};
     const previo = await cargarParticipante(db, participanteId);
@@ -720,7 +720,7 @@ function registrarPruebas(router, helpers) {
     res.json(await respuesta(previo.olimpiada_id, previo.disciplina_id, { id: participanteId, message: mensaje }));
   }, 'No se pudieron guardar los cambios'));
 
-  router.delete('/olimpiadas/pruebas/participantes/:participanteId(\\d+)', verificarAccesoCompeticion, endpoint(async (req, res) => {
+  router.delete('/olimpiadas/pruebas/participantes/:participanteId', verificarAccesoCompeticion, endpoint(async (req, res) => {
     await exigirEsquema();
     const participanteId = idDeRuta(req.params.participanteId);
     const previo = await cargarParticipante(db, participanteId);
@@ -742,7 +742,7 @@ function registrarPruebas(router, helpers) {
   // -------------------------------------------------------------------------
   // Póker: los tres ganadores se eligen a mano, sin contar fichas ni puntos
   // -------------------------------------------------------------------------
-  router.put('/olimpiadas/:id(\\d+)/disciplinas/:disciplinaId(\\d+)/podio', verificarAccesoCompeticion, endpoint(async (req, res) => {
+  router.put('/olimpiadas/:id/disciplinas/:disciplinaId/podio', verificarAccesoCompeticion, endpoint(async (req, res) => {
     const olimpiadaId = idDeRuta(req.params.id), disciplinaId = idDeRuta(req.params.disciplinaId);
     const { cabecera, disciplina } = await contextoEscritura(req, olimpiadaId, disciplinaId);
     if (disciplina.formato !== 'MESAS') throw crearErrorHttp(`En ${disciplina.nombre} los puestos salen de los resultados cargados`, 409);
@@ -780,7 +780,7 @@ function registrarPruebas(router, helpers) {
   // -------------------------------------------------------------------------
   // En pesca se elige del listado de la disciplina. En maratón, sólo de la categoría.
   // -------------------------------------------------------------------------
-  router.put('/olimpiadas/pruebas/:pruebaId(\\d+)/ganadores', verificarAccesoCompeticion, endpoint(async (req, res) => {
+  router.put('/olimpiadas/pruebas/:pruebaId/ganadores', verificarAccesoCompeticion, endpoint(async (req, res) => {
     await exigirEsquema();
     const pruebaId = idDeRuta(req.params.pruebaId);
     const previa = await cargarPrueba(db, pruebaId);
@@ -828,7 +828,7 @@ function registrarPruebas(router, helpers) {
   // Maratón, natación y pesca se disputan todas juntas: un solo día y una sola hora por disciplina
   // (y en pesca, también un solo estado). Se guarda en todas sus categorías.
   // -------------------------------------------------------------------------
-  router.put('/olimpiadas/:id(\\d+)/disciplinas/:disciplinaId(\\d+)/competencia', verificarAccesoCompeticion, endpoint(async (req, res) => {
+  router.put('/olimpiadas/:id/disciplinas/:disciplinaId/competencia', verificarAccesoCompeticion, endpoint(async (req, res) => {
     const olimpiadaId = idDeRuta(req.params.id), disciplinaId = idDeRuta(req.params.disciplinaId), body = req.body || {};
     const { cabecera, disciplina } = await contextoEscritura(req, olimpiadaId, disciplinaId);
     if (disciplina.formato === 'MESAS') throw crearErrorHttp(`En ${disciplina.nombre} cada mesa lleva su día y su hora`, 409);

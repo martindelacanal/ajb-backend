@@ -30,7 +30,7 @@ module.exports = function registrarEquipos(router, helpers) {
     return ids.map(id => porId.get(Number(id))).sort((a, b) => String(a).localeCompare(String(b), 'es')).join(' + ').slice(0, 160);
   }
 
-  router.get('/olimpiadas/:id(\\d+)/equipos', verificarAccesoCompeticion, endpoint(async (req, res) => {
+  router.get('/olimpiadas/:id/equipos', verificarAccesoCompeticion, endpoint(async (req, res) => {
     const cabecera = getCabecera(req), olimpiadaId = idDeRuta(req.params.id);
     await cargarOlimpiada(db, olimpiadaId, cabecera);
     const asignadas = await exigirEdicionVoluntario({ db, cabecera, olimpiadaId });
@@ -95,10 +95,10 @@ module.exports = function registrarEquipos(router, helpers) {
     });
     res.status(equipoId ? 200 : 201).json({ success: true, id, message: equipoId ? 'Equipo actualizado' : `Equipo ${nombreFinal} creado`, equipo: (await listarEquipos(db, olimpiadaId, [disciplinaId])).find(e => Number(e.id) === Number(id)) || null });
   };
-  router.post('/olimpiadas/:id(\\d+)/equipos', verificarAccesoCompeticion, endpoint(guardarEquipo, 'No se pudo guardar el equipo'));
-  router.put('/olimpiadas/equipos/:equipoId(\\d+)', verificarAccesoCompeticion, endpoint(guardarEquipo, 'No se pudo guardar el equipo'));
+  router.post('/olimpiadas/:id/equipos', verificarAccesoCompeticion, endpoint(guardarEquipo, 'No se pudo guardar el equipo'));
+  router.put('/olimpiadas/equipos/:equipoId', verificarAccesoCompeticion, endpoint(guardarEquipo, 'No se pudo guardar el equipo'));
 
-  router.delete('/olimpiadas/equipos/:equipoId(\\d+)', verificarAccesoCompeticion, endpoint(async (req, res) => {
+  router.delete('/olimpiadas/equipos/:equipoId', verificarAccesoCompeticion, endpoint(async (req, res) => {
     const cabecera = getCabecera(req); soloGestion(cabecera);
     const equipoId = idDeRuta(req.params.equipoId);
     const [[equipo]] = await db.query('SELECT * FROM olimpiada_equipo WHERE id = ? AND eliminado = 0', [equipoId]);
@@ -126,7 +126,7 @@ module.exports = function registrarEquipos(router, helpers) {
     res.json(await listarEscudos(db));
   }, 'No se pudieron cargar los escudos'));
 
-  router.put('/olimpiadas/escudos/departamentales/:departamentalId(\\d+)', verifyToken, soloSuperior, manejarUploadOlimpiadas, endpoint(async (req, res) => {
+  router.put('/olimpiadas/escudos/departamentales/:departamentalId', verifyToken, soloSuperior, manejarUploadOlimpiadas, endpoint(async (req, res) => {
     const cabecera = exigirSuperior(req, res);
     if (!cabecera) return;
     const departamentalId = idDeRuta(req.params.departamentalId);

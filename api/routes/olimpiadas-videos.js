@@ -244,7 +244,7 @@ module.exports = function registrarVideos(router, helpers, {
     encolarPortada(video);
   }
 
-  router.post('/olimpiadas/:id(\\d+)/drive/video', verifyTokenMultimedia, soloGestionMultimedia, endpoint(async (req, res) => {
+  router.post('/olimpiadas/:id/drive/video', verifyTokenMultimedia, soloGestionMultimedia, endpoint(async (req, res) => {
     const cabecera = getCabecera(req), olimpiadaId = idDeRuta(req.params.id);
     await cargarOlimpiada(db, olimpiadaId, cabecera);
     const body = req.body || {};
@@ -322,7 +322,7 @@ module.exports = function registrarVideos(router, helpers, {
     }
   }, 'No se pudo importar el video desde Drive'));
 
-  router.get('/olimpiadas/:id(\\d+)/videos', verifyTokenMultimedia, endpoint(async (req, res) => {
+  router.get('/olimpiadas/:id/videos', verifyTokenMultimedia, endpoint(async (req, res) => {
     const cabecera = getCabecera(req), olimpiadaId = idDeRuta(req.params.id);
     await cargarOlimpiada(db, olimpiadaId, cabecera);
     res.set('Cache-Control', 'no-store');
@@ -330,7 +330,7 @@ module.exports = function registrarVideos(router, helpers, {
   }, 'No se pudieron cargar los videos'));
 
   // Paso 1: se anota el video y se abre la subida por partes.
-  router.post('/olimpiadas/:id(\\d+)/videos', verifyTokenMultimedia, soloGestionMultimedia, endpoint(async (req, res) => {
+  router.post('/olimpiadas/:id/videos', verifyTokenMultimedia, soloGestionMultimedia, endpoint(async (req, res) => {
     const cabecera = getCabecera(req);
     const olimpiadaId = idDeRuta(req.params.id);
     await cargarOlimpiada(db, olimpiadaId, cabecera);
@@ -364,7 +364,7 @@ module.exports = function registrarVideos(router, helpers, {
   }, 'No se pudo iniciar la subida del video'));
 
   // Paso 2: una parte por pedido (cuerpo binario). Repetir una parte la reemplaza.
-  router.put('/olimpiadas/videos/:videoId(\\d+)/partes/:numero(\\d+)', verifyTokenMultimedia, soloGestionMultimedia, cuerpoBinario, endpoint(async (req, res) => {
+  router.put('/olimpiadas/videos/:videoId/partes/:numero', verifyTokenMultimedia, soloGestionMultimedia, cuerpoBinario, endpoint(async (req, res) => {
     const video = await exigirVideo(idDeRuta(req.params.videoId), { subiendo: true });
     const numero = Number(req.params.numero);
     const total = partesTotales(video.bytes);
@@ -395,7 +395,7 @@ module.exports = function registrarVideos(router, helpers, {
   }, 'No se pudo subir la parte del video'));
 
   // Paso 3: S3 une las partes y el video queda disponible.
-  router.post('/olimpiadas/videos/:videoId(\\d+)/completar', verifyTokenMultimedia, soloGestionMultimedia, endpoint(async (req, res) => {
+  router.post('/olimpiadas/videos/:videoId/completar', verifyTokenMultimedia, soloGestionMultimedia, endpoint(async (req, res) => {
     const cabecera = getCabecera(req);
     const listo = await enTransaccion(async (connection) => {
       const video = await exigirVideo(idDeRuta(req.params.videoId), { conexion: connection });
@@ -414,7 +414,7 @@ module.exports = function registrarVideos(router, helpers, {
   }, 'No se pudo terminar la subida del video'));
 
   // Imagen de portada (la toma el navegador de un cuadro del video).
-  router.post('/olimpiadas/videos/:videoId(\\d+)/poster', verifyTokenMultimedia, soloGestionMultimedia, manejarUploadOlimpiadas, endpoint(async (req, res) => {
+  router.post('/olimpiadas/videos/:videoId/poster', verifyTokenMultimedia, soloGestionMultimedia, manejarUploadOlimpiadas, endpoint(async (req, res) => {
     const video = await exigirVideo(idDeRuta(req.params.videoId));
     const archivo = archivoDeSlot(req, 'POSTER');
     if (!archivo) throw crearErrorHttp('Adjuntá la imagen de portada');
@@ -434,7 +434,7 @@ module.exports = function registrarVideos(router, helpers, {
     res.json({ success: true, message: 'Portada del video actualizada', poster_url: await firmarSeguro(imagen.key, EXPIRACION_VIDEO_SEGUNDOS) });
   }, 'No se pudo guardar la portada del video'));
 
-  router.put('/olimpiadas/videos/:videoId(\\d+)', verifyTokenMultimedia, soloGestionMultimedia, endpoint(async (req, res) => {
+  router.put('/olimpiadas/videos/:videoId', verifyTokenMultimedia, soloGestionMultimedia, endpoint(async (req, res) => {
     const cabecera = getCabecera(req);
     const video = await enTransaccion(async connection => {
       const anterior = await exigirVideo(idDeRuta(req.params.videoId), { conexion: connection });
@@ -448,7 +448,7 @@ module.exports = function registrarVideos(router, helpers, {
     res.json({ success: true, message: 'Video actualizado', video: await videoActualizado(video) });
   }, 'No se pudo actualizar el video'));
 
-  router.delete('/olimpiadas/videos/:videoId(\\d+)', verifyTokenMultimedia, soloGestionMultimedia, endpoint(async (req, res) => {
+  router.delete('/olimpiadas/videos/:videoId', verifyTokenMultimedia, soloGestionMultimedia, endpoint(async (req, res) => {
     const cabecera = getCabecera(req);
     const video = await enTransaccion(async (connection) => {
       const fila = await exigirVideo(idDeRuta(req.params.videoId), { conexion: connection });

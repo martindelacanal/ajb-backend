@@ -31,7 +31,9 @@ const {
   validarDatosPlaca,
 } = require("../services/turismo-placas");
 
+const { parametrosNumericos } = require("../security/parametros-ruta");
 const router = express.Router();
+parametrosNumericos(router, "id");
 
 // ── S3 ─────────────────────────────────────────────────────────────────────
 const s3SignedUrlExpiresConfigurado = Number(process.env.S3_SIGNED_URL_EXPIRES_SECONDS || "3600");
@@ -279,7 +281,7 @@ router.put("/admin/turismo/placas/orden", verifyToken, exigirAdministradorTurism
 // PUT /admin/turismo/placas/:id — edición (multipart, imagen opcional)
 // Los campos que no vienen conservan su valor.
 // ─────────────────────────────────────────────────────────────────────────────
-router.put("/admin/turismo/placas/:id(\\d+)", verifyToken, exigirAdministradorTurismo, manejarUploadPlaca, async (req, res) => {
+router.put("/admin/turismo/placas/:id", verifyToken, exigirAdministradorTurismo, manejarUploadPlaca, async (req, res) => {
   let connection;
   let keySubida = null;
   try {
@@ -345,7 +347,7 @@ router.put("/admin/turismo/placas/:id(\\d+)", verifyToken, exigirAdministradorTu
 // ─────────────────────────────────────────────────────────────────────────────
 // PATCH /admin/turismo/placas/:id/publicado — { publicado: boolean }
 // ─────────────────────────────────────────────────────────────────────────────
-router.patch("/admin/turismo/placas/:id(\\d+)/publicado", verifyToken, exigirAdministradorTurismo, async (req, res) => {
+router.patch("/admin/turismo/placas/:id/publicado", verifyToken, exigirAdministradorTurismo, async (req, res) => {
   try {
     const placaId = normalizarIdPositivo(req.params.id);
     if (!placaId) return res.status(400).json("ID inválido");
@@ -371,7 +373,7 @@ router.patch("/admin/turismo/placas/:id(\\d+)/publicado", verifyToken, exigirAdm
 // ─────────────────────────────────────────────────────────────────────────────
 // DELETE /admin/turismo/placas/:id — baja lógica (la imagen queda en S3)
 // ─────────────────────────────────────────────────────────────────────────────
-router.delete("/admin/turismo/placas/:id(\\d+)", verifyToken, exigirAdministradorTurismo, async (req, res) => {
+router.delete("/admin/turismo/placas/:id", verifyToken, exigirAdministradorTurismo, async (req, res) => {
   try {
     const placaId = normalizarIdPositivo(req.params.id);
     if (!placaId) return res.status(400).json("ID inválido");

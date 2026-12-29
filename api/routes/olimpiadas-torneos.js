@@ -42,7 +42,7 @@ module.exports = function registrarTorneos(router, helpers) {
     return { lugares, instancias, participantes, sedes, equipos, departamentales: await Promise.all(departamentales.map(async ({ logo_archivo, ...dep }) => ({ ...dep, logo_url: await firmarSeguro(logo_archivo) }))) };
   }
 
-  router.get('/olimpiadas/:id(\\d+)/competicion/catalogos', verificarAccesoCompeticion, endpoint(async (req, res) => res.json(await catalogos(req))));
+  router.get('/olimpiadas/:id/competicion/catalogos', verificarAccesoCompeticion, endpoint(async (req, res) => res.json(await catalogos(req))));
 
   for (const tipo of ['lugares', 'instancias']) {
     const tabla = tipo === 'lugares' ? 'olimpiada_lugar' : 'olimpiada_instancia';
@@ -78,10 +78,10 @@ module.exports = function registrarTorneos(router, helpers) {
       res.status(id ? 200 : 201).json({ success: true, id: nuevoId, message: 'Catálogo guardado' });
     };
     router.post(`/olimpiadas/competicion/${tipo}`, verificarAccesoCompeticion, endpoint(guardar));
-    router.put(`/olimpiadas/competicion/${tipo}/:catalogoId(\\d+)`, verificarAccesoCompeticion, endpoint(guardar));
+    router.put(`/olimpiadas/competicion/${tipo}/:catalogoId`, verificarAccesoCompeticion, endpoint(guardar));
   }
 
-  router.get('/olimpiadas/:id(\\d+)/torneos', verificarAccesoCompeticion, endpoint(async (req, res) => {
+  router.get('/olimpiadas/:id/torneos', verificarAccesoCompeticion, endpoint(async (req, res) => {
     const cabecera = getCabecera(req), olimpiadaId = idRuta(req.params.id);
     await cargarOlimpiada(db, olimpiadaId, cabecera);
     const asignadas = await exigirEdicionVoluntario({ db, cabecera, olimpiadaId });
@@ -134,9 +134,9 @@ module.exports = function registrarTorneos(router, helpers) {
     });
     res.status(id ? 200 : 201).json({ success: true, id: nuevoId, message: 'Torneo guardado' });
   };
-  router.post('/olimpiadas/:id(\\d+)/torneos', verificarAccesoCompeticion, endpoint(guardarTorneo));
-  router.put('/olimpiadas/torneos/:torneoId(\\d+)', verificarAccesoCompeticion, endpoint(guardarTorneo));
-  router.delete('/olimpiadas/torneos/:torneoId(\\d+)', verificarAccesoCompeticion, endpoint(async (req, res) => {
+  router.post('/olimpiadas/:id/torneos', verificarAccesoCompeticion, endpoint(guardarTorneo));
+  router.put('/olimpiadas/torneos/:torneoId', verificarAccesoCompeticion, endpoint(guardarTorneo));
+  router.delete('/olimpiadas/torneos/:torneoId', verificarAccesoCompeticion, endpoint(async (req, res) => {
     const cabecera = getCabecera(req); soloSuperior(cabecera);
     const id = idRuta(req.params.torneoId);
     const [[torneo]] = await db.query('SELECT * FROM olimpiada_torneo WHERE id = ? AND eliminado = 0', [id]);
@@ -151,7 +151,7 @@ module.exports = function registrarTorneos(router, helpers) {
     res.json({ success: true, message: 'Torneo eliminado' });
   }));
 
-  router.get('/olimpiadas/:id(\\d+)/posiciones', verificarAccesoCompeticion, endpoint(async (req, res) => {
+  router.get('/olimpiadas/:id/posiciones', verificarAccesoCompeticion, endpoint(async (req, res) => {
     const cabecera = getCabecera(req), olimpiadaId = idRuta(req.params.id);
     const olimpiada = await cargarOlimpiada(db, olimpiadaId, cabecera);
     const asignadas = await exigirEdicionVoluntario({ db, cabecera, olimpiadaId });
@@ -165,7 +165,7 @@ module.exports = function registrarTorneos(router, helpers) {
     res.json({ tabla: calcularPosiciones(partidos), criterio: criterioPosiciones(partidos) });
   }));
 
-  router.get('/olimpiadas/:id(\\d+)/competicion/historial', verificarAccesoCompeticion, endpoint(async (req, res) => {
+  router.get('/olimpiadas/:id/competicion/historial', verificarAccesoCompeticion, endpoint(async (req, res) => {
     const cabecera = getCabecera(req); soloGestion(cabecera);
     const olimpiadaId = idRuta(req.params.id), asignadas = await exigirEdicionVoluntario({ db, cabecera, olimpiadaId });
     await cargarOlimpiada(db, olimpiadaId, cabecera);

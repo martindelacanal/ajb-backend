@@ -55,7 +55,14 @@ const {
   SQL_ESTADOS_ACTIVOS,
 } = require("../services/olimpiadas-comun");
 
+const { parametrosNumericos } = require("../security/parametros-ruta");
 const router = express.Router();
+parametrosNumericos(router,
+  "sedeId", "canchaId", "id", "novedadId", "eventoId", "contactoId",
+  "seccionId", "enlaceId", "disciplinaId", "partidoId", "pruebaId", "medallaId",
+  "fotoId", "equipoId", "departamentalId", "usuarioId", "participanteId", "catalogoId",
+  "torneoId", "videoId", "numero",
+);
 const db = mysqlConnection.promise();
 
 const { verifyTokenMultimedia, soloGestionMultimedia } = require("./olimpiadas-prensa").registrarPrensa(router, {
@@ -553,7 +560,7 @@ function leerGanador(valor) {
 // ---------------------------------------------------------------------------
 // Portal
 // ---------------------------------------------------------------------------
-router.get("/olimpiadas/:id(\\d+)/portal", verifyToken, async (req, res) => {
+router.get("/olimpiadas/:id/portal", verifyToken, async (req, res) => {
   try {
     const cabecera = getCabecera(req);
     const olimpiadaId = idDeRuta(req.params.id);
@@ -702,7 +709,7 @@ async function notificarNovedad(connection, olimpiadaId, novedad) {
   );
 }
 
-router.get("/olimpiadas/:id(\\d+)/novedades", verifyToken, async (req, res) => {
+router.get("/olimpiadas/:id/novedades", verifyToken, async (req, res) => {
   try {
     const cabecera = getCabecera(req);
     const olimpiadaId = idDeRuta(req.params.id);
@@ -719,7 +726,7 @@ router.get("/olimpiadas/:id(\\d+)/novedades", verifyToken, async (req, res) => {
   }
 });
 
-router.post("/olimpiadas/:id(\\d+)/novedades", verifyToken, soloSuperior, manejarUploadOlimpiadas, async (req, res) => {
+router.post("/olimpiadas/:id/novedades", verifyToken, soloSuperior, manejarUploadOlimpiadas, async (req, res) => {
   const cabecera = exigirSuperior(req, res);
   if (!cabecera) return;
   const subidas = [];
@@ -772,7 +779,7 @@ router.post("/olimpiadas/:id(\\d+)/novedades", verifyToken, soloSuperior, maneja
   }
 });
 
-router.put("/olimpiadas/novedades/:novedadId(\\d+)", verifyToken, soloSuperior, manejarUploadOlimpiadas, async (req, res) => {
+router.put("/olimpiadas/novedades/:novedadId", verifyToken, soloSuperior, manejarUploadOlimpiadas, async (req, res) => {
   const cabecera = exigirSuperior(req, res);
   if (!cabecera) return;
   const subidas = [];
@@ -816,7 +823,7 @@ router.put("/olimpiadas/novedades/:novedadId(\\d+)", verifyToken, soloSuperior, 
   }
 });
 
-router.delete("/olimpiadas/novedades/:novedadId(\\d+)", verifyToken, async (req, res) => {
+router.delete("/olimpiadas/novedades/:novedadId", verifyToken, async (req, res) => {
   const cabecera = exigirSuperior(req, res);
   if (!cabecera) return;
   try {
@@ -839,7 +846,7 @@ router.delete("/olimpiadas/novedades/:novedadId(\\d+)", verifyToken, async (req,
   }
 });
 
-router.post("/olimpiadas/novedades/:novedadId(\\d+)/notificar", verifyToken, async (req, res) => {
+router.post("/olimpiadas/novedades/:novedadId/notificar", verifyToken, async (req, res) => {
   const cabecera = exigirSuperior(req, res);
   if (!cabecera) return;
   try {
@@ -913,7 +920,7 @@ function leerEvento(body, base) {
   };
 }
 
-router.get("/olimpiadas/:id(\\d+)/eventos", verifyToken, async (req, res) => {
+router.get("/olimpiadas/:id/eventos", verifyToken, async (req, res) => {
   try {
     const cabecera = getCabecera(req);
     const olimpiadaId = idDeRuta(req.params.id);
@@ -937,7 +944,7 @@ router.get("/olimpiadas/:id(\\d+)/eventos", verifyToken, async (req, res) => {
   }
 });
 
-router.post("/olimpiadas/:id(\\d+)/eventos", verifyToken, soloSuperior, manejarUploadOlimpiadas, async (req, res) => {
+router.post("/olimpiadas/:id/eventos", verifyToken, soloSuperior, manejarUploadOlimpiadas, async (req, res) => {
   const cabecera = exigirSuperior(req, res);
   if (!cabecera) return;
   const subidas = [];
@@ -975,7 +982,7 @@ router.post("/olimpiadas/:id(\\d+)/eventos", verifyToken, soloSuperior, manejarU
   }
 });
 
-router.post("/olimpiadas/:id(\\d+)/eventos/importar", verifyToken, async (req, res) => {
+router.post("/olimpiadas/:id/eventos/importar", verifyToken, async (req, res) => {
   const cabecera = exigirSuperior(req, res);
   if (!cabecera) return;
   try {
@@ -1025,7 +1032,7 @@ router.post("/olimpiadas/:id(\\d+)/eventos/importar", verifyToken, async (req, r
   }
 });
 
-router.put("/olimpiadas/eventos/:eventoId(\\d+)", verifyToken, soloSuperior, manejarUploadOlimpiadas, async (req, res) => {
+router.put("/olimpiadas/eventos/:eventoId", verifyToken, soloSuperior, manejarUploadOlimpiadas, async (req, res) => {
   const cabecera = exigirSuperior(req, res);
   if (!cabecera) return;
   const subidas = [];
@@ -1070,7 +1077,7 @@ router.put("/olimpiadas/eventos/:eventoId(\\d+)", verifyToken, soloSuperior, man
   }
 });
 
-router.delete("/olimpiadas/eventos/:eventoId(\\d+)", verifyToken, async (req, res) => {
+router.delete("/olimpiadas/eventos/:eventoId", verifyToken, async (req, res) => {
   const cabecera = exigirSuperior(req, res);
   if (!cabecera) return;
   try {
@@ -1166,7 +1173,7 @@ async function listarSedes(conexion, olimpiadaId) {
   }));
 }
 
-router.get("/olimpiadas/:id(\\d+)/sedes", verifyToken, async (req, res) => {
+router.get("/olimpiadas/:id/sedes", verifyToken, async (req, res) => {
   try {
     const cabecera = getCabecera(req);
     const olimpiadaId = idDeRuta(req.params.id);
@@ -1177,7 +1184,7 @@ router.get("/olimpiadas/:id(\\d+)/sedes", verifyToken, async (req, res) => {
   }
 });
 
-router.post("/olimpiadas/:id(\\d+)/sedes", verifyToken, async (req, res) => {
+router.post("/olimpiadas/:id/sedes", verifyToken, async (req, res) => {
   const cabecera = exigirSuperior(req, res);
   if (!cabecera) return;
   try {
@@ -1209,7 +1216,7 @@ router.post("/olimpiadas/:id(\\d+)/sedes", verifyToken, async (req, res) => {
   }
 });
 
-router.put("/olimpiadas/sedes/:sedeId(\\d+)", verifyToken, async (req, res) => {
+router.put("/olimpiadas/sedes/:sedeId", verifyToken, async (req, res) => {
   const cabecera = exigirSuperior(req, res);
   if (!cabecera) return;
   try {
@@ -1252,7 +1259,7 @@ router.put("/olimpiadas/sedes/:sedeId(\\d+)", verifyToken, async (req, res) => {
   }
 });
 
-router.delete("/olimpiadas/sedes/:sedeId(\\d+)", verifyToken, async (req, res) => {
+router.delete("/olimpiadas/sedes/:sedeId", verifyToken, async (req, res) => {
   const cabecera = exigirSuperior(req, res);
   if (!cabecera) return;
   try {
@@ -1296,7 +1303,7 @@ function leerContacto(body, base) {
   return datos;
 }
 
-router.get("/olimpiadas/:id(\\d+)/contactos", verifyToken, async (req, res) => {
+router.get("/olimpiadas/:id/contactos", verifyToken, async (req, res) => {
   try {
     const cabecera = getCabecera(req);
     const olimpiadaId = idDeRuta(req.params.id);
@@ -1313,7 +1320,7 @@ router.get("/olimpiadas/:id(\\d+)/contactos", verifyToken, async (req, res) => {
   }
 });
 
-router.post("/olimpiadas/:id(\\d+)/contactos", verifyToken, async (req, res) => {
+router.post("/olimpiadas/:id/contactos", verifyToken, async (req, res) => {
   const cabecera = exigirSuperior(req, res);
   if (!cabecera) return;
   try {
@@ -1340,7 +1347,7 @@ router.post("/olimpiadas/:id(\\d+)/contactos", verifyToken, async (req, res) => 
   }
 });
 
-router.put("/olimpiadas/contactos/:contactoId(\\d+)", verifyToken, async (req, res) => {
+router.put("/olimpiadas/contactos/:contactoId", verifyToken, async (req, res) => {
   const cabecera = exigirSuperior(req, res);
   if (!cabecera) return;
   try {
@@ -1367,7 +1374,7 @@ router.put("/olimpiadas/contactos/:contactoId(\\d+)", verifyToken, async (req, r
   }
 });
 
-router.delete("/olimpiadas/contactos/:contactoId(\\d+)", verifyToken, async (req, res) => {
+router.delete("/olimpiadas/contactos/:contactoId", verifyToken, async (req, res) => {
   const cabecera = exigirSuperior(req, res);
   if (!cabecera) return;
   try {
@@ -1410,7 +1417,7 @@ router.get("/olimpiadas/secciones/plantillas", verifyToken, (req, res) => {
   return res.status(200).json(SECCIONES_INICIALES.map((seccion) => ({ ...seccion })));
 });
 
-router.get("/olimpiadas/:id(\\d+)/secciones", verifyToken, async (req, res) => {
+router.get("/olimpiadas/:id/secciones", verifyToken, async (req, res) => {
   try {
     const cabecera = getCabecera(req);
     const olimpiadaId = idDeRuta(req.params.id);
@@ -1436,7 +1443,7 @@ router.get("/olimpiadas/:id(\\d+)/secciones", verifyToken, async (req, res) => {
   }
 });
 
-router.post("/olimpiadas/:id(\\d+)/secciones", verifyToken, async (req, res) => {
+router.post("/olimpiadas/:id/secciones", verifyToken, async (req, res) => {
   const cabecera = exigirSuperior(req, res);
   if (!cabecera) return;
   try {
@@ -1463,7 +1470,7 @@ router.post("/olimpiadas/:id(\\d+)/secciones", verifyToken, async (req, res) => 
   }
 });
 
-router.put("/olimpiadas/secciones/:seccionId(\\d+)", verifyToken, async (req, res) => {
+router.put("/olimpiadas/secciones/:seccionId", verifyToken, async (req, res) => {
   const cabecera = exigirSuperior(req, res);
   if (!cabecera) return;
   try {
@@ -1490,7 +1497,7 @@ router.put("/olimpiadas/secciones/:seccionId(\\d+)", verifyToken, async (req, re
   }
 });
 
-router.delete("/olimpiadas/secciones/:seccionId(\\d+)", verifyToken, async (req, res) => {
+router.delete("/olimpiadas/secciones/:seccionId", verifyToken, async (req, res) => {
   const cabecera = exigirSuperior(req, res);
   if (!cabecera) return;
   try {
@@ -1525,7 +1532,7 @@ function leerEnlace(body, base) {
   };
 }
 
-router.get("/olimpiadas/:id(\\d+)/enlaces", verifyToken, async (req, res) => {
+router.get("/olimpiadas/:id/enlaces", verifyToken, async (req, res) => {
   try {
     const cabecera = getCabecera(req);
     const olimpiadaId = idDeRuta(req.params.id);
@@ -1542,7 +1549,7 @@ router.get("/olimpiadas/:id(\\d+)/enlaces", verifyToken, async (req, res) => {
   }
 });
 
-router.post("/olimpiadas/:id(\\d+)/enlaces", verifyToken, async (req, res) => {
+router.post("/olimpiadas/:id/enlaces", verifyToken, async (req, res) => {
   const cabecera = exigirSuperior(req, res);
   if (!cabecera) return;
   try {
@@ -1569,7 +1576,7 @@ router.post("/olimpiadas/:id(\\d+)/enlaces", verifyToken, async (req, res) => {
   }
 });
 
-router.put("/olimpiadas/enlaces/:enlaceId(\\d+)", verifyToken, async (req, res) => {
+router.put("/olimpiadas/enlaces/:enlaceId", verifyToken, async (req, res) => {
   const cabecera = exigirSuperior(req, res);
   if (!cabecera) return;
   try {
@@ -1596,7 +1603,7 @@ router.put("/olimpiadas/enlaces/:enlaceId(\\d+)", verifyToken, async (req, res) 
   }
 });
 
-router.delete("/olimpiadas/enlaces/:enlaceId(\\d+)", verifyToken, async (req, res) => {
+router.delete("/olimpiadas/enlaces/:enlaceId", verifyToken, async (req, res) => {
   const cabecera = exigirSuperior(req, res);
   if (!cabecera) return;
   try {
@@ -1772,7 +1779,7 @@ function puedeVerPosiciones(cabecera, olimpiada) {
   return esSuperior(cabecera) || esVoluntario(cabecera) || Number(olimpiada.posiciones_publicas) === 1;
 }
 
-router.get("/olimpiadas/:id(\\d+)/fixture", verificarAccesoCompeticion, async (req, res) => {
+router.get("/olimpiadas/:id/fixture", verificarAccesoCompeticion, async (req, res) => {
   try {
     const cabecera = getCabecera(req);
     const olimpiadaId = idDeRuta(req.params.id);
@@ -1813,7 +1820,7 @@ router.get("/olimpiadas/:id(\\d+)/fixture", verificarAccesoCompeticion, async (r
   }
 });
 
-router.put("/olimpiadas/:id(\\d+)/disciplinas/:disciplinaId(\\d+)/info", verifyToken, async (req, res) => {
+router.put("/olimpiadas/:id/disciplinas/:disciplinaId/info", verifyToken, async (req, res) => {
   const cabecera = exigirSuperior(req, res);
   if (!cabecera) return;
   try {
@@ -1891,7 +1898,7 @@ async function leerFormatoCompetencia(conexion, olimpiadaId, disciplinaId, body,
 }
 
 // Reglamento de la disciplina como archivo PDF (además del texto de la ficha).
-router.post("/olimpiadas/:id(\\d+)/disciplinas/:disciplinaId(\\d+)/reglamento-archivo", verifyToken, soloSuperior, manejarUploadOlimpiadas, async (req, res) => {
+router.post("/olimpiadas/:id/disciplinas/:disciplinaId/reglamento-archivo", verifyToken, soloSuperior, manejarUploadOlimpiadas, async (req, res) => {
   const cabecera = exigirSuperior(req, res);
   if (!cabecera) return;
   try {
@@ -1926,7 +1933,7 @@ router.post("/olimpiadas/:id(\\d+)/disciplinas/:disciplinaId(\\d+)/reglamento-ar
   }
 });
 
-router.delete("/olimpiadas/:id(\\d+)/disciplinas/:disciplinaId(\\d+)/reglamento-archivo", verifyToken, async (req, res) => {
+router.delete("/olimpiadas/:id/disciplinas/:disciplinaId/reglamento-archivo", verifyToken, async (req, res) => {
   const cabecera = exigirSuperior(req, res);
   if (!cabecera) return;
   try {
@@ -2426,7 +2433,7 @@ async function prepararVinculacionPorNombre(conexion, olimpiadaId, disciplinaId)
   };
 }
 
-router.post("/olimpiadas/:id(\\d+)/partidos", verificarAccesoCompeticion, soloAdministracionFixture, async (req, res) => {
+router.post("/olimpiadas/:id/partidos", verificarAccesoCompeticion, soloAdministracionFixture, async (req, res) => {
   const cabecera = getCabecera(req);
   try {
     const olimpiadaId = idDeRuta(req.params.id);
@@ -2463,7 +2470,7 @@ router.post("/olimpiadas/:id(\\d+)/partidos", verificarAccesoCompeticion, soloAd
   }
 });
 
-router.post("/olimpiadas/:id(\\d+)/partidos/importar", verificarAccesoCompeticion, soloAdministracionFixture, async (req, res) => {
+router.post("/olimpiadas/:id/partidos/importar", verificarAccesoCompeticion, soloAdministracionFixture, async (req, res) => {
   const cabecera = getCabecera(req);
   try {
     const olimpiadaId = idDeRuta(req.params.id);
@@ -2525,7 +2532,7 @@ router.post("/olimpiadas/:id(\\d+)/partidos/importar", verificarAccesoCompeticio
   }
 });
 
-router.put("/olimpiadas/partidos/:partidoId(\\d+)", verificarAccesoCompeticion, async (req, res) => {
+router.put("/olimpiadas/partidos/:partidoId", verificarAccesoCompeticion, async (req, res) => {
   const cabecera = getCabecera(req);
   try {
     const partidoId = idDeRuta(req.params.partidoId);
@@ -2579,7 +2586,7 @@ const MENSAJE_RESULTADO = {
 
 const CAMPOS_RESULTADO = ['estado', 'resultado1', 'resultado2', 'sets', 'cuartos', 'penales', 'ganador', 'motivo_resultado'];
 
-router.put("/olimpiadas/partidos/:partidoId(\\d+)/resultado", verificarAccesoCompeticion, async (req, res) => {
+router.put("/olimpiadas/partidos/:partidoId/resultado", verificarAccesoCompeticion, async (req, res) => {
   const cabecera = getCabecera(req);
   try {
     const partidoId = idDeRuta(req.params.partidoId);
@@ -2644,7 +2651,7 @@ router.put("/olimpiadas/partidos/:partidoId(\\d+)/resultado", verificarAccesoCom
   }
 });
 
-router.delete("/olimpiadas/partidos/:partidoId(\\d+)", verificarAccesoCompeticion, soloAdministracionFixture, async (req, res) => {
+router.delete("/olimpiadas/partidos/:partidoId", verificarAccesoCompeticion, soloAdministracionFixture, async (req, res) => {
   const cabecera = getCabecera(req);
   try {
     const partidoId = idDeRuta(req.params.partidoId);
@@ -2700,7 +2707,7 @@ async function armarEnVivo(conexion, olimpiadaId, { condicionExtra = null, param
   };
 }
 
-router.get("/olimpiadas/:id(\\d+)/en-vivo", verificarAccesoCompeticion, async (req, res) => {
+router.get("/olimpiadas/:id/en-vivo", verificarAccesoCompeticion, async (req, res) => {
   try {
     const cabecera = getCabecera(req);
     const olimpiadaId = idDeRuta(req.params.id);
@@ -2888,7 +2895,7 @@ function puedeVerMedallero(cabecera, olimpiada) {
   return (cabecera && esSuperior(cabecera)) || Number(olimpiada.medallero_publicado) === 1;
 }
 
-router.get("/olimpiadas/:id(\\d+)/medallero", verifyToken, async (req, res) => {
+router.get("/olimpiadas/:id/medallero", verifyToken, async (req, res) => {
   try {
     const cabecera = getCabecera(req);
     const olimpiadaId = idDeRuta(req.params.id);
@@ -2919,7 +2926,7 @@ function leerPuestosPuntos(body, olimpiada) {
 }
 
 // Literal antes que /medallero/:disciplinaId
-router.put("/olimpiadas/:id(\\d+)/medallero/puntos", verifyToken, async (req, res) => {
+router.put("/olimpiadas/:id/medallero/puntos", verifyToken, async (req, res) => {
   const cabecera = exigirSuperior(req, res);
   if (!cabecera) return;
   try {
@@ -2956,8 +2963,8 @@ router.put("/olimpiadas/:id(\\d+)/medallero/puntos", verifyToken, async (req, re
   }
 });
 
-const RUTA_MEDALLERO_DISCIPLINA = "/olimpiadas/:id(\\d+)/medallero/:disciplinaId(\\d+)";
-const RUTA_MEDALLERO_CATEGORIA = `${RUTA_MEDALLERO_DISCIPLINA}/pruebas/:pruebaId(\\d+)`;
+const RUTA_MEDALLERO_DISCIPLINA = "/olimpiadas/:id/medallero/:disciplinaId";
+const RUTA_MEDALLERO_CATEGORIA = `${RUTA_MEDALLERO_DISCIPLINA}/pruebas/:pruebaId`;
 
 async function cargarCategoriaMedallero(connection, olimpiadaId, disciplinaId, pruebaId) {
   const [[categoria]] = await connection.query(
@@ -3114,7 +3121,7 @@ router.put(RUTA_MEDALLERO_DISCIPLINA, verifyToken, guardarMedalleroManual);
 router.put(RUTA_MEDALLERO_CATEGORIA, verifyToken, guardarMedalleroManual);
 
 // Ajuste manual de los puntos que una medalla le suma a una departamental (null = volver al cálculo).
-router.put("/olimpiadas/medallas/:medallaId(\\d+)/puntos", verifyToken, async (req, res) => {
+router.put("/olimpiadas/medallas/:medallaId/puntos", verifyToken, async (req, res) => {
   const cabecera = exigirSuperior(req, res);
   if (!cabecera) return;
   try {
@@ -3153,7 +3160,7 @@ router.put("/olimpiadas/medallas/:medallaId(\\d+)/puntos", verifyToken, async (r
 });
 
 // Qué se publica y cómo se reparten los puntos: lo decide la administración provincial.
-router.put("/olimpiadas/:id(\\d+)/competicion/ajustes", verifyToken, async (req, res) => {
+router.put("/olimpiadas/:id/competicion/ajustes", verifyToken, async (req, res) => {
   const cabecera = exigirSuperior(req, res);
   if (!cabecera) return;
   try {
@@ -3319,7 +3326,7 @@ async function procesarLoteFotos(
   return { fotos, errores, nuevas };
 }
 
-router.get("/olimpiadas/:id(\\d+)/fotos", verifyTokenMultimedia, async (req, res) => {
+router.get("/olimpiadas/:id/fotos", verifyTokenMultimedia, async (req, res) => {
   try {
     const cabecera = getCabecera(req);
     const olimpiadaId = idDeRuta(req.params.id);
@@ -3330,7 +3337,7 @@ router.get("/olimpiadas/:id(\\d+)/fotos", verifyTokenMultimedia, async (req, res
   }
 });
 
-router.get("/olimpiadas/:id(\\d+)/fotos/partidos", verifyTokenMultimedia, soloGestionMultimedia, async (req, res) => {
+router.get("/olimpiadas/:id/fotos/partidos", verifyTokenMultimedia, soloGestionMultimedia, async (req, res) => {
   try {
     const olimpiadaId = idDeRuta(req.params.id);
     await cargarOlimpiada(db, olimpiadaId, getCabecera(req));
@@ -3338,7 +3345,7 @@ router.get("/olimpiadas/:id(\\d+)/fotos/partidos", verifyTokenMultimedia, soloGe
   } catch (error) { responderError(res, error, "No se pudieron cargar los partidos de la galería"); }
 });
 
-router.post("/olimpiadas/:id(\\d+)/drive/listar", verifyTokenMultimedia, soloGestionMultimedia, async (req, res) => {
+router.post("/olimpiadas/:id/drive/listar", verifyTokenMultimedia, soloGestionMultimedia, async (req, res) => {
   try {
     await cargarOlimpiada(db, idDeRuta(req.params.id), getCabecera(req));
     const { archivos, carpetas_sin_acceso } = await drive.listarCarpeta(req.body?.url, { revisarPermisos: true });
@@ -3407,9 +3414,9 @@ async function recibirFotos(req, res, desdeDrive) {
   }
 }
 
-router.post("/olimpiadas/:id(\\d+)/fotos", verifyTokenMultimedia, soloGestionMultimedia, manejarUploadFotos,
+router.post("/olimpiadas/:id/fotos", verifyTokenMultimedia, soloGestionMultimedia, manejarUploadFotos,
   (req, res) => recibirFotos(req, res, false));
-router.post("/olimpiadas/:id(\\d+)/drive/foto", verifyTokenMultimedia, soloGestionMultimedia,
+router.post("/olimpiadas/:id/drive/foto", verifyTokenMultimedia, soloGestionMultimedia,
   (req, res) => recibirFotos(req, res, true));
 
 // Literal antes que /olimpiadas/fotos/:fotoId
@@ -3488,7 +3495,7 @@ router.post("/olimpiadas/fotos/eliminar-lote", verifyTokenMultimedia, soloGestio
   }
 });
 
-router.put("/olimpiadas/fotos/:fotoId(\\d+)", verifyTokenMultimedia, soloGestionMultimedia, async (req, res) => {
+router.put("/olimpiadas/fotos/:fotoId", verifyTokenMultimedia, soloGestionMultimedia, async (req, res) => {
   const cabecera = getCabecera(req);
   try {
     const fotoId = idDeRuta(req.params.fotoId);
@@ -3524,7 +3531,7 @@ router.put("/olimpiadas/fotos/:fotoId(\\d+)", verifyTokenMultimedia, soloGestion
   }
 });
 
-router.delete("/olimpiadas/fotos/:fotoId(\\d+)", verifyTokenMultimedia, soloGestionMultimedia, async (req, res) => {
+router.delete("/olimpiadas/fotos/:fotoId", verifyTokenMultimedia, soloGestionMultimedia, async (req, res) => {
   const cabecera = getCabecera(req);
   try {
     const fotoId = idDeRuta(req.params.fotoId);

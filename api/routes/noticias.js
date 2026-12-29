@@ -1,5 +1,7 @@
 const express = require("express");
+const { parametrosNumericos } = require("../security/parametros-ruta");
 const router = express.Router();
+parametrosNumericos(router, "id");
 const mysqlConnection = require("../connection/connection");
 const { enviarJsonPublico } = require("../services/json-publico");
 const jwt = require("jsonwebtoken");
@@ -1087,7 +1089,7 @@ router.get("/noticias/publicas/filtros", async (req, res) => {
   }
 });
 
-router.get("/noticias/publicas/:id(\\d+)", async (req, res) => {
+router.get("/noticias/publicas/:id", async (req, res) => {
   try {
     const noticiaId = normalizarIdPositivo(req.params.id);
     if (!noticiaId) return res.status(400).json("ID inválido");
@@ -1251,7 +1253,7 @@ router.get("/noticias/departamental/resumen", verifyToken, async (req, res) => {
   }
 });
 
-router.get("/noticias/departamental/:id(\\d+)", verifyToken, async (req, res) => {
+router.get("/noticias/departamental/:id", verifyToken, async (req, res) => {
   try {
     const cabecera = cabeceraDelPortal(req, res);
     if (!cabecera) return;
@@ -1403,7 +1405,7 @@ router.get("/admin/noticias/apoyos", verifyToken, async (req, res) => {
   }
 });
 
-router.get("/admin/noticias/:id(\\d+)", verifyToken, async (req, res) => {
+router.get("/admin/noticias/:id", verifyToken, async (req, res) => {
   try {
     const cabecera = getCabecera(req);
     if (!puedeGestionarNoticias(cabecera)) return res.status(401).json("No autorizado");
@@ -1549,7 +1551,7 @@ router.post("/admin/noticias", verifyToken, manejarUploadNoticia, async (req, re
   }
 });
 
-router.put("/admin/noticias/:id(\\d+)", verifyToken, manejarUploadNoticia, async (req, res) => {
+router.put("/admin/noticias/:id", verifyToken, manejarUploadNoticia, async (req, res) => {
   let connection;
   let transaccionIniciada = false;
   let lockDestacadasAdquirido = false;
@@ -1765,7 +1767,7 @@ router.put("/admin/noticias/:id(\\d+)", verifyToken, manejarUploadNoticia, async
 });
 
 // Acciones rápidas del listado: destacar y cambiar estado sin pasar por el editor.
-router.put("/admin/noticias/:id(\\d+)/flags", verifyToken, async (req, res) => {
+router.put("/admin/noticias/:id/flags", verifyToken, async (req, res) => {
   let connection;
   let transaccionIniciada = false;
   let lockDestacadasAdquirido = false;
@@ -1858,7 +1860,7 @@ router.put("/admin/noticias/:id(\\d+)/flags", verifyToken, async (req, res) => {
   }
 });
 
-router.delete("/admin/noticias/:id(\\d+)", verifyToken, async (req, res) => {
+router.delete("/admin/noticias/:id", verifyToken, async (req, res) => {
   try {
     const cabecera = getCabecera(req);
     if (!puedeGestionarNoticias(cabecera)) return res.status(401).json("No autorizado");

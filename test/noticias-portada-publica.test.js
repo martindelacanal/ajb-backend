@@ -50,11 +50,11 @@ function obtenerHandlerFinal(metodo, ruta) {
 
 const getPublicas = obtenerHandlerFinal("get", "/noticias/publicas");
 const getPortada = obtenerHandlerFinal("get", "/noticias/publicas/portada");
-const getDetalle = obtenerHandlerFinal("get", "/noticias/publicas/:id(\\d+)");
+const getDetalle = obtenerHandlerFinal("get", "/noticias/publicas/:id");
 const getPortal = obtenerHandlerFinal("get", "/noticias/departamental");
 const postNoticia = obtenerHandlerFinal("post", "/admin/noticias");
-const putNoticia = obtenerHandlerFinal("put", "/admin/noticias/:id(\\d+)");
-const putFlags = obtenerHandlerFinal("put", "/admin/noticias/:id(\\d+)/flags");
+const putNoticia = obtenerHandlerFinal("put", "/admin/noticias/:id");
+const putFlags = obtenerHandlerFinal("put", "/admin/noticias/:id/flags");
 
 const ADMIN = Object.freeze({ id: 1, rol: "admin" });
 const AFILIADO = Object.freeze({ id: 2, rol: "afiliado", departamental_id: 1 });

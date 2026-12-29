@@ -64,14 +64,14 @@ function obtenerHandlerFinal(metodo, ruta) {
 
 const getPortal = obtenerHandlerFinal("get", "/noticias/departamental");
 const getResumen = obtenerHandlerFinal("get", "/noticias/departamental/resumen");
-const getNoticiaPortal = obtenerHandlerFinal("get", "/noticias/departamental/:id(\\d+)");
+const getNoticiaPortal = obtenerHandlerFinal("get", "/noticias/departamental/:id");
 const getAdminListado = obtenerHandlerFinal("get", "/admin/noticias");
-const getAdminNoticia = obtenerHandlerFinal("get", "/admin/noticias/:id(\\d+)");
+const getAdminNoticia = obtenerHandlerFinal("get", "/admin/noticias/:id");
 const getPublicas = obtenerHandlerFinal("get", "/noticias/publicas");
 const getFiltrosPublicos = obtenerHandlerFinal("get", "/noticias/publicas/filtros");
-const getNoticiaPublica = obtenerHandlerFinal("get", "/noticias/publicas/:id(\\d+)");
+const getNoticiaPublica = obtenerHandlerFinal("get", "/noticias/publicas/:id");
 const postNoticia = obtenerHandlerFinal("post", "/admin/noticias");
-const putNoticia = obtenerHandlerFinal("put", "/admin/noticias/:id(\\d+)");
+const putNoticia = obtenerHandlerFinal("put", "/admin/noticias/:id");
 
 const AFILIADO_LA_PLATA = Object.freeze({ id: 2, rol: "afiliado", departamental_id: 1 });
 const AFILIADO_SIN_DEPARTAMENTAL = Object.freeze({ id: 40, rol: "afiliado", departamental_id: null });

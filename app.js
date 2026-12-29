@@ -28,6 +28,8 @@ const corsOptions = {
 };
 
 app.disable('x-powered-by');
+// Mantener los filtros anidados que aceptaba Express 4.
+app.set('query parser', 'extended');
 app.set('trust proxy', process.env.TRUST_PROXY || 'loopback');
 
 app.use(crearCabecerasHttp());
@@ -48,6 +50,13 @@ app.use(bodyParser.urlencoded({
   parameterLimit: 2000,
 }));
 app.use(bodyParser.json({ limit: process.env.REQUEST_JSON_LIMIT || '2mb' }));
+
+// body-parser 2 deja el cuerpo sin definir si ningún parser lo procesa.
+// Mantener el contrato de los handlers que leen campos de un formulario vacío.
+app.use((req, _res, next) => {
+  req.body ??= {};
+  next();
+});
 
 const intentosLogin = new Map();
 const VENTANA_LOGIN_MS = 15 * 60 * 1000;

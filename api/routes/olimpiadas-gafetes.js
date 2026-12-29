@@ -3,7 +3,9 @@ const mysqlConnection = require('../connection/connection');
 const { generarGafetes, leerCodigoGafete } = require('../services/olimpiadas-gafetes');
 const { urlAplicacion } = require('../services/correo');
 const { verifyToken, getCabecera, esStaff, esSuperior, puedeVerInscripcion, normalizarIdPositivo, getObjectBufferFromS3, registrarHistorial, responderError } = require('../services/olimpiadas-comun');
+const { parametrosNumericos } = require("../security/parametros-ruta");
 const router = express.Router();
+parametrosNumericos(router, "id");
 const SELECT_GAFETE = `SELECT i.id, i.usuario_id, i.olimpiada_id, i.departamental_id, i.estado,
   COALESCE(i.foto_archivo,u.foto_archivo) AS foto_archivo, u.nombre AS afiliado_nombre, u.apellido AS afiliado_apellido,
   d.nombre AS departamental_nombre, t.nombre AS categoria_nombre, o.nombre AS olimpiada_nombre,
@@ -30,7 +32,7 @@ async function enviarPdf(db, res, registros, cabecera) {
   return res.send(buffer);
 }
 
-router.get('/olimpiadas/inscripciones/:id(\\d+)/gafete.pdf', verifyToken, async (req, res) => {
+router.get('/olimpiadas/inscripciones/:id/gafete.pdf', verifyToken, async (req, res) => {
   try {
     const db = mysqlConnection.promise(), cabecera = getCabecera(req);
     const [rows] = await db.query(`${SELECT_GAFETE} AND i.id=?`, [req.params.id]);
@@ -41,7 +43,7 @@ router.get('/olimpiadas/inscripciones/:id(\\d+)/gafete.pdf', verifyToken, async 
   } catch (error) { responderError(res, error, 'No se pudo generar el gafete'); }
 });
 
-router.get('/olimpiadas/:id(\\d+)/gafetes.pdf', verifyToken, async (req, res) => {
+router.get('/olimpiadas/:id/gafetes.pdf', verifyToken, async (req, res) => {
   try {
     const cabecera = getCabecera(req);
     if (!esStaff(cabecera)) return res.status(403).json('Sólo el equipo responsable puede imprimir un lote');

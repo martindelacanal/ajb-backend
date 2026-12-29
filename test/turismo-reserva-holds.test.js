@@ -349,7 +349,7 @@ test("dos adquisiciones concurrentes del mismo recurso dejan un solo ganador", a
 test("las rutas exigen y consumen el hold en la misma transacción de alta", () => {
   const source = fs.readFileSync(path.join(__dirname, "..", "api", "routes", "user.js"), "utf8");
   assert.match(source, /router\.post\("\/turismo\/reserva-holds"/);
-  assert.match(source, /router\.get\("\/turismo\/reserva-holds\/:id\?"/);
+  assert.match(source, /router\.get\(\["\/turismo\/reserva-holds",\s*"\/turismo\/reserva-holds\/:id"\],\s*verifyToken/);
   assert.match(source, /router\.delete\("\/turismo\/reserva-holds\/:id"/);
   assert.match(source, /router\.post\("\/turismo\/reserva-holds\/:id\/latido"/);
   assert.match(source, /soportaLatido: req\.body\.soporta_latido === true/);

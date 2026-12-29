@@ -57,7 +57,7 @@ function registrarPrensa(router, { db, soloSuperior, cargarOlimpiada, idDeRuta, 
     res.set("Cache-Control", "no-store").json(ediciones);
   }));
 
-  router.get("/olimpiadas/:id(\\d+)/fotos/contexto", verifyTokenMultimedia, soloGestionMultimedia, manejar(async (req, res) => {
+  router.get("/olimpiadas/:id/fotos/contexto", verifyTokenMultimedia, soloGestionMultimedia, manejar(async (req, res) => {
     const id = idDeRuta(req.params.id);
     const [[edicion]] = await db.query(`SELECT ${EDICION}, o.drive_publico_url FROM olimpiada o WHERE o.id = ? AND o.eliminado = 0`, [id]);
     if (!edicion) throw crearErrorHttp("La edición no existe", 404);
@@ -67,7 +67,7 @@ function registrarPrensa(router, { db, soloSuperior, cargarOlimpiada, idDeRuta, 
     res.set("Cache-Control", "no-store").json({ ...edicion, disciplinas, departamentales });
   }));
 
-  router.put("/olimpiadas/:id(\\d+)/fotos/drive-publico", verifyTokenMultimedia, soloGestionMultimedia, manejar(async (req, res) => {
+  router.put("/olimpiadas/:id/fotos/drive-publico", verifyTokenMultimedia, soloGestionMultimedia, manejar(async (req, res) => {
     const id = idDeRuta(req.params.id);
     const cabecera = getCabecera(req);
     const valor = req.body?.drive_publico_url;
@@ -91,7 +91,7 @@ function registrarPrensa(router, { db, soloSuperior, cargarOlimpiada, idDeRuta, 
     res.json({ drive_publico_url: enlace });
   }));
 
-  const ruta = "/olimpiadas/:id(\\d+)/prensa";
+  const ruta = "/olimpiadas/:id/prensa";
   router.get(ruta, verifyToken, soloSuperior, manejar(async (req, res) => {
     const id = idDeRuta(req.params.id);
     await cargarOlimpiada(db, id, getCabecera(req));
@@ -101,7 +101,7 @@ function registrarPrensa(router, { db, soloSuperior, cargarOlimpiada, idDeRuta, 
       ORDER BY u.apellido, u.nombre, u.id`, [id]);
     res.set("Cache-Control", "no-store").json(cuentas);
   }));
-  router.put(ruta + "/:usuarioId(\\d+)", verifyToken, soloSuperior, manejar(async (req, res) => {
+  router.put(ruta + "/:usuarioId", verifyToken, soloSuperior, manejar(async (req, res) => {
     const id = idDeRuta(req.params.id);
     await cargarOlimpiada(db, id, getCabecera(req));
     const usuarioId = idDeRuta(req.params.usuarioId);
@@ -112,7 +112,7 @@ function registrarPrensa(router, { db, soloSuperior, cargarOlimpiada, idDeRuta, 
       ON DUPLICATE KEY UPDATE usuario_id = VALUES(usuario_id)`, [id, usuarioId]);
     res.status(204).end();
   }));
-  router.delete(ruta + "/:usuarioId(\\d+)", verifyToken, soloSuperior, manejar(async (req, res) => {
+  router.delete(ruta + "/:usuarioId", verifyToken, soloSuperior, manejar(async (req, res) => {
     await db.query("DELETE FROM olimpiada_prensa WHERE olimpiada_id = ? AND usuario_id = ?",
       [idDeRuta(req.params.id), idDeRuta(req.params.usuarioId)]);
     res.status(204).end();

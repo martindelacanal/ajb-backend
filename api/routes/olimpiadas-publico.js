@@ -8,7 +8,9 @@ const { filtrarContactosVeedores } = require('../services/olimpiadas-visibilidad
 const { crearErrorHttp, responderError, obtenerOlimpiada, listarNombresDisciplinas, firmarSeguro, obtenerUrlAvisoPublico, obtenerLogoPublico, obtenerMascotaPublica, fechaHoyBuenosAires, estaVentanaInscripcionAbierta, calcularGanadores } = require('../services/olimpiadas-comun');
 const { partidosPublicos, calcularPosiciones, criterioPosiciones, listarTorneos, listarEquipos, filtroId } = require('../services/olimpiadas-competicion');
 const lectura = require('./olimpiadas-contenido').lecturasPublicas;
+const { parametrosNumericos } = require("../security/parametros-ruta");
 const router = express.Router();
+parametrosNumericos(router, "id");
 
 function edicionPublica(o) {
   return { id: o.id, nombre: o.nombre, edicion: o.edicion, localidad: o.localidad, descripcion: o.descripcion,
@@ -27,7 +29,7 @@ const endpoint = (fn, obtener = obtenerOlimpiada) => async (req, res) => {
     res.json(await fn(req, olimpiada));
   } catch (error) { responderError(res, error, 'No se pudo cargar la olimpiada pública'); }
 };
-const ruta = (sufijo, fn) => router.get(`/olimpiadas/publico/:id(\\d+)/${sufijo}`, endpoint(fn));
+const ruta = (sufijo, fn) => router.get(`/olimpiadas/publico/:id/${sufijo}`, endpoint(fn));
 
 router.get('/olimpiadas/publico/ruta/:ruta', async (req, res) => {
   try {

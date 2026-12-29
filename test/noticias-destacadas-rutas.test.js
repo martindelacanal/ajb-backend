@@ -43,8 +43,8 @@ function obtenerHandlerFinal(metodo, ruta) {
 }
 
 const postNoticia = obtenerHandlerFinal("post", "/admin/noticias");
-const putNoticia = obtenerHandlerFinal("put", "/admin/noticias/:id(\\d+)");
-const putFlags = obtenerHandlerFinal("put", "/admin/noticias/:id(\\d+)/flags");
+const putNoticia = obtenerHandlerFinal("put", "/admin/noticias/:id");
+const putFlags = obtenerHandlerFinal("put", "/admin/noticias/:id/flags");
 const getApoyos = obtenerHandlerFinal("get", "/admin/noticias/apoyos");
 const getDestacadas = obtenerHandlerFinal("get", "/noticias/publicas/destacadas");
 

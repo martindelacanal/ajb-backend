@@ -47,7 +47,9 @@ const {
   resumenBonosInscripcion,
 } = require("../services/olimpiadas-comun");
 
+const { parametrosNumericos } = require("../security/parametros-ruta");
 const router = express.Router();
+parametrosNumericos(router, "id", "bloqueId", "bonoId");
 const db = mysqlConnection.promise();
 
 // ---------------------------------------------------------------------------
@@ -814,7 +816,7 @@ async function armarRespuestaPremios(conn, olimpiada, cabecera) {
 // ---------------------------------------------------------------------------
 // Reglas de la edición
 // ---------------------------------------------------------------------------
-router.get("/olimpiadas/:id(\\d+)/bonos/reglas", verifyToken, async (req, res) => {
+router.get("/olimpiadas/:id/bonos/reglas", verifyToken, async (req, res) => {
   const olimpiadaId = Number(req.params.id);
   try {
     const olimpiada = await exigirOlimpiada(db, olimpiadaId);
@@ -825,7 +827,7 @@ router.get("/olimpiadas/:id(\\d+)/bonos/reglas", verifyToken, async (req, res) =
   }
 });
 
-router.put("/olimpiadas/:id(\\d+)/bonos/reglas", verifyToken, async (req, res) => {
+router.put("/olimpiadas/:id/bonos/reglas", verifyToken, async (req, res) => {
   const cabecera = getCabecera(req);
   if (!esSuperior(cabecera)) return res.status(401).json("No autorizado");
   const olimpiadaId = Number(req.params.id);
@@ -912,7 +914,7 @@ router.put("/olimpiadas/:id(\\d+)/bonos/reglas", verifyToken, async (req, res) =
 // ---------------------------------------------------------------------------
 // Resumen
 // ---------------------------------------------------------------------------
-router.get("/olimpiadas/:id(\\d+)/bonos/resumen", verifyToken, async (req, res) => {
+router.get("/olimpiadas/:id/bonos/resumen", verifyToken, async (req, res) => {
   const cabecera = getCabecera(req);
   if (!esStaff(cabecera)) return res.status(401).json("No autorizado");
   const olimpiadaId = Number(req.params.id);
@@ -1003,7 +1005,7 @@ router.get("/olimpiadas/:id(\\d+)/bonos/resumen", verifyToken, async (req, res) 
 // ---------------------------------------------------------------------------
 // Bloques por departamental (administración provincial)
 // ---------------------------------------------------------------------------
-router.post("/olimpiadas/:id(\\d+)/bonos/bloques", verifyToken, async (req, res) => {
+router.post("/olimpiadas/:id/bonos/bloques", verifyToken, async (req, res) => {
   const cabecera = getCabecera(req);
   if (!esSuperior(cabecera)) return res.status(401).json("No autorizado");
   const olimpiadaId = Number(req.params.id);
@@ -1047,7 +1049,7 @@ router.post("/olimpiadas/:id(\\d+)/bonos/bloques", verifyToken, async (req, res)
   }
 });
 
-router.put("/olimpiadas/bonos/bloques/:bloqueId(\\d+)", verifyToken, async (req, res) => {
+router.put("/olimpiadas/bonos/bloques/:bloqueId", verifyToken, async (req, res) => {
   const cabecera = getCabecera(req);
   if (!esSuperior(cabecera)) return res.status(401).json("No autorizado");
   const bloqueId = Number(req.params.bloqueId);
@@ -1129,7 +1131,7 @@ router.put("/olimpiadas/bonos/bloques/:bloqueId(\\d+)", verifyToken, async (req,
   }
 });
 
-router.delete("/olimpiadas/bonos/bloques/:bloqueId(\\d+)", verifyToken, async (req, res) => {
+router.delete("/olimpiadas/bonos/bloques/:bloqueId", verifyToken, async (req, res) => {
   const cabecera = getCabecera(req);
   if (!esSuperior(cabecera)) return res.status(401).json("No autorizado");
   const bloqueId = Number(req.params.bloqueId);
@@ -1172,7 +1174,7 @@ router.delete("/olimpiadas/bonos/bloques/:bloqueId(\\d+)", verifyToken, async (r
 // ---------------------------------------------------------------------------
 // Grilla y buscador
 // ---------------------------------------------------------------------------
-router.get("/olimpiadas/:id(\\d+)/bonos/grilla", verifyToken, async (req, res) => {
+router.get("/olimpiadas/:id/bonos/grilla", verifyToken, async (req, res) => {
   const cabecera = getCabecera(req);
   if (!esStaff(cabecera)) return res.status(401).json("No autorizado");
   const olimpiadaId = Number(req.params.id);
@@ -1222,7 +1224,7 @@ router.get("/olimpiadas/:id(\\d+)/bonos/grilla", verifyToken, async (req, res) =
   }
 });
 
-router.get("/olimpiadas/:id(\\d+)/bonos/buscar", verifyToken, async (req, res) => {
+router.get("/olimpiadas/:id/bonos/buscar", verifyToken, async (req, res) => {
   const cabecera = getCabecera(req);
   if (!esStaff(cabecera)) return res.status(401).json("No autorizado");
   const olimpiadaId = Number(req.params.id);
@@ -1262,7 +1264,7 @@ router.get("/olimpiadas/:id(\\d+)/bonos/buscar", verifyToken, async (req, res) =
 // ---------------------------------------------------------------------------
 // Vendidos (tabla paginada + CSV)
 // ---------------------------------------------------------------------------
-router.get("/olimpiadas/:id(\\d+)/bonos/vendidos", verifyToken, async (req, res) => {
+router.get("/olimpiadas/:id/bonos/vendidos", verifyToken, async (req, res) => {
   const cabecera = getCabecera(req);
   if (!esStaff(cabecera)) return res.status(401).json("No autorizado");
   const olimpiadaId = Number(req.params.id);
@@ -1339,7 +1341,7 @@ router.get("/olimpiadas/:id(\\d+)/bonos/vendidos", verifyToken, async (req, res)
 // ---------------------------------------------------------------------------
 // Venta / asignación de bonos
 // ---------------------------------------------------------------------------
-router.post("/olimpiadas/:id(\\d+)/bonos", verifyToken, async (req, res) => {
+router.post("/olimpiadas/:id/bonos", verifyToken, async (req, res) => {
   const cabecera = getCabecera(req);
   if (!esStaff(cabecera)) return res.status(401).json("No autorizado");
   const olimpiadaId = Number(req.params.id);
@@ -1512,7 +1514,7 @@ function exigirScopeBono(cabecera, bono) {
   }
 }
 
-router.put("/olimpiadas/bonos/:bonoId(\\d+)", verifyToken, async (req, res) => {
+router.put("/olimpiadas/bonos/:bonoId", verifyToken, async (req, res) => {
   const cabecera = getCabecera(req);
   if (!esStaff(cabecera)) return res.status(401).json("No autorizado");
   const bonoId = Number(req.params.bonoId);
@@ -1602,7 +1604,7 @@ router.put("/olimpiadas/bonos/:bonoId(\\d+)", verifyToken, async (req, res) => {
   }
 });
 
-router.delete("/olimpiadas/bonos/:bonoId(\\d+)", verifyToken, async (req, res) => {
+router.delete("/olimpiadas/bonos/:bonoId", verifyToken, async (req, res) => {
   const cabecera = getCabecera(req);
   if (!esStaff(cabecera)) return res.status(401).json("No autorizado");
   const bonoId = Number(req.params.bonoId);
@@ -1655,7 +1657,7 @@ router.delete("/olimpiadas/bonos/:bonoId(\\d+)", verifyToken, async (req, res) =
 // ---------------------------------------------------------------------------
 // Premios y sorteo
 // ---------------------------------------------------------------------------
-router.get("/olimpiadas/:id(\\d+)/premios", verifyToken, async (req, res) => {
+router.get("/olimpiadas/:id/premios", verifyToken, async (req, res) => {
   const cabecera = getCabecera(req);
   const olimpiadaId = Number(req.params.id);
   try {
@@ -1666,7 +1668,7 @@ router.get("/olimpiadas/:id(\\d+)/premios", verifyToken, async (req, res) => {
   }
 });
 
-router.put("/olimpiadas/:id(\\d+)/premios", verifyToken, async (req, res) => {
+router.put("/olimpiadas/:id/premios", verifyToken, async (req, res) => {
   const cabecera = getCabecera(req);
   if (!esSuperior(cabecera)) return res.status(401).json("No autorizado");
   const olimpiadaId = Number(req.params.id);
@@ -1736,7 +1738,7 @@ router.put("/olimpiadas/:id(\\d+)/premios", verifyToken, async (req, res) => {
   }
 });
 
-router.post("/olimpiadas/:id(\\d+)/premios/importar", verifyToken, async (req, res) => {
+router.post("/olimpiadas/:id/premios/importar", verifyToken, async (req, res) => {
   const cabecera = getCabecera(req);
   if (!esSuperior(cabecera)) return res.status(401).json("No autorizado");
   const olimpiadaId = Number(req.params.id);
@@ -1782,7 +1784,7 @@ router.post("/olimpiadas/:id(\\d+)/premios/importar", verifyToken, async (req, r
   }
 });
 
-router.put("/olimpiadas/:id(\\d+)/premios/sorteo", verifyToken, async (req, res) => {
+router.put("/olimpiadas/:id/premios/sorteo", verifyToken, async (req, res) => {
   const cabecera = getCabecera(req);
   if (!esSuperior(cabecera)) return res.status(401).json("No autorizado");
   const olimpiadaId = Number(req.params.id);

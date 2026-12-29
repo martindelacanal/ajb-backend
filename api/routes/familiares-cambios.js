@@ -37,7 +37,9 @@ const {
   solicitarCambioFamiliar,
 } = require("../services/familiares-cambios");
 
+const { parametrosNumericos } = require("../security/parametros-ruta");
 const router = express.Router();
+parametrosNumericos(router, "id");
 
 function verifyToken(req, res, next) {
   return verificarTokenConAutorizacionActual({
@@ -99,7 +101,7 @@ function mensajeBajaEnviada(resultado) {
 
 // POST /familiares/:id/cambios — el afiliado pide cambiar datos de un familiar
 // o acompañante de su universo (el mismo de POST /tabla/acompaniantes).
-router.post("/familiares/:id(\\d+)/cambios", verifyToken, async (req, res) => {
+router.post("/familiares/:id/cambios", verifyToken, async (req, res) => {
   try {
     const cabecera = cabeceraDe(req);
     if (cabecera.rol !== "afiliado") {
@@ -123,7 +125,7 @@ router.post("/familiares/:id(\\d+)/cambios", verifyToken, async (req, res) => {
 
 // POST /familiares/:id/baja — el afiliado pide dar de baja a alguien que cargó
 // en su grupo. No se aplica acá: lo aprueba la departamental (Cambios de familiares).
-router.post("/familiares/:id(\\d+)/baja", verifyToken, async (req, res) => {
+router.post("/familiares/:id/baja", verifyToken, async (req, res) => {
   try {
     const cabecera = cabeceraDe(req);
     if (cabecera.rol !== "afiliado") {
@@ -156,7 +158,7 @@ router.get("/familiares/cambios", verifyToken, async (req, res) => {
 });
 
 // GET /familiares/cambios/:id — detalle (staff con advertencias; afiliado dueño sin ellas).
-router.get("/familiares/cambios/:id(\\d+)", verifyToken, async (req, res) => {
+router.get("/familiares/cambios/:id", verifyToken, async (req, res) => {
   try {
     const cabecera = cabeceraDe(req);
     const data = await detalleSolicitud(mysqlConnection.promise(), { actor: cabecera, solicitudId: req.params.id });
@@ -167,7 +169,7 @@ router.get("/familiares/cambios/:id(\\d+)", verifyToken, async (req, res) => {
 });
 
 // POST /familiares/cambios/:id/resolucion — aprobar (aplica los datos) o rechazar (con motivo).
-router.post("/familiares/cambios/:id(\\d+)/resolucion", verifyToken, async (req, res) => {
+router.post("/familiares/cambios/:id/resolucion", verifyToken, async (req, res) => {
   try {
     const cabecera = cabeceraDe(req);
     const body = req.body || {};
@@ -204,7 +206,7 @@ router.post("/familiares/cambios/:id(\\d+)/resolucion", verifyToken, async (req,
 });
 
 // DELETE /familiares/cambios/:id — el afiliado retira su pedido pendiente.
-router.delete("/familiares/cambios/:id(\\d+)", verifyToken, async (req, res) => {
+router.delete("/familiares/cambios/:id", verifyToken, async (req, res) => {
   try {
     const cabecera = cabeceraDe(req);
     const resultado = await enTransaccion((connection) => cancelarSolicitud(connection, {

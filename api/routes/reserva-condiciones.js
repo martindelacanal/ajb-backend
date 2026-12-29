@@ -24,7 +24,9 @@ const {
 } = require("../services/politica-cancelacion");
 const { generarConstanciaCondiciones } = require("../services/reserva-condiciones-constancia");
 
+const { parametrosNumericos } = require("../security/parametros-ruta");
 const router = express.Router();
+parametrosNumericos(router, "id", "archivoId");
 
 const ROLES_STAFF = new Set(["admin", "admin-central", "departamental"]);
 const ESTADOS_CERRADOS = new Set(["Cancelada", "Rechazada", "Utilizada", "No adjudicada", "Convenio rechazado"]);
@@ -254,7 +256,7 @@ async function nombreUsuario(db, usuarioId) {
   return [rows[0]?.nombre, rows[0]?.apellido].map((valor) => String(valor ?? "").trim()).filter(Boolean).join(" ");
 }
 
-router.get("/reserva/:id(\\d+)/condiciones/constancia", verifyToken, async (req, res) => {
+router.get("/reserva/:id/condiciones/constancia", verifyToken, async (req, res) => {
   try {
     const cabecera = cabeceraDe(req);
     if (!esStaffTurismo(cabecera)) {
@@ -318,7 +320,7 @@ router.get("/reserva/:id(\\d+)/condiciones/constancia", verifyToken, async (req,
 });
 
 router.post(
-  "/reserva/:id(\\d+)/condiciones/constancia-firmada",
+  "/reserva/:id/condiciones/constancia-firmada",
   verifyToken,
   exigirStaffTurismo,
   procesarArchivos,
@@ -408,7 +410,7 @@ router.post(
   }
 );
 
-router.delete("/reserva/:id(\\d+)/condiciones/constancia-firmada/:archivoId(\\d+)", verifyToken, async (req, res) => {
+router.delete("/reserva/:id/condiciones/constancia-firmada/:archivoId", verifyToken, async (req, res) => {
   let connection;
   try {
     const cabecera = cabeceraDe(req);

@@ -1,6 +1,10 @@
-# backend
+# Backend de MiAJB
 
+## Entorno de ejecución
 
+La API usa Express 5 y Node.js 26 LTS. La versión probada de Node está en `.nvmrc`. Con nvm, ejecutá `nvm install` y `nvm use` desde este directorio. Instalá el árbol fijado con `npm ci --engine-strict` y usá `npm test` para las pruebas locales. En equipos con poca memoria se puede ejecutar `node --test --test-concurrency=1`.
+
+Las credenciales de la aplicación se configuran fuera de Git. Para comprobar el enrutamiento sin una base real ejecutá `node --test test/rutas-express.test.js`. La prueba carga todos los módulos y usa una conexión simulada.
 
 ## Getting started
 

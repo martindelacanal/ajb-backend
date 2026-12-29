@@ -21,7 +21,9 @@
  */
 const crypto = require("crypto");
 const express = require("express");
+const { parametrosNumericos } = require("../security/parametros-ruta");
 const router = express.Router();
+parametrosNumericos(router, "id");
 const mysqlConnection = require("../connection/connection");
 const { registrarErrorRuta } = require("../services/errores");
 const { normalizarFechaCivil } = require("../services/valores-dominio");
@@ -843,7 +845,7 @@ router.post("/olimpiadas/tipos-disciplina", verifyToken, async (req, res) => {
   }
 });
 
-router.put("/olimpiadas/tipos-disciplina/:id(\\d+)", verifyToken, async (req, res) => {
+router.put("/olimpiadas/tipos-disciplina/:id", verifyToken, async (req, res) => {
   try {
     const cabecera = getCabecera(req);
     if (!esAdmin(cabecera)) return res.status(401).json("No autorizado");
@@ -867,7 +869,7 @@ router.put("/olimpiadas/tipos-disciplina/:id(\\d+)", verifyToken, async (req, re
   }
 });
 
-router.delete("/olimpiadas/tipos-disciplina/:id(\\d+)", verifyToken, async (req, res) => {
+router.delete("/olimpiadas/tipos-disciplina/:id", verifyToken, async (req, res) => {
   try {
     const cabecera = getCabecera(req);
     if (!esAdmin(cabecera)) return res.status(401).json("No autorizado");
@@ -960,7 +962,7 @@ router.post("/olimpiadas/disciplinas", verifyToken, manejarUploadOlimpiadas, asy
   }
 });
 
-router.put("/olimpiadas/disciplinas/:id(\\d+)", verifyToken, manejarUploadOlimpiadas, async (req, res) => {
+router.put("/olimpiadas/disciplinas/:id", verifyToken, manejarUploadOlimpiadas, async (req, res) => {
   try {
     const cabecera = getCabecera(req);
     if (!esAdmin(cabecera)) return res.status(401).json("No autorizado");
@@ -1016,7 +1018,7 @@ router.put("/olimpiadas/disciplinas/:id(\\d+)", verifyToken, manejarUploadOlimpi
   }
 });
 
-router.delete("/olimpiadas/disciplinas/:id(\\d+)", verifyToken, async (req, res) => {
+router.delete("/olimpiadas/disciplinas/:id", verifyToken, async (req, res) => {
   try {
     const cabecera = getCabecera(req);
     if (!esAdmin(cabecera)) return res.status(401).json("No autorizado");
@@ -1330,7 +1332,7 @@ router.get("/olimpiadas", verifyToken, async (req, res) => {
   }
 });
 
-router.get("/olimpiadas/:id(\\d+)", verifyToken, async (req, res) => {
+router.get("/olimpiadas/:id", verifyToken, async (req, res) => {
   try {
     const cabecera = getCabecera(req);
     if (!esStaff(cabecera)) return res.status(401).json("No autorizado");
@@ -1364,7 +1366,7 @@ router.get("/olimpiadas/:id(\\d+)", verifyToken, async (req, res) => {
   }
 });
 
-const rutaImagenAviso = "/olimpiadas/:id(\\d+)/popup-imagen";
+const rutaImagenAviso = "/olimpiadas/:id/popup-imagen";
 async function autorizarImagenDeEdicion(req, res, next) {
   if (!esSuperior(getCabecera(req))) return res.status(401).json("No autorizado");
   try {
@@ -1406,7 +1408,7 @@ router.put(rutaImagenAviso, verifyToken, autorizarImagenDeEdicion, crearUploadOl
 router.delete(rutaImagenAviso, verifyToken, autorizarImagenDeEdicion, actualizarImagenAviso);
 
 // El logo oficial de la edición: en las pantallas públicas va en el banner en lugar del nombre escrito.
-const rutaLogoEdicion = "/olimpiadas/:id(\\d+)/logo";
+const rutaLogoEdicion = "/olimpiadas/:id/logo";
 const actualizarLogoEdicion = actualizarImagenDeEdicion({
   guardar: guardarLogoPublico, campo: "logo", historial: "logo",
   falta: "Seleccioná la imagen del logo", guardada: "Logo de la edición guardado", retirada: "Logo retirado: el banner muestra el nombre de la edición",
@@ -1415,7 +1417,7 @@ const actualizarLogoEdicion = actualizarImagenDeEdicion({
 router.put(rutaLogoEdicion, verifyToken, autorizarImagenDeEdicion, crearUploadOlimpiadas({ maxFiles: 1 }), actualizarLogoEdicion);
 router.delete(rutaLogoEdicion, verifyToken, autorizarImagenDeEdicion, actualizarLogoEdicion);
 
-const rutaMascotaEdicion = "/olimpiadas/:id(\\d+)/mascota";
+const rutaMascotaEdicion = "/olimpiadas/:id/mascota";
 const actualizarMascotaEdicion = actualizarImagenDeEdicion({
   guardar: guardarMascotaPublica, campo: "mascota", historial: "mascota",
   falta: "Seleccioná la imagen de la mascota", guardada: "Mascota de la edición guardada", retirada: "Mascota retirada",
@@ -1432,7 +1434,7 @@ router.delete(rutaMascotaEdicion, verifyToken, autorizarImagenDeEdicion, actuali
  * Responde { departamental: { id, nombre }, disciplinas: [{ id, max_por_departamental,
  * inscriptos_departamental, cupo_disponible }] } (cupo_disponible null = sin límite).
  */
-router.get("/olimpiadas/:id(\\d+)/cupos", verifyToken, async (req, res) => {
+router.get("/olimpiadas/:id/cupos", verifyToken, async (req, res) => {
   try {
     const cabecera = getCabecera(req);
     if (cabecera.rol !== "afiliado" && !esStaff(cabecera)) return res.status(401).json("No autorizado");
@@ -1639,7 +1641,7 @@ router.post("/olimpiadas", verifyToken, async (req, res) => {
   }
 });
 
-router.put("/olimpiadas/:id(\\d+)", verifyToken, async (req, res) => {
+router.put("/olimpiadas/:id", verifyToken, async (req, res) => {
   let connection;
   try {
     const cabecera = getCabecera(req);
@@ -1738,7 +1740,7 @@ router.put("/olimpiadas/:id(\\d+)", verifyToken, async (req, res) => {
   }
 });
 
-router.delete("/olimpiadas/:id(\\d+)", verifyToken, async (req, res) => {
+router.delete("/olimpiadas/:id", verifyToken, async (req, res) => {
   let connection;
   try {
     const cabecera = getCabecera(req);
@@ -1769,7 +1771,7 @@ router.delete("/olimpiadas/:id(\\d+)", verifyToken, async (req, res) => {
 // ===========================================================================
 // MENSAJES GENERALES a los inscriptos activos
 // ===========================================================================
-router.get("/olimpiadas/:id(\\d+)/mensajes", verifyToken, async (req, res) => {
+router.get("/olimpiadas/:id/mensajes", verifyToken, async (req, res) => {
   try {
     const cabecera = getCabecera(req);
     if (!esStaff(cabecera)) return res.status(401).json("No autorizado");
@@ -1790,7 +1792,7 @@ router.get("/olimpiadas/:id(\\d+)/mensajes", verifyToken, async (req, res) => {
   }
 });
 
-router.post("/olimpiadas/:id(\\d+)/mensajes", verifyToken, async (req, res) => {
+router.post("/olimpiadas/:id/mensajes", verifyToken, async (req, res) => {
   let connection;
   try {
     const cabecera = getCabecera(req);
@@ -1854,7 +1856,7 @@ router.post("/olimpiadas/:id(\\d+)/mensajes", verifyToken, async (req, res) => {
 // ===========================================================================
 
 // Alta (afiliado para sí mismo; staff en nombre de un afiliado: departamental sólo los suyos)
-router.post("/olimpiadas/:id(\\d+)/inscripciones", verifyToken, manejarUploadOlimpiadas, async (req, res) => {
+router.post("/olimpiadas/:id/inscripciones", verifyToken, manejarUploadOlimpiadas, async (req, res) => {
   let connection;
   // Lo que se sube a S3 en este intento: si la transacción no se confirma, se borra (no quedan huérfanos)
   const objetosSubidos = [];
@@ -2056,7 +2058,7 @@ router.post("/olimpiadas/:id(\\d+)/inscripciones", verifyToken, manejarUploadOli
 });
 
 // Tabla de inscriptos de una olimpiada (staff), con categoría, acompañantes, bonos y documentación
-router.get("/olimpiadas/:id(\\d+)/inscripciones", verifyToken, async (req, res) => {
+router.get("/olimpiadas/:id/inscripciones", verifyToken, async (req, res) => {
   try {
     const cabecera = getCabecera(req);
     if (!esStaff(cabecera)) return res.status(401).json("No autorizado");
@@ -2175,7 +2177,7 @@ router.get("/olimpiadas/mis-inscripciones", verifyToken, async (req, res) => {
 });
 
 // Detalle completo de una inscripción
-router.get("/olimpiadas/inscripciones/:id(\\d+)", verifyToken, async (req, res) => {
+router.get("/olimpiadas/inscripciones/:id", verifyToken, async (req, res) => {
   try {
     const cabecera = getCabecera(req);
     const inscripcionId = normalizarIdPositivo(req.params.id);
@@ -2305,7 +2307,7 @@ router.get("/olimpiadas/inscripciones/:id(\\d+)", verifyToken, async (req, res) 
 });
 
 // Edición (staff siempre; el afiliado mientras la ventana esté abierta y no esté cancelada)
-router.put("/olimpiadas/inscripciones/:id(\\d+)", verifyToken, manejarUploadOlimpiadas, async (req, res) => {
+router.put("/olimpiadas/inscripciones/:id", verifyToken, manejarUploadOlimpiadas, async (req, res) => {
   let connection;
   // Lo que se sube a S3 en este intento: si la transacción no se confirma, se borra (no quedan huérfanos)
   const objetosSubidos = [];
@@ -2635,7 +2637,7 @@ router.put("/olimpiadas/inscripciones/:id(\\d+)", verifyToken, manejarUploadOlim
 
 // Cambio de estado: PENDIENTE → VALIDADO | CANCELADO; VALIDADO ↔ CANCELADO; staff vuelve a PENDIENTE;
 // el afiliado sólo cancela la propia. Validar exige bonos cubiertos si la edición lo pide.
-router.put("/olimpiadas/inscripciones/:id(\\d+)/estado", verifyToken, async (req, res) => {
+router.put("/olimpiadas/inscripciones/:id/estado", verifyToken, async (req, res) => {
   let connection;
   try {
     const cabecera = getCabecera(req);
@@ -2772,7 +2774,7 @@ router.put("/olimpiadas/inscripciones/:id(\\d+)/estado", verifyToken, async (req
 });
 
 // Pago de la inscripción: bonos requeridos a mano y planilla de descuento (staff)
-router.put("/olimpiadas/inscripciones/:id(\\d+)/pago", verifyToken, async (req, res) => {
+router.put("/olimpiadas/inscripciones/:id/pago", verifyToken, async (req, res) => {
   let connection;
   try {
     const cabecera = getCabecera(req);
@@ -2916,7 +2918,7 @@ router.put("/olimpiadas/inscripciones/:id(\\d+)/pago", verifyToken, async (req, 
 });
 
 // Baja lógica (solo admin)
-router.delete("/olimpiadas/inscripciones/:id(\\d+)", verifyToken, async (req, res) => {
+router.delete("/olimpiadas/inscripciones/:id", verifyToken, async (req, res) => {
   let connection;
   try {
     const cabecera = getCabecera(req);
@@ -2970,7 +2972,7 @@ router.delete("/olimpiadas/inscripciones/:id(\\d+)", verifyToken, async (req, re
 });
 
 // Chat de la inscripción (afiliado <-> staff)
-router.post("/olimpiadas/inscripciones/:id(\\d+)/observaciones", verifyToken, async (req, res) => {
+router.post("/olimpiadas/inscripciones/:id/observaciones", verifyToken, async (req, res) => {
   let connection;
   try {
     const cabecera = getCabecera(req);
@@ -3023,7 +3025,7 @@ router.post("/olimpiadas/inscripciones/:id(\\d+)/observaciones", verifyToken, as
 });
 
 // Descarga del certificado médico
-router.get("/olimpiadas/inscripciones/:id(\\d+)/certificado", verifyToken, async (req, res) => {
+router.get("/olimpiadas/inscripciones/:id/certificado", verifyToken, async (req, res) => {
   try {
     const cabecera = getCabecera(req);
     const inscripcionId = normalizarIdPositivo(req.params.id);

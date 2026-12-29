@@ -10,7 +10,9 @@ const mysqlConnection = require("../connection/connection");
 const { verificarTokenConAutorizacionActual } = require("../security/autorizacion-sesion");
 const kits = require("../services/kits");
 
+const { parametrosNumericos } = require("../security/parametros-ruta");
 const router = express.Router();
+parametrosNumericos(router, "id");
 const s3 = new S3Client({ region: process.env.BUCKET_REGION, credentials: { accessKeyId: process.env.ACCESS_KEY, secretAccessKey: process.env.SECRET_ACCESS_KEY } });
 const Bucket = process.env.BUCKET_NAME;
 const mimeExtensiones = { "image/jpeg": "jpg", "image/png": "png", "image/webp": "webp", "application/pdf": "pdf" };
@@ -81,7 +83,7 @@ router.get("/kits/inscripciones", verificar, permiso("staff"), async (req, res) 
   try { res.json({ results: await kits.listarInscripciones(mysqlConnection.promise(), actor(req), req.query), estados: kits.ESTADOS }); }
   catch (error) { responderError(res, error); }
 });
-router.get("/kits/inscripciones/:id(\\d+)/documento", verificar, async (req, res) => {
+router.get("/kits/inscripciones/:id/documento", verificar, async (req, res) => {
   try {
     const inscripcion = await kits.buscarInscripcion(mysqlConnection.promise(), actor(req), req.params.id);
     if (!inscripcion.documento_archivo) return res.status(404).json({ message: "Esta inscripción no tiene un documento adjunto" });
@@ -93,15 +95,15 @@ router.get("/kits/inscripciones/:id(\\d+)/documento", verificar, async (req, res
     archivo.Body.pipe(res);
   } catch (error) { responderError(res, error); }
 });
-router.get("/kits/inscripciones/:id(\\d+)", verificar, async (req, res) => {
+router.get("/kits/inscripciones/:id", verificar, async (req, res) => {
   try { res.json({ data: await kits.detalleInscripcion(mysqlConnection.promise(), actor(req), req.params.id) }); }
   catch (error) { responderError(res, error); }
 });
-router.patch("/kits/inscripciones/:id(\\d+)", verificar, async (req, res) => {
+router.patch("/kits/inscripciones/:id", verificar, async (req, res) => {
   try { res.json({ success: true, ...await transaccion((db) => kits.cambiarEstado(db, actor(req), req.params.id, req.body || {})) }); }
   catch (error) { responderError(res, error); }
 });
-router.get("/kits/:id(\\d+)", verificar, async (req, res) => {
+router.get("/kits/:id", verificar, async (req, res) => {
   try { res.json({ data: await kits.detalleCampania(mysqlConnection.promise(), actor(req), req.params.id, mediaPara()) }); }
   catch (error) { responderError(res, error); }
 });
@@ -111,14 +113,14 @@ router.post("/kits", verificar, permiso("staff"), subir("imagen"), async (req, r
     res.status(201).json({ success: true, id: resultado.id });
   } catch (error) { responderError(res, error); }
 });
-router.put("/kits/:id(\\d+)", verificar, permiso("staff"), subir("imagen"), async (req, res) => {
+router.put("/kits/:id", verificar, permiso("staff"), subir("imagen"), async (req, res) => {
   try {
     const resultado = await transaccion((db, media) => kits.guardarCampania(db, actor(req), req.body || {}, req.params.id, req.file, media));
     if (resultado.anterior_imagen) await eliminarArchivo(resultado.anterior_imagen);
     res.json({ success: true, id: resultado.id });
   } catch (error) { responderError(res, error); }
 });
-router.post("/kits/:id(\\d+)/inscripciones", verificar, permiso("afiliado"), subir("documento"), async (req, res) => {
+router.post("/kits/:id/inscripciones", verificar, permiso("afiliado"), subir("documento"), async (req, res) => {
   try { res.status(201).json({ success: true, ...await transaccion((db, media) => kits.inscribir(db, actor(req), req.params.id, req.body || {}, req.file, media)) }); }
   catch (error) { responderError(res, error); }
 });

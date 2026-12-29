@@ -20,7 +20,9 @@ const { crearEventoInvalidacionHold } = require("../services/turismo-reserva-hol
 const { registrarErrorRuta } = require("../services/errores");
 const { contarFirmasPendientes, listarFirmasPendientes, responderFirma } = require("../services/reservas-firma");
 
+const { parametrosNumericos } = require("../security/parametros-ruta");
 const router = express.Router();
+parametrosNumericos(router, "id");
 
 const s3 = new S3Client({
   credentials: {
@@ -107,7 +109,7 @@ router.get("/reservas/firmas-pendientes", verifyToken, async (req, res) => {
   }
 });
 
-router.put("/reserva/:id(\\d+)/firma-afiliado", verifyToken, async (req, res) => {
+router.put("/reserva/:id/firma-afiliado", verifyToken, async (req, res) => {
   let connection;
   const subidas = [];
   try {

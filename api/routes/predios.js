@@ -921,26 +921,26 @@ function crearRouterApp() {
 
   router.use(express.json({ limit: "3mb" }));
 
-  async function autenticar(req) {
+  async function autenticar(req, codigo) {
     const token = /^Bearer\s+(\S+)$/i.exec(req.headers.authorization || "")?.[1];
     if (!token) throw U.error("Abrí el predio desde el sistema general", 401, { codigo: "SIN_SESION" });
     if (esTokenPredio(token)) {
       const cuenta = await autenticarCuentaPredio({ db: pool(), token, jwtSecret: process.env.JWT_SECRET });
-      if (String(cuenta.predio_codigo) !== String(req.params.codigo).toUpperCase()) throw U.error("Tu cuenta sólo puede abrir su propio predio", 403);
-      const predio = await C.obtenerPredio(pool(), req.params.codigo);
+      if (String(cuenta.predio_codigo) !== String(codigo).toUpperCase()) throw U.error("Tu cuenta sólo puede abrir su propio predio", 403);
+      const predio = await C.obtenerPredio(pool(), codigo);
       if (!predio || Number(predio.id) !== Number(cuenta.predio_id) || Number(predio.activo) !== 1) throw U.error("Tu cuenta ya no tiene acceso a este predio", 401, { codigo: "SIN_SESION" });
       accesoRemoto.set(predio.codigo, Date.now());
       return { usuario: cuenta, predio, cuentaPredio: true, token };
     }
     let datos;
     try { datos = jwt.verify(token, process.env.JWT_SECRET); } catch (_e) { throw U.error("La sesión remota venció. Volvé a abrir el predio desde el sistema general.", 401, { codigo: "SIN_SESION" }); }
-    if (datos.tipo !== "predio-remoto" || String(datos.pcod) !== String(req.params.codigo).toUpperCase()) throw U.error("Acceso no válido", 401, { codigo: "SIN_SESION" });
+    if (datos.tipo !== "predio-remoto" || String(datos.pcod) !== String(codigo).toUpperCase()) throw U.error("Acceso no válido", 401, { codigo: "SIN_SESION" });
     const [[u]] = await pool().query(
       `SELECT u.id, u.nombre, u.apellido, u.documento, u.habilitado, u.auth_revocado_desde, r.nombre AS rol
        FROM usuario u JOIN rol r ON r.id = u.rol_id WHERE u.id = ?`, [Number(datos.uid)]);
     if (!u || u.rol !== "admin" || ["N", "NO", "0"].includes(String(u.habilitado || "").toUpperCase())) throw U.error("Tu usuario ya no tiene acceso", 401, { codigo: "SIN_SESION" });
     if (u.auth_revocado_desde && new Date(u.auth_revocado_desde).getTime() >= datos.iat * 1000) throw U.error("Tu sesión fue cerrada", 401, { codigo: "SIN_SESION" });
-    const predio = await C.obtenerPredio(pool(), req.params.codigo);
+    const predio = await C.obtenerPredio(pool(), codigo);
     if (!predio) throw U.error("No encontramos el predio", 404);
     accesoRemoto.set(predio.codigo, Date.now());
     return { usuario: u, predio };
@@ -955,11 +955,11 @@ function crearRouterApp() {
     };
   }
 
-  router.all("/:codigo/api/*", async (req, res) => {
+  router.all(/^\/([^/]+)\/api\/(.*)$/i, async (req, res) => {
     cabeceras(res);
     try {
-      const { usuario, predio, cuentaPredio, token } = await autenticar(req);
-      const ruta = `/${req.params[0]}`.replace(/\/+$/, "") || "/";
+      const { usuario, predio, cuentaPredio, token } = await autenticar(req, req.params[0]);
+      const ruta = `/${req.params[1]}`.replace(/\/+$/, "") || "/";
       const metodo = req.method === "HEAD" ? "GET" : req.method;
       clavesUsuario.exigirCambio(usuario, metodo, ruta);
       const nombre = `${nombreUsuario(usuario)} (sistema general)`;
@@ -999,13 +999,13 @@ function crearRouterApp() {
     if (req.originalUrl.split("?")[0].endsWith("/")) return next();
     return res.redirect(302, `${req.baseUrl}/${encodeURIComponent(req.params.codigo)}/`);
   });
-  router.get("/:codigo/*", (req, res) => {
+  router.get(/^\/([^/]+)\/(.*)$/, (req, res) => {
     cabeceras(res);
-    const codigo = String(req.params.codigo).toUpperCase().replace(/[^A-Z0-9_]/g, "");
-    let relativo = req.params[0] || "index.html";
+    const codigo = String(req.params[0]).toUpperCase().replace(/[^A-Z0-9_]/g, "");
+    let relativo = req.params[1] || "index.html";
     if (relativo === "" || relativo.endsWith("/")) relativo += "index.html";
     const archivo = path.normalize(path.join(DIR_PUBLICO, relativo));
-    if (!archivo.startsWith(DIR_PUBLICO) || !fs.existsSync(archivo) || fs.statSync(archivo).isDirectory()) {
+    if (!archivo.startsWith(DIR_PUBLICO + path.sep) || !fs.existsSync(archivo) || fs.statSync(archivo).isDirectory()) {
       return res.status(404).type("text/plain").send("No encontrado");
     }
     const ext = path.extname(archivo).toLowerCase();

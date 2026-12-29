@@ -1752,7 +1752,7 @@ router.post("/turismo/reserva-holds", verifyToken, async (req, res) => {
   }
 });
 
-router.get("/turismo/reserva-holds/:id?", verifyToken, async (req, res) => {
+router.get(["/turismo/reserva-holds", "/turismo/reserva-holds/:id"], verifyToken, async (req, res) => {
   try {
     const cabecera = JSON.parse(req.data.data);
     if (!puedeUsarHoldsTurismo(cabecera)) {
@@ -12961,7 +12961,7 @@ router.put("/reserva/:id/estado", verifyToken, async (req, res) => {
   }
 });
 
-router.get("/acompaniantes/:id?", verifyToken, async (req, res) => {
+router.get(["/acompaniantes", "/acompaniantes/:id"], verifyToken, async (req, res) => {
   try {
     const cabecera = JSON.parse(req.data.data);
     if (
@@ -13288,7 +13288,7 @@ async function actualizarPersonaPorAfiliado(req, res, cabecera, personaId) {
   }
 }
 
-router.put("/acompaniantes/:id?", verifyToken, async (req, res) => {
+router.put(["/acompaniantes", "/acompaniantes/:id"], verifyToken, async (req, res) => {
   try {
     const cabecera = JSON.parse(req.data.data);
     const personaIdStaff = normalizarIdPositivo(req.params.id);
@@ -15372,7 +15372,7 @@ router.put("/familiares/:id/vinculo", verifyToken, async (req, res) => {
 });
 
 // GET /tabla/historial-usuario/:id? - Obtiene el historial de cambios de usuarios
-router.get("/tabla/historial-usuario/:id?", verifyToken, async (req, res) => {
+router.get(["/tabla/historial-usuario", "/tabla/historial-usuario/:id"], verifyToken, async (req, res) => {
   try {
     const cabecera = JSON.parse(req.data.data);
     if (
@@ -15562,7 +15562,7 @@ router.get("/tabla/historial-usuario/:id?", verifyToken, async (req, res) => {
 });
 
 // GET /tabla/historial-departamental/:id? - Obtiene el historial de cambios de departamentales
-router.get("/tabla/historial-departamental/:id?", verifyToken, async (req, res) => {
+router.get(["/tabla/historial-departamental", "/tabla/historial-departamental/:id"], verifyToken, async (req, res) => {
   try {
     const cabecera = JSON.parse(req.data.data);
     if (cabecera.rol !== "admin") {
@@ -15690,7 +15690,7 @@ router.get("/tabla/historial-departamental/:id?", verifyToken, async (req, res) 
 });
 
 // GET /tabla/historial-reserva/:id? - Obtiene el historial de cambios de reservas
-router.get("/tabla/historial-reserva/:id?", verifyToken, async (req, res) => {
+router.get(["/tabla/historial-reserva", "/tabla/historial-reserva/:id"], verifyToken, async (req, res) => {
   try {
     const cabecera = JSON.parse(req.data.data);
     if (
@@ -19307,7 +19307,7 @@ function manejarUploadFotoPerfil(req, res, next) {
 // puedeGestionarUsuario): admin ve a todos; admin-central, a afiliados e
 // invitados; departamental, a afiliados e invitados de su departamental; el
 // resto de los roles, sólo su propio perfil.
-router.get("/configuracion/usuario/:id?", verifyToken, async (req, res) => {
+router.get(["/configuracion/usuario", "/configuracion/usuario/:id"], verifyToken, async (req, res) => {
   try {
     const cabecera = JSON.parse(req.data.data);
     const userId = req.params.id ? normalizarIdPositivo(req.params.id) : normalizarIdPositivo(cabecera.id);

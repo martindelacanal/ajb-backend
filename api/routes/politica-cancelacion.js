@@ -13,7 +13,9 @@ const {
   resumenPoliticaTexto,
 } = require("../services/politica-cancelacion");
 
+const { parametrosNumericos } = require("../security/parametros-ruta");
 const router = express.Router();
+parametrosNumericos(router, "id");
 
 function verifyToken(req, res, next) {
   return verificarTokenConAutorizacionActual({
@@ -89,7 +91,7 @@ router.post("/admin/turismo/politicas-cancelacion", verifyToken, async (req, res
   } finally { if (connection) connection.release(); }
 });
 
-router.get("/reserva/:id(\\d+)/cancelacion-cotizacion", verifyToken, async (req, res) => {
+router.get("/reserva/:id/cancelacion-cotizacion", verifyToken, async (req, res) => {
   try {
     const actor = actorDe(req);
     if (!puedeLeerPolitica(actor)) throw errorPolitica("No autorizado", 403, "RESERVA_NO_AUTORIZADA");

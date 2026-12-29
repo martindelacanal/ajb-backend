@@ -21,7 +21,9 @@
  */
 const express = require("express");
 const { crearNotificacion } = require("../services/notificaciones");
+const { parametrosNumericos } = require("../security/parametros-ruta");
 const router = express.Router();
+parametrosNumericos(router, "id");
 const mysqlConnection = require("../connection/connection");
 const { registrarErrorRuta } = require("../services/errores");
 const jwt = require("jsonwebtoken");
@@ -1699,7 +1701,7 @@ async function obtenerInscripcionStaff(db, inscripcionId, cabecera) {
 // ---------------------------------------------------------------------------
 // PUT /beneficios/inscripciones/:id/reenviar-aviso — reintenta el correo a la entidad
 // ---------------------------------------------------------------------------
-router.put("/beneficios/inscripciones/:id(\\d+)/reenviar-aviso", verifyToken, async (req, res) => {
+router.put("/beneficios/inscripciones/:id/reenviar-aviso", verifyToken, async (req, res) => {
   try {
     const cabecera = getCabecera(req);
     if (!ROLES_STAFF.includes(cabecera.rol)) return res.status(401).json("No autorizado");
@@ -1733,7 +1735,7 @@ router.put("/beneficios/inscripciones/:id(\\d+)/reenviar-aviso", verifyToken, as
 // ---------------------------------------------------------------------------
 // PUT /beneficios/inscripciones/:id/resolver-aviso — marca la comunicación como resuelta a mano
 // ---------------------------------------------------------------------------
-router.put("/beneficios/inscripciones/:id(\\d+)/resolver-aviso", verifyToken, async (req, res) => {
+router.put("/beneficios/inscripciones/:id/resolver-aviso", verifyToken, async (req, res) => {
   try {
     const cabecera = getCabecera(req);
     if (!ROLES_STAFF.includes(cabecera.rol)) return res.status(401).json("No autorizado");
@@ -1889,7 +1891,7 @@ router.get("/beneficios/publicados", verifyToken, async (req, res) => {
 // ---------------------------------------------------------------------------
 // GET /beneficios/publicados/:id — detalle público (solo lo visible para el afiliado)
 // ---------------------------------------------------------------------------
-router.get("/beneficios/publicados/:id(\\d+)", verifyToken, async (req, res) => {
+router.get("/beneficios/publicados/:id", verifyToken, async (req, res) => {
   try {
     const cabecera = getCabecera(req);
     if (cabecera.rol !== "afiliado") return res.status(401).json("No autorizado");
@@ -1974,7 +1976,7 @@ router.get("/beneficios/publicados/:id(\\d+)", verifyToken, async (req, res) => 
 // Cupo con bloqueo del beneficio; la doble inscripción concurrente la frena
 // uq_ben_insc_activa (ER_DUP_ENTRY -> 409). Correos siempre después del commit.
 // ---------------------------------------------------------------------------
-router.post("/beneficios/publicados/:id(\\d+)/inscripcion", verifyToken, async (req, res) => {
+router.post("/beneficios/publicados/:id/inscripcion", verifyToken, async (req, res) => {
   let connection;
   let transaccionConfirmada = false;
   try {
@@ -2092,7 +2094,7 @@ router.post("/beneficios/publicados/:id(\\d+)/inscripcion", verifyToken, async (
 // ---------------------------------------------------------------------------
 // PUT /beneficios/publicados/:id/inscripcion/cancelar — libera el cupo
 // ---------------------------------------------------------------------------
-router.put("/beneficios/publicados/:id(\\d+)/inscripcion/cancelar", verifyToken, async (req, res) => {
+router.put("/beneficios/publicados/:id/inscripcion/cancelar", verifyToken, async (req, res) => {
   let connection;
   try {
     const cabecera = getCabecera(req);
@@ -2521,7 +2523,7 @@ router.post("/beneficios", verifyToken, manejarUploadBeneficio, async (req, res)
 // ---------------------------------------------------------------------------
 // GET /beneficios/:id — detalle completo del back-office
 // ---------------------------------------------------------------------------
-router.get("/beneficios/:id(\\d+)", verifyToken, async (req, res) => {
+router.get("/beneficios/:id", verifyToken, async (req, res) => {
   try {
     const cabecera = getCabecera(req);
     if (!ROLES_STAFF.includes(cabecera.rol)) return res.status(401).json("No autorizado");
@@ -2635,7 +2637,7 @@ router.get("/beneficios/:id(\\d+)", verifyToken, async (req, res) => {
 //  - sucursales: JSON completo (reemplazo total: con id = UPDATE, sin id = INSERT, ausentes = DELETE)
 //  - quitar_logo / quitar_convenio = '1'
 // ---------------------------------------------------------------------------
-router.put("/beneficios/:id(\\d+)", verifyToken, manejarUploadBeneficio, async (req, res) => {
+router.put("/beneficios/:id", verifyToken, manejarUploadBeneficio, async (req, res) => {
   let connection;
   let transaccionConfirmada = false;
   const objetosSubidos = [];
@@ -2975,7 +2977,7 @@ router.put("/beneficios/:id(\\d+)", verifyToken, manejarUploadBeneficio, async (
 // ---------------------------------------------------------------------------
 // PUT /beneficios/:id/estado — flujo de aprobación
 // ---------------------------------------------------------------------------
-router.put("/beneficios/:id(\\d+)/estado", verifyToken, async (req, res) => {
+router.put("/beneficios/:id/estado", verifyToken, async (req, res) => {
   let connection;
   try {
     const cabecera = getCabecera(req);
@@ -3059,7 +3061,7 @@ router.put("/beneficios/:id(\\d+)/estado", verifyToken, async (req, res) => {
 // ---------------------------------------------------------------------------
 // POST /beneficios/:id/observaciones — chat administración <-> departamental dueña
 // ---------------------------------------------------------------------------
-router.post("/beneficios/:id(\\d+)/observaciones", verifyToken, async (req, res) => {
+router.post("/beneficios/:id/observaciones", verifyToken, async (req, res) => {
   let connection;
   try {
     const cabecera = getCabecera(req);
@@ -3119,7 +3121,7 @@ router.post("/beneficios/:id(\\d+)/observaciones", verifyToken, async (req, res)
 // ---------------------------------------------------------------------------
 // PUT /beneficios/:id/habilitado — acción rápida de la tabla
 // ---------------------------------------------------------------------------
-router.put("/beneficios/:id(\\d+)/habilitado", verifyToken, async (req, res) => {
+router.put("/beneficios/:id/habilitado", verifyToken, async (req, res) => {
   let connection;
   try {
     const cabecera = getCabecera(req);
@@ -3173,7 +3175,7 @@ router.put("/beneficios/:id(\\d+)/habilitado", verifyToken, async (req, res) => 
 // ---------------------------------------------------------------------------
 // DELETE /beneficios/:id — baja lógica
 // ---------------------------------------------------------------------------
-router.delete("/beneficios/:id(\\d+)", verifyToken, async (req, res) => {
+router.delete("/beneficios/:id", verifyToken, async (req, res) => {
   let connection;
   try {
     const cabecera = getCabecera(req);
@@ -3216,7 +3218,7 @@ router.delete("/beneficios/:id(\\d+)", verifyToken, async (req, res) => {
 // ---------------------------------------------------------------------------
 // GET /beneficios/:id/convenio/descargar — convenio firmado (stream, patrón coseguro)
 // ---------------------------------------------------------------------------
-router.get("/beneficios/:id(\\d+)/convenio/descargar", verifyToken, async (req, res) => {
+router.get("/beneficios/:id/convenio/descargar", verifyToken, async (req, res) => {
   try {
     const cabecera = getCabecera(req);
     if (!ROLES_STAFF.includes(cabecera.rol)) return res.status(401).json("No autorizado");
