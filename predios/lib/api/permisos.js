@@ -9,7 +9,8 @@ const { listarAvisos, historialAvisos, leerAviso } = require("../avisos");
 const { revisarPreciosVencidos } = require("../precios");
 const { revisarStockMinimo } = require("../stock-minimo");
 const { TIPOS_PERMISO, textoDe } = require("../listados");
-const { exigirAdmin, esAdmin, esSupervisor, bocasDe, exigirPuesto, puedeGestionarCajas, puedeGestionarReservas, ROLES_GESTION_CAJA } = require("./comun");
+const { exigirAdmin, esAdmin, esSupervisor, bocasDe, exigirBoca, exigirPuesto, puedeGestionarCajas, puedeGestionarReservas, ROLES_GESTION_CAJA } = require("./comun");
+const { subtotalCompra } = require("../../public/js/redondeo-compra");
 const { verificarAdministrador } = require("./sesion");
 const { anularVenta, solicitarAnulacion } = require("./ventas");
 const { turismo } = require("./recepcion");
@@ -267,6 +268,100 @@ async function estadisticas(ctx) {
   };
 }
 
+// Los envíos y las ventas son independientes. Unirlos por boca multiplicaría
+// cada ticket por la cantidad de renglones recibidos.
+async function resumenBocas(ctx) {
+  const { db, pid, query } = ctx;
+  const desde = query.desde ?? U.sumarDias(U.hoy(), -1);
+  const hasta = query.hasta ?? desde;
+  if (!U.esFechaIso(desde) || !U.esFechaIso(hasta) || desde > hasta) throw U.error("Revisá el período del resumen");
+  const fin = U.sumarDias(hasta, 1);
+  const criterio = query.criterio ?? "despacho";
+  if (!["recepcion", "despacho"].includes(criterio)) throw U.error("Elegí mercadería recibida o enviada");
+  const corte = query.corte ?? "17:00";
+  if (typeof corte !== "string" || !/^([01]\d|2[0-3]):[0-5]\d$/.test(corte)) throw U.error("Revisá la hora de inicio de la noche");
+  const bocaId = U.id(query.boca_id, "El número de boca", false);
+  if (bocaId) exigirBoca(ctx, bocaId);
+  const alcance = alcanceCajas(ctx, "b.id");
+  const bocas = await db.all(`SELECT b.id, b.nombre, b.activo FROM predio_boca b
+    WHERE b.predio_id = ?${alcance.sql} ORDER BY b.orden, b.nombre`, [pid, ...alcance.params]);
+  if (bocaId && !bocas.some(b => Number(b.id) === bocaId)) throw U.error("No encontramos esa boca", 404);
+
+  const importes = () => ({ costo: 0, vendido: 0, mediodia: 0, noche: 0, sin_costo: 0, renglones: 0, ventas: 0 });
+  const porBoca = new Map();
+  for (const b of bocas) {
+    const id = Number(b.id);
+    if (!bocaId || id === bocaId) porBoca.set(id, { boca_id: id, boca: b.nombre, cajas: [], ...importes() });
+  }
+  if (porBoca.size) {
+    const ids = [...porBoca.keys()];
+    const lista = db.lista(ids.length);
+    const params = [pid, ...ids, desde, fin];
+    const fecha = criterio === "despacho" ? "s.fecha_despacho" : "s.fecha_recepcion";
+    const estado = criterio === "despacho" ? "s.estado IN ('DESPACHADA','RECIBIDA')" : "s.estado = 'RECIBIDA'";
+    // El costo general vigente al salir no cambia con una compra posterior,
+    // ni con los márgenes de venta específicos de una boca.
+    const envios = await db.all(`SELECT s.boca_destino_id, s.cantidad,
+      (SELECT h.precio_compra FROM predio_precio_historial h
+       WHERE h.predio_id = s.predio_id AND h.producto_id = s.producto_id
+         AND h.boca_id IS NULL AND h.fecha <= s.fecha_despacho
+       ORDER BY h.fecha DESC, h.id DESC LIMIT 1) AS precio
+      FROM predio_solicitud s WHERE s.predio_id = ? AND s.boca_destino_id IN (${lista})
+        AND ${estado} AND ${fecha} >= ? AND ${fecha} < ?`, params);
+    for (const e of envios) {
+      const fila = porBoca.get(Number(e.boca_destino_id));
+      fila.renglones++;
+      if (Number(e.precio) > 0) fila.costo += Math.round(subtotalCompra(e.cantidad, e.precio) * 100);
+      else fila.sin_costo++;
+    }
+    // Una caja puede atender ambos servicios sin un cierre intermedio. El
+    // corte se aplica a la hora local de cada ticket, incluso en turnos abiertos.
+    const cajas = await db.all(`SELECT id, boca_id, nombre, activo FROM predio_caja
+      WHERE predio_id = ? AND boca_id IN (${lista}) ORDER BY nombre, id`, [pid, ...ids]);
+    const ventas = await db.all(`SELECT boca_id, caja_id, COUNT(*) AS ventas, SUM(total) AS vendido,
+        SUM(CASE WHEN SUBSTR(fecha, 12, 5) < ? THEN total ELSE 0 END) AS mediodia
+      FROM predio_venta WHERE predio_id = ? AND boca_id IN (${lista})
+        AND estado = 'CONFIRMADA' AND fecha >= ? AND fecha < ? GROUP BY boca_id, caja_id`, [corte, ...params]);
+    const porCaja = new Map(cajas.map(c => [Number(c.id), c]));
+    for (const v of ventas) {
+      const fila = porBoca.get(Number(v.boca_id));
+      const caja_id = Number(v.caja_id);
+      const caja = porCaja.get(caja_id);
+      const vendido = Math.round(Number(v.vendido) * 100);
+      const mediodia = Math.round(Number(v.mediodia) * 100);
+      fila.ventas += Number(v.ventas);
+      fila.vendido += vendido;
+      fila.mediodia += mediodia;
+      fila.noche += vendido - mediodia;
+      const propia = Number(caja?.boca_id) === fila.boca_id;
+      fila.cajas.push({ caja_id, caja: propia ? caja.nombre : "Caja " + caja_id,
+        vendido: vendido / 100, mediodia: mediodia / 100, noche: (vendido - mediodia) / 100 });
+      if (propia) porCaja.delete(caja_id);
+    }
+    for (const c of porCaja.values()) {
+      if (Number(c.activo)) porBoca.get(Number(c.boca_id)).cajas.push({
+        caja_id: Number(c.id), caja: c.nombre, vendido: 0, mediodia: 0, noche: 0,
+      });
+    }
+  }
+  const totales = importes();
+  const filas = [];
+  for (const b of bocas) {
+    const fila = porBoca.get(Number(b.id));
+    if (!fila || (!bocaId && !Number(b.activo) && !fila.renglones && !fila.ventas)) continue;
+    fila.cajas.sort((a, b) => a.caja.localeCompare(b.caja, "es", { numeric: true }));
+    for (const k of Object.keys(totales)) totales[k] += fila[k];
+    filas.push(fila);
+  }
+  for (const f of [...filas, totales]) {
+    f.costo /= 100;
+    f.vendido /= 100;
+    f.mediodia /= 100;
+    f.noche /= 100;
+  }
+  return { desde, hasta, criterio, corte, bocas, filas, totales };
+}
+
 // Resumen del día para quienes gestionan cajas, o del turno para un cajero.
 async function inicio(ctx) {
   const db = ctx.db;
@@ -314,6 +409,7 @@ module.exports = {
     { m: "GET", p: "/avisos/historial", h: historialAvisos },
     { m: "POST", p: "/avisos/:id/leer", h: leerAviso, escritura: true },
     { m: "GET", p: "/estadisticas", h: estadisticas, roles: ["ADMIN"] },
+    { m: "GET", p: "/estadisticas/resumen-bocas", h: resumenBocas, roles: ROLES_GESTION_CAJA },
     { m: "GET", p: "/estadisticas/estadias", h: estadisticasEstadias, roles: ["ADMIN"] },
     { m: "GET", p: "/inicio", h: inicio },
   ],

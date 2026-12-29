@@ -15,7 +15,8 @@
   P.ruta.registrar(/^\/inicio$/, function (c) {
     var ses = P.estado.sesion;
     var nombre = String(ses.usuario.nombre || "").replace(" (sistema general)", "").split(" ")[0];
-    c.appendChild(h("div.pagina-cabecera", h("h1.titulo-pagina", P.saludo() + ", " + nombre)));
+    c.appendChild(h("div.pagina-cabecera", h("h1.titulo-pagina", P.saludo() + ", " + nombre),
+      P.btn("Resumen por boca", { icono: "estadisticas", onclick: function () { P.ruta.ir("/inicio/resumen-bocas"); } })));
     var relevo = P.avisoRelevoLan();
     c.appendChild(relevo.elemento);
     c.appendChild(h("div#inicio-estadias-vencidas", { hidden: !P.estado.estadiasVencidas },

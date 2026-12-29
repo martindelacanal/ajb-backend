@@ -632,6 +632,19 @@ pendiente. El descuento de haberes siempre queda pendiente de la departamental.
   una de las filas elegidas, se cancela la operación completa para que puedas revisarla.
   La vista abarca las bocas asignadas y permite buscar por las observaciones.
   **Pedir productos** inicia una solicitud que aún necesita despacho.
+- En **Inicio → Resumen por boca**, Administración y Supervisión pueden comparar
+  el costo de la mercadería y el total vendido. Supervisión ve sus bocas asignadas.
+  El informe abre en **Ayer** y **Enviada**. Elegí una boca o todas y las fechas desde y hasta.
+  **Enviada** usa la fecha de despacho e incluye la mercadería en camino. **Recibida**
+  usa la fecha de recepción. Ambas excluyen los envíos anulados.
+  El costo usa el precio de compra del historial al despachar, con redondeo por
+  renglón. Si falta ese precio o vale cero, el informe lo indica y muestra solo
+  el costo conocido. **Vendido** suma las ventas confirmadas de todas las cajas
+  del día completo, incluso si el turno sigue abierto. Si hay varias cajas, se muestra
+  cuánto vendió cada una. **Noche desde** separa las ventas por la hora del ticket.
+  Las anteriores a esa hora cuentan en **Mediodía** y las demás en **Noche**.
+  Cambiar esa hora no modifica el total ni los cierres de caja.
+  **Imprimir** y **Descargar PDF** mantienen los filtros y los importes de pantalla.
 - En Miramar, Administración y Supervisión disponen de dos acciones por envío.
   Desde **Solicitudes → Para recibir**, la boca de destino elige **Recibir todo** en
   cualquier renglón del envío. Revisá el número, los productos, las cantidades y las

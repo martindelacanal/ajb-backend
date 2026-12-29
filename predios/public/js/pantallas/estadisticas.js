@@ -156,7 +156,8 @@
     botonPeriodo.setAttribute("aria-expanded", "false");
     filtrosPeriodo.setAttribute("role", "region");
     filtrosPeriodo.setAttribute("aria-labelledby", botonPeriodo.id);
-    c.appendChild(P.cabeceraConAcciones("Estadísticas", null, h("div.fila", botonPeriodo,
+    c.appendChild(P.cabeceraConAcciones("Estadísticas", null, h("div.fila",
+      P.btn("Resumen por boca", { icono: "estadisticas", onclick: function () { P.ruta.ir("/inicio/resumen-bocas"); } }), botonPeriodo,
       P.botonLimpiarFiltros(function () {
         boca.value = "";
         estadias.limpiar();

@@ -714,6 +714,37 @@ table.tabla { width: 100%; border-collapse: separate; border-spacing: 0; font-si
 .inicio-cajas li > div:first-child { flex: 1 1 180px; overflow-wrap: anywhere; }
 .inicio-cajas li > div:last-child { margin-left: auto; }
 .inicio-cajas .chip { max-width: 100%; white-space: normal; }
+.tabla-filtros.filtros-bocas { gap: 12px; }
+.tabla-filtros.filtros-bocas > .filtro-rango-fechas { flex-basis: 310px; gap: 12px; }
+.tabla-filtros.filtros-bocas > .campo { flex-basis: 136px; }
+.tabla-filtros.filtros-bocas > .campo-boca { flex-basis: 178px; }
+.resumen-bocas th div { font-weight: 600; text-transform: none; letter-spacing: normal; }
+.resumen-bocas td { font-size: 15px; overflow-wrap: anywhere; }
+.resumen-bocas td:first-child, .resumen-bocas .vendido { font-weight: 800; }
+.resumen-bocas .por-caja td { padding-block: 6px; color: var(--texto-2); font-size: 14px; font-weight: 400; }
+.resumen-bocas .por-caja td:first-child { padding-left: 30px; }
+.resumen-bocas .chico { color: #854600; font-weight: 700; }
+.resumen-bocas tfoot td { background: var(--cielo); color: var(--azul-hondo); font-size: 16px; font-weight: 800; }
+@media (max-width: 760px) {
+  .tabla-filtros.filtros-bocas > .campo, .tabla-filtros.filtros-bocas > button { flex: 1 1 calc(50% - 6px); }
+  .tabla-filtros.filtros-bocas > .filtro-rango-fechas { flex-basis: 100%; }
+  .resumen-bocas thead { position: absolute; clip: rect(0, 0, 0, 0); }
+  .resumen-bocas, .resumen-bocas tbody, .resumen-bocas tfoot { display: block; }
+  .resumen-bocas tr { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); border-top: 1px solid var(--borde); }
+  .tabla.resumen-bocas td { border: 0; padding: 6px 12px; text-align: left; }
+  .resumen-bocas td:first-child { grid-column: 1 / -1; }
+  .resumen-bocas td[data-titulo]::before { display: block; content: attr(data-titulo); color: var(--texto-2); font-size: 12px; font-weight: 600; }
+  .resumen-bocas .vendido { grid-area: 2 / 2; }
+  .resumen-bocas .por-caja .costo { display: none; }
+  .resumen-bocas .por-caja td:first-child { grid-column: 1; grid-row: 1; align-self: end; font-weight: 700; }
+  .resumen-bocas .por-caja .vendido { grid-row: 1; }
+}
+@media (min-width: 380px) and (max-width: 760px) {
+  .tabla-filtros.filtros-bocas > .filtro-rango-fechas { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 370px) {
+  .tabla-filtros.filtros-bocas > .campo-boca, .tabla-filtros.filtros-bocas > .campo-mercaderia { flex-basis: 100%; }
+}
 
 .paso-cuenta { display: inline-flex; align-items: center; justify-content: center; width: 30px; height: 30px; border-radius: 50%; background: var(--cielo); color: var(--azul); font-weight: 800; }
 .esperando { display: flex; flex-direction: column; align-items: center; gap: 14px; padding: 18px; text-align: center; }

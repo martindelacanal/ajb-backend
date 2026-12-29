@@ -68,6 +68,17 @@
     ".pie { margin-top: 26px; font-size: 10.5px; color: #5d7690; }";
   var ESTILO_A4 = "@page { size: A4; margin: 16mm 14mm; }" + ESTILO_DOCUMENTO;
 
+  P.imprimirResumenBocas = function (d, tabla) {
+    var nodo = h("div", h("div.cab", h("div", h("h1", "Resumen por boca"), d.predio), h("strong.der", d.periodo)),
+      tabla.cloneNode(true), d.aviso ? h("p", h("strong", d.aviso)) : null, h("p.gris", d.nota));
+    var estilo = ESTILO_A4 + "tr { break-inside: avoid; } td { overflow-wrap: anywhere; padding: 7px 5px; }" +
+      "th div { font-weight: normal; text-transform: none; letter-spacing: normal; } .vendido { font-weight: bold; }" +
+      ".por-caja { color: #36556f; font-size: 11px; break-before: avoid; } .por-caja td:first-child { padding-left: 18px; }" +
+      ".der { text-align: right; font-variant-numeric: tabular-nums; } .chico { font-size: 11px; color: #854600; }" +
+      "tfoot { display: table-row-group; } tfoot td { border-top: 2px solid #0d5482; font-weight: bold; }";
+    return imprimirHtml(nodo, estilo, d.archivo);
+  };
+
   // Un único diálogo de impresión. En A5 cada ejemplar comienza en su propia hoja.
   // En A4 se corta por la mitad y, si no entra, el duplicado pasa entero a otra hoja.
   var ESTILO_TICKET = ESTILO_DOCUMENTO +
