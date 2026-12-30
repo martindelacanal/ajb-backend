@@ -551,7 +551,7 @@
   P.anularVenta = function (d, alTerminar) {
     var v = d.venta;
     var directa = puedeAnular();
-    var titulo = (directa ? "Anular la venta N° " : "Solicitar anulación de la venta N° ") + v.id;
+    var titulo = (directa ? "Anular la venta N° " : "Solicitar anulación de la venta N° ") + (v.numero_ticket || v.id) + " · " + v.boca;
     var nota = directa ? "Si se cobró en efectivo, la devolución se registra en " + v.caja + "." : "El administrador revisará la venta y el motivo del pedido.";
     P.pedirTexto(titulo, { etiqueta: "Motivo", requerido: true, aceptar: directa ? "Confirmar anulación" : "Enviar pedido",
       peligro: directa, subtitulo: "Total " + P.f.pesos(v.total) + ". " + nota }).then(function (motivo) {
@@ -580,7 +580,7 @@
           v.estado !== "ANULADA" ? P.btn(v.observaciones ? "Editar nota" : "Agregar nota", { tipo: "texto", chico: true, icono: "editar", onclick: editarNota }) : null);
       }
       function editarNota() {
-        P.pedirTexto("Nota de la venta N° " + v.id, { etiqueta: "Nota", valor: v.observaciones || "", max: 255, aceptar: "Guardar nota",
+        P.pedirTexto("Nota de la venta N° " + (v.numero_ticket || v.id), { etiqueta: "Nota", valor: v.observaciones || "", max: 255, aceptar: "Guardar nota",
           placeholder: "Cabaña, parcela, quién retira…", subtitulo: "Sale en el ticket cuando se vuelve a imprimir. No cambia los importes." }).then(function (texto) {
           if (texto === null) return;
           P.post("/ventas/" + v.id + "/nota", { nota: texto }).then(function (r) {
@@ -604,7 +604,7 @@
         }).catch(function () {});
       }
       var m = P.modal({
-        titulo: "Venta N° " + v.id, subtitulo: P.f.fechaHora(v.fecha) + " · " + v.boca + " · " + v.caja + " · " + v.usuario_nombre,
+        titulo: "Ticket N° " + (v.numero_ticket || v.id), subtitulo: P.f.fechaHora(v.fecha) + " · " + v.boca + " · " + v.caja + " · " + v.usuario_nombre,
         ancho: "ancha",
         contenido: h("div.columna",
           v.estado === "ANULADA" ? P.mensaje("Anulada por " + v.anulada_por + " el " + P.f.fechaHora(v.anulada_fecha) + ": " + String(v.anulacion_motivo || "sin motivo").replace(/[.\s]+$/, "") + "." +
@@ -640,6 +640,7 @@
   function tablaVentasCaja(clave, alcance, alError) {
     var tabla = P.tabla({
       listado: "ventas", claveEstado: clave, filtrosFijos: alcance, filtrosOcultos: ["boca", "caja", "usuario"],
+      placeholderBuscar: "Ticket (#123), cliente o cajero…",
       columnasOcultas: ["boca"],
       alClickFila: function (f) { P.verVenta(f.id, tabla.recargar); },
       alError: alError,

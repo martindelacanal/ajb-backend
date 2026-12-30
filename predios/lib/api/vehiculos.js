@@ -2,6 +2,7 @@
 
 const U = require("../util");
 const { resumirCuenta } = require("../cuenta-estadia");
+const { ticketEstadia, rotuloTicket } = require("../tickets-venta");
 const { randomBytes } = require("node:crypto");
 const { ROLES_GESTION_CAJA, esSupervisor } = require("./comun");
 const { permiso: exigirRecepcion } = require("./recepcion");
@@ -34,7 +35,7 @@ function detalleDeuda(m, nombres) {
   if (!Object.hasOwn(concepto, clave) || ["CARGA", "RETIRO"].includes(clave) && medio === "AL_SALIR") return null;
   const importe = Number(m.importe) * (clave === "DIFERENCIAL" ? 1 : -1);
   if (!importe) return null;
-  const detalle = [nombres.get(Number(m.huesped_id)), m.venta_id ? "Venta N° " + m.venta_id : null].filter(Boolean).join(" · ");
+  const detalle = [nombres.get(Number(m.huesped_id)), m.venta_id ? "Venta N° " + rotuloTicket(m) : null].filter(Boolean).join(" · ");
   return { concepto: concepto[clave], importe, detalle, fecha };
 }
 
@@ -71,8 +72,9 @@ async function conDeuda(t, ctx, filas) {
     const filtro = " WHERE predio_id=? AND reserva_id IN (" + t.lista(ids.length) + ")";
     const params = [ctx.pid, ...ids];
     const huespedes = porReserva(await t.all("SELECT id,reserva_id,dni,nombre,saldo,ultima_revision FROM predio_huesped" + filtro, params));
-    const movimientos = porReserva(await t.all(`SELECT id,reserva_id,huesped_id,venta_id,fecha,concepto,medio,importe
-      FROM predio_estadia_mov` + filtro + " ORDER BY id DESC", params));
+    const movimientos = porReserva(await t.all(`SELECT m.id,m.reserva_id,m.huesped_id,m.venta_id,m.fecha,m.concepto,m.medio,m.importe,
+      ${ticketEstadia.campos} FROM predio_estadia_mov m ${ticketEstadia.union}
+      WHERE m.predio_id=? AND m.reserva_id IN (${t.lista(ids.length)}) ORDER BY m.id DESC`, params));
     for (const fila of lote) {
       const { revision, ...datos } = fila;
       const personas = huespedes.get(Number(fila.id)) || [];

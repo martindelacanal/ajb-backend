@@ -32,6 +32,7 @@ const { exigirTraspasoDirecto, exigirAccionEnvio, exigirAjusteStock } = require(
 const { puedeGestionarReservas, exigirBoca } = require("../../predios/lib/api/comun");
 const { crearMysql } = require("../../predios/lib/db-mysql");
 const { TIPOS_PERMISO, textoDe } = require("../../predios/lib/listados");
+const { ticketPermiso, referenciaTicket } = require("../../predios/lib/tickets-venta");
 const { autenticarCuentaPredio, cerrarSesionPredio, esTokenPredio } = require("../security/predios-acceso");
 
 const pool = () => mysqlConnection.promise();
@@ -443,7 +444,9 @@ function crearRouterAdmin() {
          WHERE predio_id = ? ORDER BY id DESC LIMIT 30`, [p.id]);
       const [eventos] = await pool().query("SELECT id, fecha, tipo, detalle FROM predio_evento WHERE predio_id = ? ORDER BY id DESC LIMIT 30", [p.id]);
       const [permisos] = await pool().query(
-        `SELECT x.id, x.tipo, x.referencia_id, x.usuario_nombre, x.detalle, x.fecha_solicitud, b.nombre AS boca FROM predio_permiso x
+        `SELECT x.id, x.tipo, x.referencia_id, x.usuario_nombre, x.detalle, x.fecha_solicitud, b.nombre AS boca,
+           ${ticketPermiso.numero} AS numero_ticket FROM predio_permiso x
+         ${ticketPermiso.union}
          LEFT JOIN predio_boca b ON b.predio_id = x.predio_id AND b.id = x.boca_id
          WHERE x.predio_id = ? AND x.estado = 'PENDIENTE' ORDER BY x.id DESC LIMIT 20`, [p.id]);
       res.json({
@@ -457,7 +460,7 @@ function crearRouterAdmin() {
         }),
         eventos: eventos.map(C.normalizar),
         permisos: permisos.map((x) => ({ ...C.normalizar(x), tipo_texto: x.tipo === "ANULAR_VENTA"
-          ? `anular el ticket N° ${x.referencia_id}. Al aprobar se registra la anulación` : textoDe(TIPOS_PERMISO, x.tipo) })),
+          ? `anular el ticket N° ${x.numero_ticket}. Al aprobar se registra la anulación` : textoDe(TIPOS_PERMISO, x.tipo) })),
       });
     } catch (e) { responderError(res, e); }
   });
@@ -737,11 +740,13 @@ function crearRouterSync() {
     const [admins] = await pool().query(
       "SELECT u.id FROM usuario u JOIN rol r ON r.id = u.rol_id WHERE r.nombre = 'admin' AND (u.habilitado IS NULL OR UPPER(u.habilitado) NOT IN ('N', 'NO', '0'))");
     for (const permiso of permisos.slice(0, 5)) {
+      const ticket = permiso.tipo === "ANULAR_VENTA"
+        ? await referenciaTicket(crearMysql(pool(), { predioId: p.id }), p.id, permiso.referencia_id) : null;
       for (const a of admins) {
         await crearNotificacion(pool(), {
           usuarioId: a.id,
           tipo: "PREDIO_PERMISO_PENDIENTE",
-          titulo: permiso.tipo === "ANULAR_VENTA" ? `${p.nombre}: pedido de anulación del ticket N° ${permiso.referencia_id}`
+          titulo: ticket ? `${p.nombre}: pedido de anulación del ticket N° ${ticket}`
             : `${p.nombre}: ${permiso.usuario_nombre || "un usuario"} pide autorización`,
           mensaje: `Para ${textoDe(TIPOS_PERMISO, permiso.tipo).toLowerCase()}${permiso.detalle ? ` (${permiso.detalle})` : ""}. Podés aprobarlo desde Predios.`,
           payload: { predio: p.codigo, permiso_id: permiso.id },

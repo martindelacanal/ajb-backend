@@ -1,6 +1,7 @@
 "use strict";
 const { verificarOperador, turnoAbierto } = require("../turnos-caja");
 const { esCierreDeSaldo, resumirCuenta, repartir } = require("../cuenta-estadia");
+const { referenciaTicket } = require("../tickets-venta");
 
 const U = require("../util"),
   N = require("../negocio"),
@@ -405,7 +406,7 @@ async function verificarAnulaciones(t, ctx, id, a, seleccion = null) {
       AND cierre.reserva_id=m.reserva_id AND cierre.huesped_id=m.huesped_id
       AND cierre.id>m.id AND cierre.concepto='CIERRE_SALIDA')
     LIMIT 1${t.forUpdate}`, [ctx.pid, id, ultimo, ...ids]);
-  if (pendiente) throw U.error(`Resolvé la anulación pendiente del ticket N° ${pendiente.venta_id} antes de liquidar la estadía.`, 409);
+  if (pendiente) throw U.error(`Resolvé la anulación pendiente del ticket N° ${await referenciaTicket(t, ctx.pid, pendiente.venta_id)} antes de liquidar la estadía.`, 409);
 }
 
 async function prepararSalida(t, ctx, b, salida) {
@@ -620,7 +621,8 @@ async function aplicarVenta(t, ctx, huespedId, n, venta, reversa = false) {
   await N.actualizar(t, ctx, "predio_huesped", h.id, {
     saldo: U.redondear(Number(h.saldo) + delta)
   });
-  await movimiento(t, ctx, h.reserva_id, reversa ? "ANULACION" : "COMPRA", delta, "SALDO", "Venta N° " + venta, h.id, venta);
+  const referencia = await referenciaTicket(t, ctx.pid, venta);
+  await movimiento(t, ctx, h.reserva_id, reversa ? "ANULACION" : "COMPRA", delta, "SALDO", "Venta N° " + referencia, h.id, venta);
 }
 async function verPlanilla(ctx) {
   permiso(ctx);

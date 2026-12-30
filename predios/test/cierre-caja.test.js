@@ -93,7 +93,7 @@ test("rehacer un temporal corregido conserva la venta por QR y la anulación del
   const antes = await foto();
   const detalle = await get(admin, `/caja/cierres/${id}`);
   const par = await db.all("SELECT id FROM predio_caja_movimiento WHERE venta_id=? ORDER BY id", [efectivo.id]);
-  assert.deepEqual(detalle.anulaciones_efectivo, [{ venta_id: efectivo.id, ingreso_id: par[0].id, egreso_id: par[1].id, importe: 500 }]);
+  assert.deepEqual(detalle.anulaciones_efectivo, [{ venta_id: efectivo.id, numero_ticket: efectivo.numero_ticket, ingreso_id: par[0].id, egreso_id: par[1].id, importe: 500 }]);
   assert.deepEqual([detalle.anulacion.contar, detalle.anulacion.queda_fija, detalle.anulacion.reabrir], [true, true, false]);
   const fila = (await get(admin, "/listados/cierres", { q: String(id) })).filas[0];
   assert.deepEqual([fila.estado, fila.efectivo_contado, fila.recibido, fila.diferencia], ["CORREGIDO", 2000, 1000, 1000]);

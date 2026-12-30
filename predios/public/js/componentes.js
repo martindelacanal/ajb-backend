@@ -189,7 +189,7 @@
       case "money": return h("span.dinero" + (col.signo && Number(valor) < 0 ? ".negativo" : ""), P.f.pesos(valor));
       case "qty": return h("span.numero" + (col.signo ? (Number(valor) < 0 ? ".negativo" : ".positivo") : (Number(valor) < 0 ? ".negativo" : "")), (col.signo && Number(valor) > 0 ? "+" : "") + P.f.numero(valor));
       case "pct": return P.f.pct(valor);
-      case "int": return P.f.entero(valor);
+      case "int": return col.clave === "numero_ticket" ? String(valor).padStart(6, "0") : P.f.entero(valor);
       case "bool": return Number(valor) ? "Sí" : "—";
       case "date": return P.f.fecha(valor);
       case "dt": return P.f.fechaHora(valor);
@@ -1034,6 +1034,18 @@
           P.opciones(f.fuente).then(function (ops) {
             ops.forEach(function (o) { var op = h("option", { value: o.valor }, o.texto); if (String(o.valor) === String(estado.filtros[f.clave])) op.selected = true; control.appendChild(op); });
           }).catch(function () {});
+        } else if (f.tipo === "numero") {
+          control = P.input({ valor: valor, inputmode: "numeric", max: 10, placeholder: "Ej. 000123" });
+          var demora;
+          var filtrarNumero = function () {
+            clearTimeout(demora);
+            estado.filtros[f.clave] = control.value.trim();
+            estado.pagina = 1;
+            cargar();
+          };
+          control.addEventListener("input", function () { clearTimeout(demora); demora = setTimeout(filtrarNumero, 300); });
+          control.addEventListener("keydown", function (ev) { if (ev.key === "Enter") { ev.preventDefault(); filtrarNumero(); } });
+          limpiarControles.push(function () { clearTimeout(demora); });
         } else if (f.tipo === "desde" || f.tipo === "hasta" || f.tipo === "personalizado") {
           control = P.input({ tipo: "date", valor: valor });
           control.addEventListener("change", function () { estado.filtros[f.clave] = control.value; estado.pagina = 1; cargar(); });

@@ -136,6 +136,20 @@ test("Descuento Turismo se indica en ambos ejemplares sin pedir autorización de
   }
 });
 
+test("cliente, comanda y copias de Recepción imprimen el correlativo de la boca, aun al reimprimir", async () => {
+  for (const datos of [ticket, { ...ticket, ancho: 58 }, recepcion, { ...recepcion, papel_recepcion: "A4" }]) {
+    const s = impresora();
+    await s.P.imprimirTicket({ ...datos, venta: { ...datos.venta, numero_ticket: 7 } }, { comanda: true, reimpresion: true });
+    const copias = partes(s.trabajos[0]).filter(c => c.trim());
+    assert.equal(copias.length, datos.recepcion ? 3 : 2);
+    for (const copia of copias) {
+      assert.match(copia, datos.recepcion ? /Ticket N° 000007/ : /TICKET NRO: 000007/);
+      assert.match(copia, datos.recepcion ? /Recepción/ : /COMEDOR/);
+      assert.doesNotMatch(copia, /000042/);
+    }
+  }
+});
+
 test("Recepción imprime en un solo trabajo el original para Recepción y el duplicado para la persona en dos A5 por defecto", async () => {
   const s = impresora();
   await s.P.imprimirTicket(recepcion);
@@ -619,8 +633,8 @@ test("el cierre definitivo A4 muestra los turnos, las ventas y los movimientos s
     confirmadas: 2, total: 20400,
     ventas: [
       { id: 1, fecha: inicio, usuario_nombre: "Ana", total: 4000, pagos: [{ forma: "QR", importe: 4000 }] },
-      { id: 2, fecha: relevo, usuario_nombre: "Juan", total: 16400, pagos: [{ forma: "EFECTIVO", importe: 16400 }] },
-      { id: 3, fecha: relevo, usuario_nombre: "Juan", total: 100, anulada: true, pagos: [{ forma: "EFECTIVO", importe: 100 }] },
+      { id: 72, numero_ticket: 2, fecha: relevo, usuario_nombre: "Juan", total: 16400, pagos: [{ forma: "EFECTIVO", importe: 16400 }] },
+      { id: 84, numero_ticket: 3, fecha: relevo, usuario_nombre: "Juan", total: 100, anulada: true, pagos: [{ forma: "EFECTIVO", importe: 100 }] },
     ],
     por_forma: [{ forma: "QR", total: 4000 }, { forma: "EFECTIVO", total: 16400 }],
     arqueo: {
@@ -633,9 +647,9 @@ test("el cierre definitivo A4 muestra los turnos, las ventas y los movimientos s
       ],
       movimientos: [
         { id: 10, fecha: inicio, cierre_id: 45, usuario_nombre: "Ana", concepto: "SALDO_APERTURA", tipo: "INGRESO", importe: 30000 },
-        { id: 11, fecha: relevo, cierre_id: 48, usuario_nombre: "Juan", concepto: "VENTA", tipo: "INGRESO", venta_id: 2, importe: 16400 },
-        { id: 12, fecha: relevo, cierre_id: 48, usuario_nombre: "Juan", concepto: "VENTA", tipo: "INGRESO", venta_id: 3, importe: 100 },
-        { id: 13, fecha: relevo, cierre_id: 48, usuario_nombre: "Juan", concepto: "ANULACION_VENTA", tipo: "EGRESO", venta_id: 3, importe: 100 },
+        { id: 11, fecha: relevo, cierre_id: 48, usuario_nombre: "Juan", concepto: "VENTA", tipo: "INGRESO", venta_id: 72, numero_ticket: 2, importe: 16400 },
+        { id: 12, fecha: relevo, cierre_id: 48, usuario_nombre: "Juan", concepto: "VENTA", tipo: "INGRESO", venta_id: 84, numero_ticket: 3, importe: 100 },
+        { id: 13, fecha: relevo, cierre_id: 48, usuario_nombre: "Juan", concepto: "ANULACION_VENTA", tipo: "EGRESO", venta_id: 84, numero_ticket: 3, importe: 100 },
         { id: 14, fecha, cierre_id: 48, usuario_nombre: "Adrián", concepto: "RETIRO_DINERO", tipo: "EGRESO", importe: 2000, recibo: "R-12" },
         { id: 15, fecha, cierre_id: 48, usuario_nombre: "Adrián", concepto: "OTROS", tipo: "EGRESO", importe: 100, observaciones: "Faltante en el cierre N° 48" },
         { id: 16, fecha, cierre_id: 48, usuario_nombre: "Adrián", concepto: "CIERRE_CAJA", tipo: "EGRESO", importe: 14300 },
@@ -650,6 +664,8 @@ test("el cierre definitivo A4 muestra los turnos, las ventas y los movimientos s
   assert.match(hoja, /Saldo anterior Efectivo esperado Contado Diferencia Retiro al cerrar Saldo final/);
   assert.match(hoja, /N° 48 2026-12-29 08:00 30\.000,00 44\.400,00 44\.300,00 -100,00 14\.300,00 30\.000,00 .*Revisar faltante/);
   assert.match(hoja, /Atendió Ana QR .*Atendió Juan Efectivo/);
+  assert.match(hoja, /000002 .*000003/);
+  assert.doesNotMatch(hoja, /000072|000084/);
   assert.match(hoja, /Venta en efectivo N° 2 .*Anulación de venta N° 3 .*Retiro de dinero Recibo R-12 .*Ajuste Faltante en el cierre N° 48 .*Retiro al cerrar Adrián/);
   assert.match(hoja, /Total de movimientos 46\.500,00 16\.500,00 Diferencia neta \$ -100,00 .*Total de retiros \$ 16\.300,00/);
   assert.match(texto(trabajos[0].head), /thead \{ display: table-header-group/);

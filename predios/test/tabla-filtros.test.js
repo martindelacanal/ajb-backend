@@ -92,6 +92,31 @@ function pantalla(history) {
 }
 const resolver = () => new Promise(resolve => setImmediate(resolve));
 
+test("Ventas combina Boca y N° de ticket al consultar y exportar, y limpia ambos sin dejar demoras", async () => {
+  const s = pantalla();
+  const tabla = s.P.tabla({ listado: "ventas", filtrosIniciales: { boca: "7" } });
+  await resolver();
+  const panel = tabla.el.querySelector(".tabla-filtros");
+  const campo = panel.querySelectorAll("label").find(n => n.firstChild.hijos.includes("N° de ticket")).querySelector("input");
+  assert.equal(campo.attrs.inputmode, "numeric");
+  campo.value = "000012";
+  campo.disparar("input");
+  campo.disparar("keydown");
+  await resolver();
+  assert.deepEqual({ ...tabla.parametros() }, { f_boca: "7", f_ticket: "000012" });
+  assert.equal(s.P.formatoCelda({ tipo: "int", clave: "numero_ticket" }, 12), "000012");
+  tabla.el.querySelector(".tabla-exportar").disparar("click");
+  s.menus.at(-1)[0].accion();
+  assert.match(s.descargas.at(-1), /f_boca=7&f_ticket=000012/);
+  campo.value = "14";
+  campo.disparar("input");
+  tabla.el.querySelectorAll("button").find(b => b.hijos.includes("Limpiar filtros")).disparar("click");
+  await esperar(350);
+  assert.equal(campo.value, "");
+  assert.deepEqual({ ...tabla.parametros() }, {});
+  assert.equal(s.solicitudes.length, 3);
+});
+
 test("el título y la ayuda de un selector no activan el primer rol ni la primera boca", () => {
   const { P } = pantalla();
   const rol = P.segmentado([{ valor: "CAJERO", texto: "Usuario de boca" }, { valor: "SUPERVISOR", texto: "Supervisor" }], "CAJERO");

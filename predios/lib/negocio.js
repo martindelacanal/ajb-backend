@@ -35,6 +35,9 @@ function filtrarColumnas(tabla, datos) {
 
 async function insertar(t, ctx, tabla, datos) {
   const id = await nuevoId(t, tabla, ctx.pid);
+  // Una venta puede registrar su comprobante con el ID reservado antes de
+  // salir en la cola de sincronización, todo en la misma transacción.
+  if (typeof datos === "function") datos = await datos(id);
   const fila = { ...filtrarColumnas(tabla, datos), predio_id: ctx.pid, id };
   if (TABLAS[tabla].auditoria) {
     const ahora = fechaHora();

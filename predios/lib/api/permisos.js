@@ -5,6 +5,7 @@
 
 const U = require("../util");
 const N = require("../negocio");
+const { ticketVenta, ticketPermiso } = require("../tickets-venta");
 const { listarAvisos, historialAvisos, leerAviso } = require("../avisos");
 const { revisarPreciosVencidos } = require("../precios");
 const { revisarStockMinimo } = require("../stock-minimo");
@@ -134,8 +135,10 @@ async function avisos(ctx) {
     const alcance = alcanceCajas(ctx, "x.boca_id");
     const tipo = esAdmin(ctx) ? "" : " AND x.tipo = 'ANULAR_VENTA'";
     salida.permisos = await db.all(
-      `SELECT x.id, x.tipo, x.referencia_id, x.usuario_nombre, x.detalle, x.fecha_solicitud, b.nombre AS boca, c.nombre AS caja
+      `SELECT x.id, x.tipo, x.referencia_id, x.usuario_nombre, x.detalle, x.fecha_solicitud, b.nombre AS boca, c.nombre AS caja,
+        ${ticketPermiso.numero} AS numero_ticket
        FROM predio_permiso x LEFT JOIN predio_boca b ON b.predio_id = x.predio_id AND b.id = x.boca_id
+       ${ticketPermiso.union}
        LEFT JOIN predio_caja c ON c.predio_id = x.predio_id AND c.id = x.caja_id
        WHERE x.predio_id = ? AND x.estado = 'PENDIENTE'${tipo}${alcance.sql} ORDER BY x.id DESC LIMIT 30`, [pid, ...alcance.params]);
   }
@@ -181,13 +184,15 @@ async function avisos(ctx) {
     }
     // Una anulación confirmada queda como USADO: quien la pidió necesita enterarse y saber cuánto devolver.
     salida.mis_permisos = await db.all(
-      `SELECT p.id, p.tipo, p.estado, p.referencia_id, p.vence, p.resuelto_por, p.resuelto_fecha,
-        (SELECT SUM(m.importe) FROM predio_caja_movimiento m WHERE m.predio_id = p.predio_id AND p.tipo = 'ANULAR_VENTA'
-          AND m.venta_id = p.referencia_id AND m.concepto = 'ANULACION_VENTA') AS devolver_efectivo
-       FROM predio_permiso p
-       WHERE p.predio_id = ? AND p.usuario_id = ? AND (p.estado = 'PENDIENTE'
-         OR ((p.estado IN ('APROBADO', 'RECHAZADO') OR (p.estado = 'USADO' AND p.tipo = 'ANULAR_VENTA')) AND p.resuelto_fecha >= ?))
-       ORDER BY p.id DESC LIMIT 10`, [pid, ctx.usuario.id, U.fechaHora(new Date(Date.now() - 2 * 3600000))]);
+      `SELECT x.id, x.tipo, x.estado, x.referencia_id, x.vence, x.resuelto_por, x.resuelto_fecha,
+        ${ticketPermiso.numero} AS numero_ticket, b.nombre AS boca,
+        (SELECT SUM(m.importe) FROM predio_caja_movimiento m WHERE m.predio_id = x.predio_id AND x.tipo = 'ANULAR_VENTA'
+          AND m.venta_id = x.referencia_id AND m.concepto = 'ANULACION_VENTA') AS devolver_efectivo
+       FROM predio_permiso x LEFT JOIN predio_boca b ON b.predio_id=x.predio_id AND b.id=x.boca_id
+       ${ticketPermiso.union}
+       WHERE x.predio_id = ? AND x.usuario_id = ? AND (x.estado = 'PENDIENTE'
+         OR ((x.estado IN ('APROBADO', 'RECHAZADO') OR (x.estado = 'USADO' AND x.tipo = 'ANULAR_VENTA')) AND x.resuelto_fecha >= ?))
+       ORDER BY x.id DESC LIMIT 10`, [pid, ctx.usuario.id, U.fechaHora(new Date(Date.now() - 2 * 3600000))]);
     if (ctx.sesion?.caja_id) {
       salida.apertura = await db.get(
         `SELECT a.id, a.importe, a.verificacion FROM predio_apertura a WHERE a.predio_id=? AND a.caja_id=?
@@ -422,7 +427,8 @@ async function inicio(ctx) {
     `SELECT COALESCE(SUM(CASE WHEN m.tipo = 'INGRESO' THEN m.importe ELSE -m.importe END), 0) AS s
      FROM predio_caja_movimiento m WHERE m.predio_id = ?${alcanceEfectivo.sql}`, [pid, ...alcanceEfectivo.params]);
   const ultimas = await db.all(
-    `SELECT v.id, v.fecha, v.total, v.forma_pago, v.afiliado_nombre, b.nombre AS boca FROM predio_venta v
+    `SELECT v.id, ${ticketVenta.numero} AS numero_ticket, v.fecha, v.total, v.forma_pago, v.afiliado_nombre, b.nombre AS boca FROM predio_venta v
+     ${ticketVenta.union}
      JOIN predio_boca b ON b.predio_id = v.predio_id AND b.id = v.boca_id
      WHERE v.predio_id = ? AND v.estado = 'CONFIRMADA'${alcance.sql} ORDER BY v.id DESC LIMIT 8`, [pid, ...alcance.params]);
   return {

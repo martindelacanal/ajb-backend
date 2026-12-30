@@ -77,7 +77,7 @@
 
   function referenciaVenta(p, v, reimpresion) {
     p.separar();
-    p.texto("TICKET NRO: " + String(v.id).padStart(6, "0"));
+    p.texto("TICKET NRO: " + String(v.numero_ticket || v.id).padStart(6, "0"));
     fechaHora(p, v.fecha);
     if (reimpresion) p.texto("*** REIMPRESION ***", "centro");
     if (v.estado === "ANULADA") p.texto("*** VENTA ANULADA ***", "centro");
@@ -203,7 +203,7 @@
     var partes = [comprobante(datos, reimpresion, comanda ? "CLIENTE" : "", talon)];
     if (talon) partes.push(talonDescuento(datos, reimpresion, talon));
     if (comanda) partes.push(comprobante(datos, reimpresion, "COMANDA - PREPARACION", talon));
-    return imprimir(partes, datos.ancho, "Ticket " + datos.venta.id);
+    return imprimir(partes, datos.ancho, "Ticket " + (datos.venta.numero_ticket || datos.venta.id));
   };
 
   // ------------------------------------------------------------------ cierres de caja
@@ -309,7 +309,7 @@
       });
     }
     if (control) (datos.anulaciones_efectivo || []).forEach(function (a) {
-      p.texto("VENTA NRO " + a.venta_id + " ANULADA. LOS MOVIMIENTOS " + a.ingreso_id + " Y " + a.egreso_id + " SE COMPENSAN.");
+      p.texto("VENTA NRO " + (a.numero_ticket || a.venta_id) + " ANULADA. LOS MOVIMIENTOS " + a.ingreso_id + " Y " + a.egreso_id + " SE COMPENSAN.");
     });
     if (c.observaciones) { p.separar(); p.texto("OBSERVACIONES: " + c.observaciones); }
     if (!anulado) {

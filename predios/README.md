@@ -386,6 +386,19 @@ el disponible para enviar y la réplica.
   del insumo activo aunque supere el rendimiento previsto. Al anular se devuelve
   exactamente lo descontado. El cajero puede seguir vendiendo sin pedir nuevos envíos.
   La venta directa y los envíos físicos desde Almacén siguen exigiendo existencias.
+- **Tickets por boca en Miramar**. Desde el 1 de enero de 2027 a las 00:00 de Argentina,
+  cada boca empieza en 1. Las cajas de una misma boca comparten la numeración, que continúa
+  al cambiar de turno, cerrar la caja o cambiar de año. Las anulaciones conservan el número.
+  Una reimpresión o un reintento del mismo cobro tampoco consume uno nuevo.
+  En **Estadísticas → Ventas → Filtros**, elegí **Boca** y escribí el **N° de ticket**
+  con o sin ceros. También podés buscar `#123` en Ventas o `ticket 123` en Movimientos.
+  En Caja, `#123` sigue buscando el número de movimiento.
+  Los tickets anteriores conservan su número original. Si hay coincidencias entre ambas
+  series, usá la fecha del papel para elegir la venta.
+  La venta y su número se guardan juntos. La clave interna `ticket.<boca>.<id de venta>`
+  de `predio_recepcion_recibo` incluye el ID con diez dígitos y guarda el número impreso
+  en `respuesta`. La réplica y los respaldos conservan esa asociación. Los pagos, los
+  cierres, el stock y las autorizaciones siguen vinculados por el ID general de venta.
 - Cada caja conserva su opción «Imprimir comanda». El ticket del cliente y la copia
   completa marcada COMANDA se imprimen en un único trabajo. En los rollos de 32 y 40
   columnas, cada comprobante deja ocho renglones antes de la guía de corte. El talón y

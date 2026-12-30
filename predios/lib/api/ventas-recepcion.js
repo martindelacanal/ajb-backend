@@ -4,6 +4,7 @@
 // ocupa un solo renglón. Los cobros de reservas tienen sus propios comprobantes.
 const U = require("../util");
 const N = require("../negocio");
+const { ticketVenta, ticketCaja } = require("../tickets-venta");
 const OpcionesBoca = require("../opciones-boca");
 const Cierres = require("../cierres");
 const { turnoAbierto } = require("../turnos-caja");
@@ -96,9 +97,10 @@ async function ventasDeCierre(ctx) {
       saldo_esperado, efectivo_contado, diferencia, retiro, queda_en_caja, observaciones, turno_id
     FROM predio_cierre WHERE predio_id=? AND caja_id=? AND boca_id=? AND id IN (${marcas})
       AND COALESCE(estado,'CERRADO')='CERRADO'`, params);
-  const movimientos = await ctx.db.all(`SELECT id, fecha, concepto, tipo, importe, observaciones, usuario_nombre,
-      cierre_id, venta_id, turno_id, recibo FROM predio_caja_movimiento
-    WHERE predio_id=? AND caja_id=? AND boca_id=? AND cierre_id IN (${marcas}) ORDER BY fecha, id`, params);
+  const movimientos = await ctx.db.all(`SELECT m.id, m.fecha, m.concepto, m.tipo, m.importe, m.observaciones, m.usuario_nombre,
+      m.cierre_id, m.venta_id, ${ticketCaja.numero} AS numero_ticket, m.turno_id, m.recibo FROM predio_caja_movimiento m
+    ${ticketCaja.union}
+    WHERE m.predio_id=? AND m.caja_id=? AND m.boca_id=? AND m.cierre_id IN (${marcas}) ORDER BY m.fecha, m.id`, params);
   // Una venta puramente electrónica no genera movimiento de efectivo. Usar
   // también sus turnos evita perder al cajero que sólo cobró por QR.
   const turnosIds = new Set([...datos.ventas, ...movimientos, ...cierres].map(x => x.turno_id).filter(Boolean));
@@ -127,9 +129,10 @@ async function ventasDeCierre(ctx) {
 }
 
 async function ventasDelPeriodo(ctx, filtro) {
-  const filas = await ctx.db.all(`SELECT v.id, v.fecha, v.turno_id, v.usuario_nombre, v.afiliado_nombre, v.afiliado_legajo, v.afiliado_dni, v.estado,
+  const filas = await ctx.db.all(`SELECT v.id, ${ticketVenta.numero} AS numero_ticket, v.fecha, v.turno_id, v.usuario_nombre, v.afiliado_nombre, v.afiliado_legajo, v.afiliado_dni, v.estado,
       v.total, COALESCE(p.forma,v.forma_pago) AS forma, COALESCE(p.importe,v.total) AS importe
     FROM predio_venta v LEFT JOIN predio_venta_pago p ON p.predio_id=v.predio_id AND p.venta_id=v.id
+    ${ticketVenta.union}
     WHERE v.predio_id=? AND ${filtro.sql} ORDER BY v.id, p.id`, [ctx.pid, ...filtro.params]);
   const actual = filtro.turno_actual;
   if (actual) {
@@ -148,7 +151,7 @@ async function ventasDelPeriodo(ctx, filtro) {
   for (const f of filas) {
     if (venta?.id !== f.id) {
       venta = {
-        id: f.id, fecha: f.fecha, nombre: f.afiliado_nombre, legajo: f.afiliado_legajo, dni: f.afiliado_dni,
+        id: f.id, numero_ticket: f.numero_ticket, fecha: f.fecha, nombre: f.afiliado_nombre, legajo: f.afiliado_legajo, dni: f.afiliado_dni,
         ...(filtro.cierre?.cierres ? { turno_id: f.turno_id, usuario_nombre: f.usuario_nombre } : {}),
         anulada: f.estado === "ANULADA", total: Number(f.total), pagos: [],
       };

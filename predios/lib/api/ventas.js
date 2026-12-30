@@ -6,6 +6,7 @@
 const U = require("../util");
 const { verificarOperador } = require("../turnos-caja");
 const N = require("../negocio");
+const { registrarVenta, ticketVenta } = require("../tickets-venta");
 const Padron = require("./padron");
 const Porciones = require("../porciones");
 const Balanza = require("../../public/js/balanza");
@@ -88,8 +89,9 @@ async function avisarSinStock(ctx) {
 
 async function datosTicket(db, ctx, ventaId) {
   const v = await db.get(
-    `SELECT v.*, b.nombre AS boca, c.nombre AS caja, c.ancho_ticket, c.imprimir_comanda
+    `SELECT v.*, ${ticketVenta.numero} AS numero_ticket, b.nombre AS boca, c.nombre AS caja, c.ancho_ticket, c.imprimir_comanda
      FROM predio_venta v
+     ${ticketVenta.union}
      JOIN predio_boca b ON b.predio_id = v.predio_id AND b.id = v.boca_id
      JOIN predio_caja c ON c.predio_id = v.predio_id AND c.id = v.caja_id
      WHERE v.predio_id = ? AND v.id = ?`, [ctx.pid, ventaId]);
@@ -277,7 +279,8 @@ async function crearVenta(ctx) {
       if (previa) {
         if (previa.huella !== recibo.huella) throw U.error("El comprobante corresponde a otra venta.", 409);
         const respuesta = JSON.parse(previa.respuesta);
-        return { ...respuesta, ticket: await datosTicket(t, ctx, respuesta.id) };
+        const ticket = await datosTicket(t, ctx, respuesta.id);
+        return { ...respuesta, numero_ticket: ticket.venta.numero_ticket, ticket };
       }
     }
     const forma = U.opcion(b.forma_pago || "EFECTIVO", FORMAS, "La forma de pago");
@@ -419,7 +422,7 @@ async function crearVenta(ctx) {
     }
 
     const ahora = U.fechaHora();
-    const ventaId = await N.insertar(t, ctx, "predio_venta", {
+    const { id: ventaId, numero_ticket: numero } = await registrarVenta(t, ctx, {
       boca_id: caja.boca_id, caja_id: caja.id, turno_id: puesto.turno_id || null, usuario_id: ctx.usuario.id,
       usuario_nombre: N.nombreActor(ctx), fecha: ahora, ...cliente,
       forma_pago: forma, codigo_pago: codigoPago, total, recibido, vuelto, estado: "CONFIRMADA", impresiones: 0,
@@ -442,17 +445,17 @@ async function crearVenta(ctx) {
       await N.moverStock(t, ctx, {
         bocaId: caja.boca_id, productoId: l.stockId, cantidad: -l.consumo, tipo: "VENTA",
         referenciaTipo: "venta", referenciaId: ventaId, motivo: l.stockId !== l.producto.id ? "CONSUMO_ESTIMADO" : null,
-        detalle: l.stockId !== l.producto.id ? `Venta N° ${ventaId} · ${l.cantidad} × ${l.producto.nombre} (consumo estimado)` : `Venta N° ${ventaId}`,
+        detalle: l.stockId !== l.producto.id ? `Venta N° ${numero} · ${l.cantidad} × ${l.producto.nombre} (consumo estimado)` : `Venta N° ${numero}`,
       });
     }
     if (efectivo > 0) {
       await N.insertar(t, ctx, "predio_caja_movimiento", {
         caja_id: caja.id, boca_id: caja.boca_id, fecha: ahora, concepto: "VENTA", tipo: "INGRESO", importe: efectivo,
-        observaciones: `Venta N° ${ventaId}`, venta_id: ventaId, turno_id: puesto.turno_id || null,
+        observaciones: `Venta N° ${numero}`, venta_id: ventaId, turno_id: puesto.turno_id || null,
         usuario_id: ctx.usuario.id, usuario_nombre: N.nombreActor(ctx),
       });
     }
-    const respuesta = { id: ventaId, total, vuelto, mensaje: `Venta N° ${ventaId} registrada` };
+    const respuesta = { id: ventaId, numero_ticket: numero, total, vuelto, mensaje: `Venta N° ${numero} registrada` };
     if (recibo) await N.insertar(t, ctx, "predio_recepcion_recibo", { ...recibo, respuesta: JSON.stringify(respuesta) });
     return { ...respuesta, ticket: await datosTicket(t, ctx, ventaId) };
   });
@@ -554,7 +557,9 @@ async function ventaParaAnulacion(t, ctx, id, directa = false) {
   // El cierre y la anulación deben ver el resultado de la operación que tomó la caja primero.
   if (t.forUpdate) await t.get(`SELECT id FROM predio_caja WHERE predio_id=? AND id=(
     SELECT caja_id FROM predio_venta WHERE predio_id=? AND id=?)${t.forUpdate}`, [ctx.pid, ctx.pid, id]);
-  const v = await N.exigir(t, ctx, "predio_venta", id, "No encontramos la venta", { bloquear: true });
+  const v = await t.get(`SELECT v.*, ${ticketVenta.numero} AS numero_ticket
+    FROM predio_venta v ${ticketVenta.union} WHERE v.predio_id=? AND v.id=?${t.forUpdate}`, [ctx.pid, id]);
+  if (!v) throw U.error("No encontramos la venta", 404);
   if (!esAdmin(ctx)) {
     exigirBoca(ctx, v.boca_id);
     if (!directa || !esSupervisor(ctx)) {
@@ -585,7 +590,7 @@ async function solicitarAnulacion(ctx, ventaId, detalle) {
       usuario_nombre: N.nombreActor(ctx), fecha_solicitud: U.fechaHora(),
     });
     await N.auditar(t, ctx, "Solicitud de anulación de venta", "venta", v.id, { permiso_id: id, motivo });
-    return { id, mensaje: `El administrador recibió el pedido de anulación de la venta N° ${v.id}.` };
+    return { id, mensaje: `El administrador recibió el pedido de anulación de la venta N° ${v.numero_ticket}.` };
   });
 }
 
@@ -612,7 +617,7 @@ async function anularVenta(ctx, permiso = null) {
     for (const mov of movimientos) {
       await N.moverStock(t, ctx, {
         bocaId: v.boca_id, productoId: mov.producto_id, cantidad: -Number(mov.cantidad), tipo: "ANULACION_VENTA",
-        referenciaTipo: "venta", referenciaId: id, detalle: `Anulación de la venta N° ${id}`,
+        referenciaTipo: "venta", referenciaId: id, detalle: `Anulación de la venta N° ${v.numero_ticket}`,
       });
     }
     const pagos = await t.all("SELECT * FROM predio_venta_pago WHERE predio_id=? AND venta_id=?", [ctx.pid, id]);
@@ -624,7 +629,7 @@ async function anularVenta(ctx, permiso = null) {
     if (efectivo > 0) {
       await N.insertar(t, ctx, "predio_caja_movimiento", {
         caja_id: v.caja_id, boca_id: v.boca_id, fecha, concepto: "ANULACION_VENTA", tipo: "EGRESO", importe: efectivo,
-        observaciones: `Anulación de la venta N° ${id}`, venta_id: id, turno_id: turnoDeCaja(ctx, v.caja_id),
+        observaciones: `Anulación de la venta N° ${v.numero_ticket}`, venta_id: id, turno_id: turnoDeCaja(ctx, v.caja_id),
         usuario_id: ctx.usuario.id, usuario_nombre: N.nombreActor(ctx),
       });
     }
@@ -635,7 +640,7 @@ async function anularVenta(ctx, permiso = null) {
       WHERE predio_id=? AND tipo='ANULAR_VENTA' AND referencia_id=? AND estado='PENDIENTE'`,
     [N.nombreActor(ctx), fecha, fecha, metodo, ctx.pid, id]);
     await N.auditar(t, ctx, "Anulación de venta", "venta", id, { motivo, total: Number(v.total), forma_pago: v.forma_pago, autorizacion: metodo });
-    return { id, mensaje: `Venta N° ${id} anulada`, devolver_efectivo: efectivo };
+    return { id, numero_ticket: v.numero_ticket, mensaje: `Venta N° ${v.numero_ticket} anulada`, devolver_efectivo: efectivo };
   });
 }
 

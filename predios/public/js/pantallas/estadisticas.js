@@ -197,7 +197,8 @@
       if (vista === "compras") {
         t = P.tabla({ listado: "compras", claveEstado: "est-compras", filtrosIniciales: filtros, alClickFila: function (f) { P.verCompra(f.id); } });
       } else if (vista === "ventas") {
-        t = P.tabla({ listado: "ventas", claveEstado: "est-ventas", filtrosIniciales: filtros, alClickFila: function (f) { P.verVenta(f.id); } });
+        t = P.tabla({ listado: "ventas", claveEstado: "est-ventas", filtrosIniciales: filtros, placeholderBuscar: "Ticket (#123), cliente o cajero…",
+          alClickFila: function (f) { P.verVenta(f.id); } });
       } else {
         t = P.tabla({ listado: vista, claveEstado: "est-" + vista, filtrosIniciales: filtros });
       }

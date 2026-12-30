@@ -12,6 +12,7 @@ const { IMPORTADOR } = require("./importacion");
 const { resolverLectura, sugerirCodigoImportado } = require("./codigo-barras");
 const Porciones = require("./porciones");
 const OpcionesBoca = require("./opciones-boca");
+const { ticketVenta, ticketCaja, ticketStock } = require("./tickets-venta");
 const { rehechoSql, reemplazaSql, lugarSql, vigenteSql, porRehacerSql } = require("./cierres");
 
 const DESTINOS = [
@@ -656,10 +657,20 @@ L.altas = {
   },
 };
 
+// La venta se abre por ID. El número del papel se combina con la boca y
+// con los demás filtros, también en los CSV y antes de paginar.
+const columnaTicket = { clave: "numero_ticket", titulo: "Ticket", expr: ticketVenta.numero, tipo: "int" };
+const filtroTicket = (expr) => ({ clave: "ticket", titulo: "N° de ticket", tipo: "numero", expr });
+function buscarTicket(q, expr = ticketVenta.numero) {
+  const m = /^(?:ticket\s*(?:n\s*[°º]|#)?|n\s*[°º]|#)\s*0*(\d{1,10})$/i.exec(q);
+  return m ? { sql: `${expr} = ?`, params: [Number(m[1])] } : null;
+}
+
 L.movimientos = {
   titulo: "Movimientos de stock",
-  from: MOVIMIENTOS_STOCK_FROM,
+  from: `${MOVIMIENTOS_STOCK_FROM} ${ticketStock.union}`,
   where: "m.predio_id = :pid",
+  busquedaExacta: q => buscarTicket(q, ticketStock.numero),
   alcance: alcanceBocas("m.boca_id"),
   columnas: [
     { clave: "id", titulo: "ID", expr: "m.id", tipo: "int" },
@@ -674,6 +685,7 @@ L.movimientos = {
   ],
   filtros: [
     { clave: "boca", titulo: "Boca", tipo: "id", expr: "m.boca_id", fuente: "bocas" },
+    filtroTicket(ticketStock.numero),
     { clave: "tipo", titulo: "Tipo", tipo: "opciones", expr: "m.tipo", opciones: TIPOS_MOVIMIENTO },
     { clave: "producto", titulo: "Producto", tipo: "id", expr: "m.producto_id", fuente: "productos" },
     {
@@ -709,7 +721,9 @@ const ESTADOS_VENTA_LISTADO = [
 
 L.ventas = {
   titulo: "Ventas",
+  busquedaExacta: buscarTicket,
   from: `predio_venta v
+    ${ticketVenta.union}
     JOIN predio_boca b ON b.predio_id = v.predio_id AND b.id = v.boca_id
     JOIN predio_caja c ON c.predio_id = v.predio_id AND c.id = v.caja_id
     LEFT JOIN (SELECT DISTINCT referencia_id FROM predio_permiso WHERE predio_id = :pid AND tipo='ANULAR_VENTA' AND estado='PENDIENTE') pa ON pa.referencia_id = v.id
@@ -725,7 +739,8 @@ L.ventas = {
     return { sql: "v.turno_id = ?", params: [sesion.turno_id || -1] };
   },
   columnas: [
-    { clave: "id", titulo: "ID", expr: "v.id", tipo: "int" },
+    columnaTicket,
+    { clave: "id", titulo: "ID", expr: "v.id", tipo: "int", interna: true },
     { clave: "fecha", titulo: "Fecha", expr: "v.fecha", tipo: "dt" },
     { clave: "boca", titulo: "Boca", expr: "b.nombre" },
     { clave: "caja", titulo: "Caja", expr: "c.nombre" },
@@ -742,6 +757,7 @@ L.ventas = {
   ],
   filtros: [
     { clave: "boca", titulo: "Boca", tipo: "id", expr: "v.boca_id", fuente: "bocas_venta" },
+    filtroTicket(ticketVenta.numero),
     { clave: "caja", titulo: "Caja", tipo: "id", expr: "v.caja_id", fuente: "cajas" },
     { clave: "forma_pago", titulo: "Forma de pago", tipo: "opciones", expr: "v.forma_pago", opciones: FORMAS_PAGO },
     { clave: "estado", titulo: "Estado", tipo: "opciones", expr: ESTADO_VENTA_LISTADO, opciones: ESTADOS_VENTA_LISTADO },
@@ -886,13 +902,16 @@ L.comprobantes = {
 L.ventas_productos = {
   roles: ["ADMIN"],
   titulo: "Ventas por producto",
+  busquedaExacta: buscarTicket,
   from: `predio_venta_item i
     JOIN predio_venta v ON v.predio_id = i.predio_id AND v.id = i.venta_id
+    ${ticketVenta.union}
     JOIN predio_boca b ON b.predio_id = v.predio_id AND b.id = v.boca_id
     LEFT JOIN predio_producto p ON p.predio_id = i.predio_id AND p.id = i.producto_id`,
   where: "i.predio_id = :pid AND v.estado = 'CONFIRMADA'",
   columnas: [
-    { clave: "venta_id", titulo: "Venta", expr: "v.id", tipo: "int" },
+    columnaTicket,
+    { clave: "venta_id", titulo: "Venta", expr: "v.id", tipo: "int", interna: true },
     { clave: "fecha", titulo: "Fecha", expr: "v.fecha", tipo: "dt" },
     { clave: "boca", titulo: "Boca", expr: "b.nombre" },
     { clave: "producto", titulo: "Producto", expr: "i.descripcion", buscar: true },
@@ -905,6 +924,7 @@ L.ventas_productos = {
   ],
   filtros: [
     { clave: "boca", titulo: "Boca", tipo: "id", expr: "v.boca_id", fuente: "bocas_venta" },
+    filtroTicket(ticketVenta.numero),
     { clave: "producto", titulo: "Producto", tipo: "id", expr: "i.producto_id", fuente: "productos" },
     { clave: "forma_pago", titulo: "Forma de pago", tipo: "opciones", expr: "v.forma_pago", opciones: FORMAS_PAGO },
     { clave: "destino", titulo: "Destino", tipo: "opciones", expr: "i.destino", opciones: DESTINOS },
@@ -912,6 +932,7 @@ L.ventas_productos = {
     { clave: "hasta", titulo: "Hasta", tipo: "hasta", expr: "v.fecha" },
   ],
   orden: { clave: "fecha", dir: "desc" },
+  desempateFecha: ["v.id", "i.id"],
   totales: [{ clave: "cantidad", expr: "SUM(i.cantidad)" }, { clave: "subtotal", expr: "SUM(i.subtotal)" }],
   resumen: {
     grupos: [
@@ -940,14 +961,15 @@ L.caja = {
         FROM predio_caja_movimiento m LEFT JOIN predio_cierre x ON x.predio_id = m.predio_id AND x.id = m.cierre_id WHERE m.predio_id = :pid) m
     JOIN predio_caja c ON c.predio_id = m.predio_id AND c.id = m.caja_id
     JOIN predio_boca b ON b.predio_id = m.predio_id AND b.id = m.boca_id
-    LEFT JOIN predio_cierre ci ON ci.predio_id = m.predio_id AND ci.id = m.cierre_id`,
+    LEFT JOIN predio_cierre ci ON ci.predio_id = m.predio_id AND ci.id = m.cierre_id
+    ${ticketCaja.union}`,
   where: "1 = 1",
   aparte: { filtro: "vista", valor: "anulados", sql: vigenteSql("ci") },
   // Con el prefijo se puede encontrar un movimiento histórico sin confundir su número
   // con el del cierre ni perder la búsqueda de un recibo por sus dígitos.
   busquedaExacta: (q) => {
     const n = Number(/^(?:n\s*[°º]|#)\s*0*(\d{1,9})$/i.exec(q)?.[1]);
-    return n ? { sql: "m.id = ?", params: [n] } : null;
+    return n ? { sql: "m.id = ?", params: [n] } : buscarTicket(q, ticketCaja.numero);
   },
   alcance: (ctx) => ctx.usuario?.rol === "SUPERVISOR" ? alcanceBocas("m.boca_id")(ctx)
     : esAdmin(ctx) ? null : { sql: "m.caja_id = ?", params: [ctx.sesion?.caja_id || -1] },
@@ -966,10 +988,12 @@ L.caja = {
     { clave: "usuario_nombre", titulo: "Usuario", expr: "m.usuario_nombre", buscar: true },
     { clave: "recibo", titulo: "Recibo", expr: "m.recibo", buscar: true, oculta: true },
     { clave: "observaciones", titulo: "Observaciones", expr: "m.observaciones", buscar: true, oculta: true },
-    { clave: "venta_id", titulo: "Venta", expr: "m.venta_id", tipo: "int", oculta: true },
+    { ...columnaTicket, expr: ticketCaja.numero, oculta: true },
+    { clave: "venta_id", titulo: "Venta", expr: "m.venta_id", tipo: "int", interna: true },
   ],
   filtros: [
     { clave: "boca", titulo: "Boca", tipo: "id", expr: "m.boca_id", fuente: "bocas_venta" },
+    filtroTicket(ticketCaja.numero),
     { clave: "caja", titulo: "Caja", tipo: "id", expr: "m.caja_id", fuente: "cajas" },
     {
       clave: "vista", titulo: "Ver", tipo: "opciones", vacio: SIN_ANULADOS,
@@ -1217,13 +1241,16 @@ L.afiliados = {
 
 L.afiliado_consumos = {
   titulo: "Consumos del afiliado",
+  busquedaExacta: buscarTicket,
   roles: ["ADMIN"],
   from: async (_query, ctx) => `predio_venta v JOIN predio_boca b ON b.predio_id = v.predio_id AND b.id = v.boca_id
-    AND NOT (${OpcionesBoca.planillaRecepcionSql(await OpcionesBoca.bocasRecepcion(ctx.db, ctx), "v.")})`,
+    AND NOT (${OpcionesBoca.planillaRecepcionSql(await OpcionesBoca.bocasRecepcion(ctx.db, ctx), "v.")})
+    ${ticketVenta.union}`,
   where: "v.predio_id = :pid",
   requiere: "afiliado",
   columnas: [
-    { clave: "id", titulo: "ID", expr: "v.id", tipo: "int" },
+    columnaTicket,
+    { clave: "id", titulo: "ID", expr: "v.id", tipo: "int", interna: true },
     { clave: "fecha", titulo: "Fecha", expr: "v.fecha", tipo: "dt" },
     { clave: "forma_pago", titulo: "Forma de pago", expr: "v.forma_pago", tipo: "opcion", opciones: FORMAS_PAGO },
     { clave: "total", titulo: "Importe", expr: "v.total", tipo: "money" },
@@ -1233,6 +1260,7 @@ L.afiliado_consumos = {
   ],
   filtros: [
     { clave: "afiliado", titulo: "Afiliado", tipo: "id", expr: "v.afiliado_id", oculto: true },
+    filtroTicket(ticketVenta.numero),
     { clave: "forma_pago", titulo: "Forma de pago", tipo: "opciones", expr: "v.forma_pago", opciones: FORMAS_PAGO },
     { clave: "estado", titulo: "Estado", tipo: "opciones", expr: "v.estado", opciones: [{ valor: "CONFIRMADA", texto: "Confirmadas" }, { valor: "ANULADA", texto: "Anuladas" }] },
     {
@@ -1513,6 +1541,10 @@ function construirWhere(def, ctx, query, db) {
       if (!op) continue;
       if (op.sql) partes.push(traducir(typeof op.sql === "function" ? op.sql(ctx) : op.sql, valores, nombres));
       else { partes.push(`${f.expr} = ?`); valores.push(op.valor); }
+    } else if (f.tipo === "numero") {
+      if (!/^\d{1,10}$/.test(valor)) throw error(`Ingresá un número válido en «${f.titulo}».`);
+      partes.push(`${f.expr} = ?`);
+      valores.push(Number(valor));
     } else if (f.tipo === "id") {
       const n = Number(valor);
       if (!Number.isSafeInteger(n)) continue;

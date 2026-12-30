@@ -828,9 +828,11 @@ test("quien atiende la caja y puede anular ve cuánto devolver y vuelve a cobrar
 });
 
 test("sin permiso para anular se manda el pedido y se avisa que la respuesta llega sola", async () => {
-  const s = await fichaDeVenta({ respuesta: { mensaje: "Pedido enviado." } });
+  const s = await fichaDeVenta({ venta: { numero_ticket: 4 }, respuesta: { mensaje: "Pedido enviado." } });
+  assert.equal(s.ventanas[0].titulo, "Ticket N° 4");
   assert.ok(!s.acciones().includes("Cobrar de nuevo"), "la venta sigue cobrada");
   await s.accion("Solicitar anulación");
+  assert.equal(s.textosPedidos[0].titulo, "Solicitar anulación de la venta N° 4 · Recepción");
   assert.deepEqual(s.escrituras, [{ url: "/permisos", cuerpo: { tipo: "ANULAR_VENTA", referencia_id: 35, detalle: "Se cobró en efectivo y era QR" } }]);
   assert.match(s.avisos.at(-1), /Te avisamos acá cuando responda/);
 });
@@ -843,7 +845,8 @@ test("una venta ya anulada dice cuánto se devuelve y ofrece cobrarla de nuevo",
 
 test("quien pidió anular una venta recibe la respuesta una sola vez, esté en la pantalla que esté", () => {
   const fuente = fs.readFileSync(path.join(PUBLICO, "app.js"), "utf8");
-  const bloque = /var CLAVE_PEDIDOS[\s\S]*?\n {2}\}\r?\n/.exec(fuente)[0];
+  const bloque = /function ticketDelPedido[\s\S]*?\n {2}\}\r?\n/.exec(fuente)[0]
+    + /var CLAVE_PEDIDOS[\s\S]*?\n {2}\}\r?\n/.exec(fuente)[0];
   const avisos = [], almacen = new Map(), vistas = [];
   const P = { f: { pesos: (v) => "$ " + v }, verVenta: (id) => vistas.push(id), aviso: (texto, tipo, _ms, accion) => avisos.push({ texto, tipo, accion }) };
   const avisar = vm.runInNewContext(`${bloque}; avisarAnulaciones`, { P, sessionStorage: { getItem: (k) => almacen.get(k) ?? null, setItem: (k, v) => almacen.set(k, v) } });
@@ -852,8 +855,8 @@ test("quien pidió anular una venta recibe la respuesta una sola vez, esté en l
   assert.deepEqual(avisos, [], "una respuesta anterior a esta sesión no se vuelve a anunciar");
   avisar([pedido(1, "PENDIENTE"), pedido(2, "PENDIENTE")]);
   assert.deepEqual(avisos, []);
-  avisar([pedido(1, "USADO", { devolver_efectivo: 47200 }), pedido(2, "RECHAZADO")]);
-  assert.deepEqual(avisos.map((a) => a.texto), ["Venta N° 31 anulada. Devolvé $ 47200 en efectivo.", "No autorizaron anular la venta N° 32: sigue cobrada."]);
+  avisar([pedido(1, "USADO", { devolver_efectivo: 47200, numero_ticket: 2, boca: "Comedor" }), pedido(2, "RECHAZADO")]);
+  assert.deepEqual(avisos.map((a) => a.texto), ["Venta N° 2 (Comedor) anulada. Devolvé $ 47200 en efectivo.", "No autorizaron anular la venta N° 32: sigue cobrada."]);
   avisos[0].accion.onclick();
   assert.deepEqual(vistas, [31]);
   avisar([pedido(1, "USADO", { devolver_efectivo: 47200 }), pedido(2, "RECHAZADO")]);

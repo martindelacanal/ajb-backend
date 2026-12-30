@@ -1112,12 +1112,12 @@
     function ventaHecha(r) {
       var auto = recepcion || !!(puesto.impresion_automatica === undefined ? 1 : Number(puesto.impresion_automatica));
       if (auto) P.imprimirVenta(r.id).catch(P.error);
-      mostrarVentaHecha({ caja: puesto.caja_id, id: r.id, total: r.total, vuelto: r.vuelto, auto: auto });
+      mostrarVentaHecha({ caja: puesto.caja_id, id: r.id, numero_ticket: r.numero_ticket, total: r.total, vuelto: r.vuelto, auto: auto });
     }
     var ventanaVenta = null;
     function mostrarVentaHecha(r) {
       var m = ventanaVenta = P.modal({
-        titulo: "Venta N° " + r.id + " registrada",
+        titulo: "Venta N° " + (r.numero_ticket || r.id) + " registrada",
         reanudar: { id: "venta-registrada", datos: r },
         contenido: h("div.columna",
           h("div.total", h("span", "Total"), h("strong", P.f.pesos(r.total))),
@@ -1352,14 +1352,14 @@
     var enCurso = null;
     try { enCurso = JSON.parse(sessionStorage.getItem(clave) || "null"); } catch (e) { /* nada */ }
     var seguir = enCurso && enCurso.items && enCurso.items.length
-      ? P.confirmar("En «Vender» hay una venta sin cobrar. Si seguís, la reemplazan los productos de la venta N° " + d.venta.id + ".",
+      ? P.confirmar("En «Vender» hay una venta sin cobrar. Si seguís, la reemplazan los productos de la venta N° " + (d.venta.numero_ticket || d.venta.id) + ".",
         { titulo: "Hay una venta sin cobrar", aceptar: "Reemplazarla" })
       : Promise.resolve(true);
     return seguir.then(function (si) {
       if (!si) return false;
       sessionStorage.setItem(clave, JSON.stringify(Object.assign(vacia(), { items: renglonesDeVenta(d), nota: d.venta.observaciones || "" }, clienteDeVenta(d))));
       P.ruta.ir("/vender");
-      P.aviso("Ya están cargados los productos de la venta N° " + d.venta.id + ". Elegí la forma de pago correcta y cobrá.", "info", 9000);
+      P.aviso("Ya están cargados los productos de la venta N° " + (d.venta.numero_ticket || d.venta.id) + ". Elegí la forma de pago correcta y cobrá.", "info", 9000);
       return true;
     }).catch(P.error);
   };

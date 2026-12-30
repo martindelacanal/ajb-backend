@@ -150,6 +150,10 @@
     return b;
   }
 
+  function ticketDelPedido(p) {
+    return (p.numero_ticket || p.referencia_id) + (p.boca ? " (" + p.boca + ")" : "");
+  }
+
   function panelAvisos(ancla) {
     var a = P.estado.avisos || {};
     var items = [];
@@ -166,7 +170,7 @@
     });
     if (items.length) items.push("-");
     (a.permisos || []).forEach(function (p) {
-      var texto = p.tipo === "ANULAR_VENTA" ? p.usuario_nombre + " pide anular la venta N° " + p.referencia_id : p.usuario_nombre + " pide autorización";
+      var texto = p.tipo === "ANULAR_VENTA" ? p.usuario_nombre + " pide anular la venta N° " + (p.numero_ticket || p.referencia_id) : p.usuario_nombre + " pide autorización";
       items.push({ texto: texto + " (" + (p.boca || "") + ")", icono: "llave", accion: function () { P.resolverPermiso(p); } });
     });
     (a.aperturas || []).forEach(function (x) {
@@ -179,8 +183,8 @@
     if (a.vencimientos) items.push({ texto: P.f.cuantos(a.vencimientos, "producto vencido", "productos vencidos") + " o por vencer", icono: "reloj", accion: function () { P.cache["tabla:productos"] = { filtros: { vencimiento: "aviso" } }; P.ruta.ir("/gestion/productos"); } });
     if (a.stock_negativo) items.push({ texto: P.f.cuantos(a.stock_negativo, "producto", "productos") + " con stock negativo en alguna boca", icono: "alerta", accion: function () { P.cache["tabla:stock"] = { filtros: { estado: "negativo" } }; P.ruta.ir("/gestion/stock"); } });
     (a.mis_permisos || []).filter(function (p) { return p.tipo === "ANULAR_VENTA"; }).forEach(function (p) {
-      items.push({ texto: p.estado === "PENDIENTE" ? "Esperando que autoricen anular la venta N° " + p.referencia_id
-        : p.estado === "RECHAZADO" ? "No autorizaron anular la venta N° " + p.referencia_id : "Venta N° " + p.referencia_id + " anulada",
+      items.push({ texto: p.estado === "PENDIENTE" ? "Esperando que autoricen anular la venta N° " + ticketDelPedido(p)
+        : p.estado === "RECHAZADO" ? "No autorizaron anular la venta N° " + ticketDelPedido(p) : "Venta N° " + ticketDelPedido(p) + " anulada",
       icono: p.estado === "PENDIENTE" ? "reloj" : p.estado === "RECHAZADO" ? "alerta" : "check", accion: function () { P.verVenta(p.referencia_id); } });
     });
     if (items[items.length - 1] === "-") items.pop();
@@ -240,7 +244,7 @@
     var esAnulacion = p.tipo === "ANULAR_VENTA";
     var tipos = { SOLICITUD_PRODUCTO: "pedir productos", ANULAR_VENTA: "anular una venta", VER_VENTAS_CAJA: "ver todas las ventas de su caja" };
     var m = P.modal({
-      titulo: esAnulacion ? "Anulación de la venta N° " + p.referencia_id : "Autorización pedida",
+      titulo: esAnulacion ? "Anulación de la venta N° " + (p.numero_ticket || p.referencia_id) : "Autorización pedida",
       subtitulo: p.usuario_nombre + (p.boca ? " · " + p.boca : "") + (p.caja ? " · " + p.caja : ""),
       contenido: h("div.columna", esAnulacion ? h("p", "Al confirmar, se anula el ticket y se registran las devoluciones.") : h("p", { style: { margin: 0 } }, "Pide permiso para ", h("strong", tipos[p.tipo] || p.tipo), "."), p.detalle ? P.mensaje(p.detalle) : null,
         h("p.texto-3.chico", "Pedido " + P.f.relativo(p.fecha_solicitud) + ".")),
@@ -326,8 +330,8 @@
       if (p.tipo !== "ANULAR_VENTA") return;
       if (p.estado === "PENDIENTE") { espera.push(p.id); return; }
       if (esperaba.indexOf(p.id) < 0) return;
-      if (p.estado === "RECHAZADO") { P.aviso("No autorizaron anular la venta N° " + p.referencia_id + ": sigue cobrada.", "error", 15000); return; }
-      P.aviso("Venta N° " + p.referencia_id + " anulada." + (Number(p.devolver_efectivo) > 0 ? " Devolvé " + P.f.pesos(p.devolver_efectivo) + " en efectivo." : ""),
+      if (p.estado === "RECHAZADO") { P.aviso("No autorizaron anular la venta N° " + ticketDelPedido(p) + ": sigue cobrada.", "error", 15000); return; }
+      P.aviso("Venta N° " + ticketDelPedido(p) + " anulada." + (Number(p.devolver_efectivo) > 0 ? " Devolvé " + P.f.pesos(p.devolver_efectivo) + " en efectivo." : ""),
         "ok", 25000, { texto: "Ver la venta", onclick: function () { P.verVenta(p.referencia_id); } });
     });
     try { sessionStorage.setItem(CLAVE_PEDIDOS, JSON.stringify(espera)); } catch (e) { /* sin almacenamiento */ }
@@ -380,7 +384,7 @@
         var max = Math.max.apply(null, a.permisos.map(function (p) { return p.id; }));
         if (antes && max > ultimoPermisoVisto) {
           var p = a.permisos.filter(function (x) { return x.id === max; })[0];
-          var accion = p.tipo === "ANULAR_VENTA" ? " pide anular la venta N° " + p.referencia_id : " pide autorización";
+          var accion = p.tipo === "ANULAR_VENTA" ? " pide anular la venta N° " + ticketDelPedido(p) : " pide autorización";
           P.aviso(p.usuario_nombre + accion + ". Tocá la campana para responder.", "cola", 8000);
         }
         ultimoPermisoVisto = Math.max(ultimoPermisoVisto, max);

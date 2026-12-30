@@ -127,7 +127,7 @@
           h("div", h("h1", e.nombre_predio || "AJB"), h("div", e.razon_social),
             h("div.gris", [e.direccion, e.cuit ? "CUIT " + e.cuit : null].filter(Boolean).join(" · ")),
             h("div", [v.boca, v.caja, v.usuario_nombre ? "Atendió " + v.usuario_nombre : null].filter(Boolean).join(" · "))),
-          h("div.der", h("h1", "Ticket N° " + String(v.id).padStart(6, "0")), h("div", P.f.fechaHora(v.fecha)),
+          h("div.der", h("h1", "Ticket N° " + String(v.numero_ticket || v.id).padStart(6, "0")), h("div", P.f.fechaHora(v.fecha)),
             h("div.marca", marca), reimpresion ? h("strong", "REIMPRESIÓN") : null, anulada ? h("div.anulada", "VENTA ANULADA") : null)),
         cliente && !preparacion ? h("div.cliente", h("strong", cliente)) : null,
         h("table", h("thead", h("tr", h("th", "Detalle"), h("th.num", "Cantidad"), h("th.num", "Unitario"), h("th.num", "Importe"))),
@@ -138,7 +138,7 @@
         h("div.pie", "Uso interno · ", e.leyenda || "Comprobante no válido como factura."));
     }
     return imprimirHtml(h("div", copia("ORIGINAL para Recepción"), a4 ? h("div.corte") : null, copia("DUPLICADO para la persona"),
-      comanda ? copia("COMANDA · Preparación", true) : null), estilo, "Ticket " + v.id);
+      comanda ? copia("COMANDA · Preparación", true) : null), estilo, "Ticket " + (v.numero_ticket || v.id));
   };
 
   // La hoja y la consulta manual agrupan las mismas partes del pago.
@@ -214,9 +214,10 @@
       else egresos += valor;
       if (m.concepto === "RETIRO_DINERO") retiros += entra ? -valor : valor;
       var concepto = conceptos[m.concepto] || m.concepto;
-      if (m.venta_id) concepto += " N° " + m.venta_id;
+      var ticket = m.numero_ticket || m.venta_id;
+      if (ticket) concepto += " N° " + ticket;
       var nota = m.observaciones;
-      if (nota === "Venta N° " + m.venta_id) nota = "";
+      if (nota === "Venta N° " + ticket || nota === "Anulación de la venta N° " + ticket) nota = "";
       return h("tr", h("td", String(m.id)), h("td.fecha", P.f.fechaHora(m.fecha)), h("td", String(m.cierre_id)),
         h("td", concepto, m.recibo ? h("div", "Recibo " + m.recibo) : null, nota ? h("div.gris", nota) : null), h("td", m.usuario_nombre || "—"),
         entra ? importe(m.importe) : h("td"), entra ? h("td") : importe(m.importe));
@@ -266,7 +267,7 @@
       return [importe(r.efectivo), importe(r.electronico), importe(r.otros), importe(total)];
     }
     function fila(v) {
-      return h("tr", h("td", String(v.id).padStart(6, "0")),
+      return h("tr", h("td", String(v.numero_ticket || v.id).padStart(6, "0")),
         h("td.fecha", P.f.fecha(v.fecha), h("div.gris", P.f.hora(v.fecha))),
         h("td.identidad", v.legajo || (v.dni ? ["DNI ", h("span.fecha", documento(v.dni))] : "—")),
         h("td.nombre", v.nombre || "Sin identificar", v.anulada ? h("div.anulada", "ANULADA") : null,
@@ -341,7 +342,7 @@
           return h("tr", h("td", m.concepto), h("td", P.f.fechaHora(m.fecha)), h("td.num", P.f.pesos(m.importe)));
         }))) : h("table", h("thead", h("tr", h("th", "Ticket"), h("th", "Fecha"), h("th", "Boca"), h("th.num", "Importe"))),
         h("tbody", (datos.ventas || []).map(function (v) {
-          return h("tr", h("td", "N° " + v.id), h("td", P.f.fechaHora(v.fecha)), h("td", v.boca), h("td.num", P.f.pesos(v.total)));
+          return h("tr", h("td", "N° " + (v.numero_ticket || v.id)), h("td", P.f.fechaHora(v.fecha)), h("td", v.boca), h("td.num", P.f.pesos(v.total)));
         }))),
       h("div.totales",
         estadia ? null : h("div", h("span", "Total consumido"), h("strong", P.f.pesos(l.total_consumos))),

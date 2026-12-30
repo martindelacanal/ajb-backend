@@ -19,6 +19,7 @@
 
 const U = require("../util");
 const N = require("../negocio");
+const { ticketVenta } = require("../tickets-venta");
 const { esAdmin, esSupervisor, puedeGestionarCajas, exigirBoca, bocasDe, turnoDeCaja, ROLES_GESTION_CAJA } = require("./comun");
 const { emitirAviso } = require("../avisos");
 
@@ -959,15 +960,18 @@ const SQL_CIERRE = `SELECT ci.*, ca.nombre AS caja, ca.ancho_ticket, b.nombre AS
 // Sólo identificar pares que se compensaron en este cierre y corresponden a la misma
 // venta anulada. Dos importes iguales por sí solos no identifican una operación.
 async function anulacionesDeVenta(db, pid, c) {
-  const filas = await db.all(`SELECT m.venta_id, MAX(CASE WHEN m.concepto = 'VENTA' THEN m.id END) AS ingreso_id,
+  const filas = await db.all(`SELECT m.venta_id, MAX(${ticketVenta.numero}) AS numero_ticket,
+      MAX(CASE WHEN m.concepto = 'VENTA' THEN m.id END) AS ingreso_id,
       MAX(CASE WHEN m.concepto = 'ANULACION_VENTA' THEN m.id END) AS egreso_id, MAX(m.importe) AS importe
     FROM predio_caja_movimiento m JOIN predio_venta v
       ON v.predio_id = m.predio_id AND v.caja_id = m.caja_id AND v.id = m.venta_id
+    ${ticketVenta.union}
     WHERE m.predio_id = ? AND m.caja_id = ? AND m.cierre_id = ? AND v.estado = 'ANULADA'
       AND ((m.concepto = 'VENTA' AND m.tipo = 'INGRESO') OR (m.concepto = 'ANULACION_VENTA' AND m.tipo = 'EGRESO'))
     GROUP BY m.venta_id HAVING COUNT(*) = 2 AND COUNT(DISTINCT m.concepto) = 2 AND MIN(m.importe) = MAX(m.importe)
     ORDER BY ingreso_id`, [pid, c.caja_id, c.id]);
-  return filas.map(f => ({ venta_id: Number(f.venta_id), ingreso_id: Number(f.ingreso_id), egreso_id: Number(f.egreso_id), importe: Number(f.importe) }));
+  return filas.map(f => ({ venta_id: Number(f.venta_id), numero_ticket: Number(f.numero_ticket),
+    ingreso_id: Number(f.ingreso_id), egreso_id: Number(f.egreso_id), importe: Number(f.importe) }));
 }
 
 async function detalleCierre(ctx) {

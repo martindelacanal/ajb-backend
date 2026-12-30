@@ -796,7 +796,7 @@
   function tablaMovimientos(refrescar, opciones) {
     function abrir(f) { if (f.cierre_id) P.verCierre(f.cierre_id, refrescar, f.id); }
     return P.tabla(Object.assign({
-      listado: "caja", sinEtiquetaBuscar: true, placeholderBuscar: "N° de movimiento (ej. #46), usuario o recibo…",
+      listado: "caja", sinEtiquetaBuscar: true, placeholderBuscar: "Movimiento #46, ticket 123, usuario o recibo…",
       alClickFila: abrir,
       celdas: {
         cierre_id: function (v, f) {
@@ -806,8 +806,8 @@
           });
         },
         concepto: function (v, f, col) {
-          if (v === "VENTA" && f.venta_id) return "Venta en efectivo N° " + f.venta_id;
-          if (v === "ANULACION_VENTA" && f.venta_id) return "Anulación de venta N° " + f.venta_id;
+          if (v === "VENTA" && f.venta_id) return "Venta en efectivo N° " + (f.numero_ticket || f.venta_id);
+          if (v === "ANULACION_VENTA" && f.venta_id) return "Anulación de venta N° " + (f.numero_ticket || f.venta_id);
           // En las versiones que corregían sobre el mismo número, distinguir los dos
           // ajustes de una anulación de venta y del retiro original.
           if (f.cierre_id && (v === "OTROS" || v === "CIERRE_CAJA" || v === "CIERRE_TEMPORAL")) {
@@ -974,7 +974,7 @@
   function movimientosDelCierre(d, movimientoId) {
     var pares = d.anulaciones_efectivo || [];
     function describir(p) {
-      return "El movimiento N° " + p.ingreso_id + " registró " + P.f.pesos(p.importe) + " en efectivo por la venta N° " + p.venta_id
+      return "El movimiento N° " + p.ingreso_id + " registró " + P.f.pesos(p.importe) + " en efectivo por la venta N° " + (p.numero_ticket || p.venta_id)
         + ". El N° " + p.egreso_id + " anuló esa venta. Los dos se compensan y el cierre sigue vigente.";
     }
     var par = pares.find(function (p) { return p.ingreso_id === movimientoId || p.egreso_id === movimientoId; });

@@ -6,6 +6,7 @@
 
 const U = require("../util");
 const N = require("../negocio");
+const { ticketVenta, ticketEstadia, rotuloTicket, referenciaTicket } = require("../tickets-venta");
 const Padron = require("./padron");
 const OpcionesBoca = require("../opciones-boca");
 const { FORMAS_LIQUIDACION, construirWhere, LISTADOS, traducir } = require("../listados");
@@ -256,7 +257,7 @@ async function crearLiquidacion(ctx) {
       WHERE v.predio_id=? AND v.afiliado_id=? AND v.estado='CONFIRMADA' AND (v.forma_pago='DESCUENTO' OR v.importe_haberes>0)
       AND v.liquidacion_id IS NULL AND NOT (${OpcionesBoca.planillaRecepcionSql(recepcion, "v.")})
       AND p.tipo='ANULAR_VENTA' AND p.estado='PENDIENTE' LIMIT 1${t.forUpdate}`, [ctx.pid, afiliadoId]);
-    if (pendiente) throw U.error(`Resolvé la anulación pendiente del ticket N° ${pendiente.id} antes de liquidar los consumos.`, 409);
+    if (pendiente) throw U.error(`Resolvé la anulación pendiente del ticket N° ${await referenciaTicket(t, ctx.pid, pendiente.id)} antes de liquidar los consumos.`, 409);
     const consumos = U.redondear(ventas.reduce((s, v) => s + Number(v.total), 0), 2);
     const total = U.redondear(consumos * (1 - porcentaje / 100), 2);
     const valorCuota = U.redondear(total / cuotas, 2);
@@ -293,15 +294,16 @@ async function detallePlanillaEstadia(db, pid, liquidacionId) {
   // La planilla sólo descuenta las compras abonadas con saldo, menos los
   // anticipos ya cobrados. Un reparto entre pasajeros no altera ese total.
   const movimientos = await db.all(
-    `SELECT concepto, fecha, medio, importe, venta_id FROM predio_estadia_mov
-     WHERE predio_id=? AND reserva_id=? AND id<? AND id>(
+    `SELECT m.concepto, m.fecha, m.medio, m.importe, m.venta_id, ${ticketEstadia.campos}
+     FROM predio_estadia_mov m ${ticketEstadia.union}
+     WHERE m.predio_id=? AND m.reserva_id=? AND m.id<? AND m.id>(
        SELECT COALESCE(MAX(id),0) FROM predio_estadia_mov WHERE predio_id=? AND reserva_id=? AND id<?
        AND concepto='SALDAR_CONSUMOS' AND NOT (medio='HABERES' AND importe<0))
-     AND (concepto IN ('COMPRA','ANULACION','SALDAR_CONSUMOS') OR (concepto IN ('CARGA','RETIRO') AND medio<>'AL_SALIR'))
-     ORDER BY id`, [pid, cierre.reserva_id, cierre.id, pid, cierre.reserva_id, cierre.id]);
+     AND (m.concepto IN ('COMPRA','ANULACION','SALDAR_CONSUMOS') OR (m.concepto IN ('CARGA','RETIRO') AND m.medio<>'AL_SALIR'))
+     ORDER BY m.id`, [pid, cierre.reserva_id, cierre.id, pid, cierre.reserva_id, cierre.id]);
   const conceptos = { COMPRA: "Compra", ANULACION: "Anulación de compra", CARGA: "Anticipo abonado", RETIRO: "Devolución de anticipo", SALDAR_CONSUMOS: "Planilla anterior anulada" };
   return { reserva_id: cierre.reserva_id, lineas: movimientos.map(m => ({
-    concepto: conceptos[m.concepto] + (m.venta_id ? " · Ticket N° " + m.venta_id : ""),
+    concepto: conceptos[m.concepto] + (m.venta_id ? " · Ticket N° " + rotuloTicket(m) : ""),
     fecha: m.fecha,
     importe: -Number(m.importe),
   })) };
@@ -316,7 +318,9 @@ async function datosLiquidacion(ctx) {
      LEFT JOIN predio_departamental d ON d.predio_id = a.predio_id AND d.id = a.departamental_id
      WHERE a.predio_id = ? AND a.id = ?`, [ctx.pid, l.afiliado_id]);
   const ventas = await db.all(
-    `SELECT v.id, v.fecha, COALESCE(v.importe_haberes,v.total) AS total, b.nombre AS boca FROM predio_venta v JOIN predio_boca b ON b.predio_id = v.predio_id AND b.id = v.boca_id
+    `SELECT v.id, ${ticketVenta.numero} AS numero_ticket, v.fecha, COALESCE(v.importe_haberes,v.total) AS total, b.nombre AS boca
+     FROM predio_venta v JOIN predio_boca b ON b.predio_id = v.predio_id AND b.id = v.boca_id
+     ${ticketVenta.union}
      WHERE v.predio_id = ? AND v.liquidacion_id = ? ORDER BY v.fecha`, [ctx.pid, id]);
   const config = await N.leerConfig(db, ctx);
   const estadia = await detallePlanillaEstadia(db, ctx.pid, id);

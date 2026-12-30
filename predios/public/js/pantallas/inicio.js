@@ -47,12 +47,12 @@
           P.barrasH(d.hoy.por_boca.map(function (b) { return { etiqueta: b.boca + " (" + b.ventas + ")", valor: b.total }; }), { formato: P.f.pesos }));
         var ultimas = h("section.hoja.hoja-cuerpo", h("h2.seccion-titulo", "Últimas ventas"),
             d.ultimas_ventas.length ? h("ul.lista-simple", d.ultimas_ventas.map(function (v) {
-              return h("li", h("div", h("strong", "N° " + v.id + " · " + v.boca), h("div.texto-3.chico", P.f.fechaHora(v.fecha) + " · " + (P.FORMAS[v.forma_pago] || v.forma_pago) + (v.afiliado_nombre ? " · " + v.afiliado_nombre : ""))),
+              return h("li", h("div", h("strong", "N° " + (v.numero_ticket || v.id) + " · " + v.boca), h("div.texto-3.chico", P.f.fechaHora(v.fecha) + " · " + (P.FORMAS[v.forma_pago] || v.forma_pago) + (v.afiliado_nombre ? " · " + v.afiliado_nombre : ""))),
                 h("strong.dinero", P.f.pesos(v.total)));
             })) : h("p.texto-3", "Todavía no hay ventas."));
         var pendientes = [];
         (avisos.permisos || []).forEach(function (p) {
-          pendientes.push(h("li", h("div", h("strong", p.usuario_nombre), h("div.texto-3.chico", ({ SOLICITUD_PRODUCTO: "Pide permiso para pedir productos", ANULAR_VENTA: "Pide anular la venta N° " + p.referencia_id, VER_VENTAS_CAJA: "Pide ver las ventas de la caja" })[p.tipo] + (p.boca ? " · " + p.boca : "") + (p.detalle ? " · " + p.detalle : ""))),
+          pendientes.push(h("li", h("div", h("strong", p.usuario_nombre), h("div.texto-3.chico", ({ SOLICITUD_PRODUCTO: "Pide permiso para pedir productos", ANULAR_VENTA: "Pide anular la venta N° " + (p.numero_ticket || p.referencia_id), VER_VENTAS_CAJA: "Pide ver las ventas de la caja" })[p.tipo] + (p.boca ? " · " + p.boca : "") + (p.detalle ? " · " + p.detalle : ""))),
             h("div.fila", { style: { gap: "6px", flexWrap: "nowrap" } },
               P.btn("Rechazar", { tipo: "peligro", chico: true, onclick: function (ev) { resolver(ev.currentTarget, p, false); } }),
               P.btn(p.tipo === "ANULAR_VENTA" ? "Ver venta" : "Aprobar", { tipo: "ok", chico: true, icono: "check", onclick: function (ev) {
