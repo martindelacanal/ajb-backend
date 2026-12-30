@@ -11,6 +11,10 @@ const { IMPORTADOR } = require("./importacion");
 const DESDE = "2026-12-01";
 const ACCION = "Stock inicial de AJBGestion desde el 01/12/2026";
 
+function detalleAlta(hasta, ref) {
+  return ACCION + " hasta " + hasta + " · producto " + ref;
+}
+
 function exigir(ok, mensaje) {
   if (!ok) throw U.error(mensaje, 409);
 }
@@ -327,7 +331,7 @@ async function importarInventario(ctx, datos, revision = null) {
       const saldo = await N.moverStock(t, c, {
         bocaId: s.boca_id, productoId, cantidad: s.cantidad, tipo: "ALTA_INICIAL",
         referenciaTipo: "producto", referenciaId: productoId, motivo: "IMPORTACION",
-        detalle: ACCION + " hasta " + plan.resumen.hasta + " · producto " + s.producto,
+        detalle: detalleAlta(plan.resumen.hasta, s.producto),
       });
       exigir(saldo === s.cantidad, "El saldo cambió durante la importación");
     }
@@ -376,7 +380,7 @@ async function simularDespachos(t, datos, pedidos) {
         ficha?.codigo && ficha.unidad === "UN" && m.unidad === "UN" && Number.isSafeInteger(m.cantidad) && m.cantidad > 0,
         "Revisá el producto y la fecha del pedido " + pedido);
       // El alta del corte vincula la referencia de Access con el producto local.
-      const alta = ACCION + " hasta " + corte.resumen.hasta + " · producto " + m.producto_id;
+      const alta = detalleAlta(corte.resumen.hasta, m.producto_id);
       const coincidencias = await t.all(`SELECT p.id,p.codigo,p.unidad,p.destino,p.activo,s.cantidad
         FROM predio_movimiento m JOIN predio_producto p ON p.predio_id=m.predio_id AND p.id=m.producto_id
         JOIN predio_stock s ON s.predio_id=m.predio_id AND s.producto_id=m.producto_id AND s.boca_id=m.boca_id
@@ -451,6 +455,11 @@ async function ejecutarOrden(t, cuerpo, { config, equipoId, instancia, consultar
     "El inventario requiere la notebook como único servidor con escritura");
   const ctx = { db: t, pid: 1, codigoPredio: config.predio_codigo, modo: "local", origen: "SISTEMA",
     usuario: { id: null, rol: "ADMIN", nombre: "Migración de AJBGestion" } };
+  if (orden.recuento !== undefined) {
+    exigir(orden.recuento === 7287 && orden.noviembre === undefined && orden.compras === undefined && orden.despachar === undefined,
+      "El recuento del pedido 7287 debe viajar solo");
+    return require("./recuento-ajbgestion").aplicar(ctx, orden.datos, orden.revision);
+  }
   if (orden.noviembre !== undefined) {
     exigir(orden.noviembre === true && orden.compras === undefined && orden.despachar === undefined,
       "El complemento de noviembre debe viajar solo");
@@ -466,4 +475,4 @@ async function ejecutarOrden(t, cuerpo, { config, equipoId, instancia, consultar
 }
 
 module.exports = { DESDE, calcularSaldos, conciliar, simularInventario, simularDespachos, importarInventario, ejecutarOrden,
-  guardarProducto };
+  guardarProducto, detalleAlta };

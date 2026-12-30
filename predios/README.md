@@ -249,6 +249,27 @@ por otras compras. Las entregas a Eventos se descuentan de Almacén sin sumar st
 en Eventos. No se vuelven a despachar los pedidos. Verificar el acuse, los saldos
 y los comprobantes en la notebook y en la réplica.
 
+### Recuento de Almacén del 30 de diciembre de 2026
+
+La compra 3803 ingresó 120 unidades de Coca-Cola de 500 ml y 120 de Zero.
+El pedido 7291 llevó 24 de cada una a Proveeduría. AJBGestion también registró
+100 de cada una en el pedido 7287 a Eventos. El corte descontó las 96 disponibles
+de cada variedad. Supervisión confirmó esas 96 unidades de cada una en Almacén.
+
+Para conciliar, usar el inventario original de diciembre, sin editar las salidas.
+Verificar el respaldo y simular desde el backend publicado.
+
+```sh
+node scripts/importar-inventario-ajbgestion.js --conciliar-7287 --archivo inventario.json --allow-production
+```
+
+Si ya figura aplicado, se devuelve el recibo aunque haya habido envíos posteriores.
+En la primera ejecución, comprobar las dos diferencias de 96 y agregar
+`--aplicar REVISION`. La notebook valida el corte, el comprobante, las fichas,
+las altas de Proveeduría y los movimientos de Almacén. Registra las dos altas
+por recuento en una transacción. Conserva las compras, los envíos y los demás
+productos del pedido. Verificar la orden, el disponible para enviar y la réplica.
+
 ## Ingreso y red local
 
 - El ingreso es igual al de Mi AJB. Las fotos salen de la galería del login del sistema general

@@ -8,21 +8,43 @@ const { crearMysql } = require("../predios/lib/db-mysql");
 const { simularInventario, simularDespachos } = require("../predios/lib/inventario-ajbgestion");
 const { simularCompras } = require("../predios/lib/compras-ajbgestion");
 const complemento = require("../predios/lib/complemento-ajbgestion");
+const recuento = require("../predios/lib/recuento-ajbgestion");
 const { firmar } = require("../predios/lib/firma");
 const U = require("../predios/lib/util");
 
 const ACCION = "INVENTARIO_AJBGESTION_MIRAMAR";
 
-async function preparar(t, datos, revision, central, despachar, compras = false, noviembre = false) {
-  if (noviembre && (compras || despachar !== undefined)) throw U.error("El complemento de noviembre se aplica por separado");
-  if (compras && despachar !== undefined) throw U.error("Las compras históricas se importan por separado");
+// Los ensayos de los cortes anteriores usan estos argumentos posicionales.
+function preparar(t, datos, revision, central, despachar, compras, noviembre) {
+  return prepararOperacion(t, datos, revision, central, { despachar, compras, noviembre });
+}
+
+async function prepararOperacion(t, datos, revision, central, opciones) {
+  const { despachar, compras, noviembre, conciliar7287 } = opciones;
+  if ([compras, noviembre, conciliar7287, despachar !== undefined].filter(Boolean).length > 1) {
+    throw U.error("Cada operación de AJBGestion se debe aplicar por separado");
+  }
   const p = await t.get(`SELECT codigo, activo, escritor, equipo, equipo_id, instancia_id, version_local,
     ultima_conexion, pendientes_local FROM predio WHERE id = 1${revision ? t.forUpdate : ""}`);
   if (p?.codigo !== "MIRAMAR" || !p.activo || p.escritor !== "LOCAL" || p.equipo?.toLowerCase() !== "ajbmiramar" ||
       !p.equipo_id || !p.instancia_id) throw U.error("Revisá la instalación titular de Miramar");
-  const plan = noviembre ? await complemento.simular(t, complemento.verificarLote(datos))
-    : compras ? await simularCompras(t, datos)
-    : despachar === undefined ? await simularInventario(t, datos) : await simularDespachos(t, datos, despachar);
+  let plan, descripcion;
+  if (conciliar7287) {
+    plan = await recuento.simular(t, datos);
+    descripcion = recuento.ACCION;
+  } else if (noviembre) {
+    plan = await complemento.simular(t, complemento.verificarLote(datos));
+    descripcion = complemento.ACCION;
+  } else if (compras) {
+    plan = await simularCompras(t, datos);
+    descripcion = "Compras de AJBGestion desde el 01/12/2026";
+  } else if (despachar !== undefined) {
+    plan = await simularDespachos(t, datos, despachar);
+    descripcion = "Envíos pendientes de AJBGestion · " + despachar.join(", ");
+  } else {
+    plan = await simularInventario(t, datos);
+    descripcion = "Inventario inicial de AJBGestion desde el 01/12/2026";
+  }
   const resultado = { aplicado: plan.aplicado, revision: plan.revision, resumen: plan.resumen };
   if (plan.aplicado || !revision) return resultado;
   if (revision !== plan.revision) throw U.error("Cambió el inventario desde la simulación");
@@ -36,13 +58,11 @@ async function preparar(t, datos, revision, central, despachar, compras = false,
   const contenido = JSON.stringify({
     accion: ACCION, predio: p.codigo, equipo: p.equipo_id, instancia: p.instancia_id,
     vence: Date.now() + 15 * 60000, revision, datos, despachar, compras: compras || undefined, noviembre: noviembre || undefined,
+    recuento: conciliar7287 ? 7287 : undefined,
   });
   const cuerpo = JSON.stringify({ contenido, firma: firmar(contenido, central.claveFirma().privada) });
   const r = await t.run(`INSERT INTO predio_comando (predio_id, tipo, ruta, cuerpo, descripcion)
-    VALUES (1, 'SISTEMA', ?, ?, ?)`, [ACCION, cuerpo, noviembre ? complemento.ACCION
-      : compras ? "Compras de AJBGestion desde el 01/12/2026" : despachar
-      ? "Envíos pendientes de AJBGestion · " + despachar.join(", ")
-      : "Inventario inicial de AJBGestion desde el 01/12/2026"]);
+    VALUES (1, 'SISTEMA', ?, ?, ?)`, [ACCION, cuerpo, descripcion]);
   return { ...resultado, orden: r.insertId };
 }
 
@@ -52,11 +72,12 @@ async function main() {
     "despachar-pendientes": { type: "string" },
     compras: { type: "boolean" },
     "completar-noviembre": { type: "boolean" },
+    "conciliar-7287": { type: "boolean" },
   } });
   const pedidos = values["despachar-pendientes"];
   if (!values.archivo || (values.aplicar !== undefined && !/^[a-f0-9]{64}$/.test(values.aplicar)) ||
       (pedidos !== undefined && !/^[1-9]\d*(,[1-9]\d*)*$/.test(pedidos))) {
-    throw U.error("Uso: --archivo datos.json [--despachar-pendientes 123,456 | --compras | --completar-noviembre] [--aplicar REVISION] [--allow-production]");
+    throw U.error("Uso: --archivo datos.json [--despachar-pendientes 123,456 | --compras | --completar-noviembre | --conciliar-7287] [--aplicar REVISION] [--allow-production]");
   }
   require("dotenv").config({ quiet: true });
   if (!["localhost", "127.0.0.1", "::1"].includes(process.env.DB_HOST) &&
@@ -69,8 +90,10 @@ async function main() {
   const pool = require("../api/connection/connection").promise();
   try {
     const db = crearMysql(pool, { predioId: 1 });
-    const r = await db.tx(t => preparar(t, datos, values.aplicar, central, pedidos?.split(",").map(Number),
-      values.compras, values["completar-noviembre"]));
+    const r = await db.tx(t => prepararOperacion(t, datos, values.aplicar, central, {
+      despachar: pedidos?.split(",").map(Number), compras: values.compras,
+      noviembre: values["completar-noviembre"], conciliar7287: values["conciliar-7287"],
+    }));
     console.log(JSON.stringify(r));
   } finally {
     await pool.end();
@@ -83,4 +106,4 @@ if (require.main === module) main().catch(e => {
   process.exitCode = 1;
 });
 
-module.exports = { preparar };
+module.exports = { preparar, prepararOperacion };

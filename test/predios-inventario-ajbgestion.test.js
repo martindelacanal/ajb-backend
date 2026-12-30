@@ -9,7 +9,13 @@ const { ddlTabla } = require("../predios/lib/esquema");
 const { ejecutarOrden } = require("../predios/lib/inventario-ajbgestion");
 const { generarPar } = require("../predios/lib/firma");
 const { IMPORTADOR } = require("../predios/lib/importacion");
-const { preparar } = require("../scripts/importar-inventario-ajbgestion");
+const { preparar, prepararOperacion } = require("../scripts/importar-inventario-ajbgestion");
+
+test("el recuento del pedido 7287 no se combina con otras operaciones del corte", async () => {
+  for (const opcion of [{ compras: true }, { noviembre: true }, { despachar: [7291] }]) {
+    await assert.rejects(prepararOperacion(null, {}, null, null, { ...opcion, conciliar7287: true }), /por separado/);
+  }
+});
 
 // Usa tablas temporales exclusivas de la conexión de desarrollo.
 test("la revisión calculada por Mi AJB coincide con la notebook y la orden no carga stock en la central",
