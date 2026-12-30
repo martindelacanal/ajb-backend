@@ -306,7 +306,7 @@ async function recibirSeleccion(ctx) {
 }
 
 function exigirAccionEnvio(ctx, solicitud, accion) {
-  if (!puedeGestionarEnvio(ctx)) throw U.error("Tu cuenta no puede gestionar envíos en este predio.", 403);
+  if (!puedeGestionarSalidas(ctx)) throw U.error("Tu cuenta no puede gestionar envíos en este predio.", 403);
   const origen = Number(solicitud.boca_origen_id), destino = Number(solicitud.boca_destino_id);
   if (accion === "cancelar") exigirBoca(ctx, origen, "Sólo el origen puede cancelar el envío.");
   else if (accion === "recibir") exigirBoca(ctx, destino, "Sólo el destino puede recibir el envío.");
@@ -396,14 +396,14 @@ async function rechazarOAnular(ctx, accion) {
   });
 }
 
-function puedeGestionarEnvio(ctx) {
+function puedeGestionarSalidas(ctx) {
   return esAdmin(ctx) || (esSupervisor(ctx) && ctx.codigoPredio === "MIRAMAR");
 }
 
 // Un traspaso directo equivale a despachar y recibir en un solo paso.
 // Se comprueban las dos asignaciones al encolar y de nuevo al aplicar la orden.
 function exigirTraspasoDirecto(ctx, body) {
-  if (!puedeGestionarEnvio(ctx)) throw U.error("Tu cuenta no puede realizar traspasos directos en este predio.", 403);
+  if (!puedeGestionarSalidas(ctx)) throw U.error("Tu cuenta no puede realizar traspasos directos en este predio.", 403);
   exigirBoca(ctx, body.boca_origen_id, "No tenés asignada la boca de origen.");
   exigirBoca(ctx, body.boca_destino_id, "No tenés asignada la boca de destino.");
 }
@@ -415,7 +415,7 @@ async function traspaso(ctx, directo) {
   const origenId = U.id(b.boca_origen_id, "La boca de origen");
   const destinoId = U.id(b.boca_destino_id, "La boca de destino");
   if (!directo) exigirBoca(ctx, origenId, "Necesitás tener asignado el Almacén para enviar mercadería");
-  const pedidas = leerLineas(b, { bajaPorLinea: puedeGestionarEnvio(ctx) });
+  const pedidas = leerLineas(b, { bajaPorLinea: puedeGestionarSalidas(ctx) });
   let observaciones = U.texto(b.observaciones, { max: 255 });
   return ctx.db.tx(async (t) => {
     if (!directo && ctx.usuario.rol === "CAJERO" && !await puedeEnviar(t, ctx, ctx.usuario)) {
@@ -489,18 +489,26 @@ async function registrarAlta(ctx) {
   });
 }
 
+// Tanto al encolar en Mi AJB como al descontar, vale la asignación vigente.
+function exigirBajaStock(ctx, body) {
+  if (!puedeGestionarSalidas(ctx)) throw U.error("Tu cuenta no puede bajar stock en este predio.", 403);
+  const bocaId = U.id(body.boca_id, "La boca");
+  exigirBoca(ctx, bocaId);
+  return bocaId;
+}
+
 async function bajar(ctx) {
-  exigirAdmin(ctx);
   const b = ctx.body;
-  const bocaId = U.id(b.boca_id, "La boca");
+  const bocaId = exigirBajaStock(ctx, b);
   const lineas = leerLineas(b);
   const motivo = U.opcion(b.motivo, MOTIVOS, "El motivo");
   const observaciones = U.texto(b.observaciones, { max: 255 });
   if (motivo === "OTROS" && !observaciones) throw U.error("Contá brevemente el motivo en las observaciones");
   return ctx.db.tx(async (t) => {
     if (t.forUpdate) await bloquearPrecios(t, ctx);
-    await N.exigir(t, ctx, "predio_boca", bocaId, "No encontramos la boca");
-    const faltantes = await verificarDisponibles(t, ctx, bocaId, lineas, { mover: true });
+    const boca = await N.exigir(t, ctx, "predio_boca", bocaId, "No encontramos la boca");
+    if (esSupervisor(ctx) && !Number(boca.activo)) throw U.error("Elegí una boca activa", 409);
+    const faltantes = await verificarDisponibles(t, ctx, bocaId, lineas, { mover: true, soloActivos: esSupervisor(ctx) });
     if (faltantes.length) throw U.error(`La baja supera el stock de «${faltantes[0].producto}» en esta boca (${faltantes[0].disponible}).`, 409,
       { codigo: "SIN_STOCK", faltantes });
     const ids = [];
@@ -539,7 +547,7 @@ async function detalleSolicitud(ctx) {
 }
 
 module.exports = {
-  exigirTraspasoDirecto, exigirAccionEnvio,
+  exigirTraspasoDirecto, exigirAccionEnvio, exigirBajaStock,
   rutas: [
     { m: "GET", p: "/stock/disponible", h: disponible },
     { m: "POST", p: "/solicitudes", h: crearSolicitud, escritura: true },
@@ -554,7 +562,7 @@ module.exports = {
     { m: "POST", p: "/envios/:id/recibir", h: ctx => confirmarEnvio(ctx, "recibir"), escritura: true, roles: ROLES_GESTION_CAJA },
     { m: "POST", p: "/envios/:id/cancelar", h: ctx => confirmarEnvio(ctx, "cancelar"), escritura: true, roles: ROLES_GESTION_CAJA },
     { m: "POST", p: "/traspasos", h: ctx => traspaso(ctx, true), escritura: true, roles: ROLES_GESTION_CAJA },
-    { m: "POST", p: "/bajas", h: bajar, escritura: true, roles: ["ADMIN"] },
+    { m: "POST", p: "/bajas", h: bajar, escritura: true, roles: ROLES_GESTION_CAJA },
     { m: "POST", p: "/altas", h: registrarAlta, escritura: true, roles: ["ADMIN"] },
   ],
 };

@@ -611,7 +611,7 @@
       P.botonEnviarMercaderia(function () { tabla.recargar(); }),
       P.puedeTraspasar() ? P.btn("Traspasos entre bocas", { tipo: "suave", chico: true, icono: "traspaso", onclick: function () { P.formSolicitud("traspaso", function () { tabla.recargar(); }); } }) : null,
       P.esAdmin() ? P.btn("Sumar stock", { tipo: "suave", chico: true, icono: "mas", onclick: function () { P.formAjusteStock(true, function () { tabla.recargar(); }); } }) : null,
-      P.esAdmin() ? P.btn("Bajar stock", { tipo: "suave", chico: true, icono: "baja", onclick: function () { P.formAjusteStock(false, function () { tabla.recargar(); }); } }) : null,
+      P.puedeBajarStock() ? P.btn("Bajar stock", { tipo: "suave", chico: true, icono: "baja", onclick: function () { P.formAjusteStock(false, function () { tabla.recargar(); }); } }) : null,
       P.btn("Más", { tipo: "suave", chico: true, icono: "lista", onclick: function (ev) {
         P.menuFlotante(ev.currentTarget, [
           { texto: "Stock por boca", icono: "stock", accion: function () { P.ruta.ir("/gestion/stock"); } },
@@ -655,7 +655,8 @@
 
   function historialAjusteStock(c, alta, subtitulo) {
     var tabla = P.tabla({ listado: alta ? "altas" : "bajas" });
-    var boton = P.esAdmin() ? P.btn(alta ? "Sumar stock" : "Bajar stock", {
+    var permitido = alta ? P.esAdmin() : P.puedeBajarStock();
+    var boton = permitido ? P.btn(alta ? "Sumar stock" : "Bajar stock", {
       tipo: "primario", icono: alta ? "mas" : "baja",
       onclick: function () { P.formAjusteStock(alta, function () { tabla.recargar(); }); },
     }) : null;

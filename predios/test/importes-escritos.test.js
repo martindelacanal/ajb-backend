@@ -420,6 +420,36 @@ test("en «Pedir productos», leer el siguiente suma el que estaba con la cantid
   assert.equal(lector.leer, null);
 });
 
+test("Bajar stock ofrece sólo bocas propias de Supervisión y descuenta en la elegida", async () => {
+  const s = pantalla();
+  const { lector } = conLector(s);
+  s.P.esAdmin = () => false;
+  s.P.estado.sesion = {
+    usuario: { rol: "SUPERVISOR", bocas: [1, 3] }, predio: { codigo: "MIRAMAR" },
+    puestos: [{ boca_id: 1, boca: "Almacén", es_almacen: true }, { boca_id: 2, boca: "Comedor" }, { boca_id: 3, boca: "Eventos" }],
+  };
+  s.cargar("pantallas/stock.js");
+  s.P.formAjusteStock(true);
+  await esperar();
+  assert.equal(s.P.hayVentana(), false);
+  s.P.formAjusteStock(false);
+  await esperar();
+  assert.deepEqual(Array.from(s.campos.Boca.options, o => o.valor), [1, 3]);
+  assert.equal(s.campos.Boca.value, 1);
+  lector.elegir({ id: 7, nombre: "Agua", stock_boca: 6 });
+  s.campos.Boca.value = "3";
+  s.campos.Boca.eventos.change[0]();
+  s.botones["Dar de baja"]();
+  assert.equal(s.envios.length, 0, "al cambiar de boca se vuelve a elegir el producto");
+  lector.elegir({ id: 8, nombre: "Queso", unidad: "KG", stock_boca: 2 });
+  s.campos.Cantidad.value = "0,325";
+  s.campos.Motivo.value = "INSUMO";
+  s.campos.Observaciones.value = "Cocina";
+  s.botones["Dar de baja"]();
+  await esperar();
+  assert.deepEqual(s.envios, [{ ruta: "/bajas", datos: { boca_id: 3, producto_id: 8, cantidad: 0.325, motivo: "INSUMO", observaciones: "Cocina" } }]);
+});
+
 test("Supervisión registra un traspaso directo entre sus bocas de Miramar sin dar de baja el producto", async () => {
   const s = pantalla();
   const { lector } = conLector(s);

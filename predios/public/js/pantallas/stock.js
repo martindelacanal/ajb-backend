@@ -21,19 +21,25 @@
 
   // Los puestos de la sesión incluyen las bocas activas, incluso las que no tienen caja.
   // En Mi AJB el código del predio viene en la página y en la red local, en la sesión.
-  function bocasTraspasoSupervisor() {
-    if (!supervisaMiramar()) return null;
+  function puestosSupervision() {
+    if (!supervisaMiramar()) return [];
     var asignadas = misBocas();
-    var puestos = (P.estado.sesion.puestos || []).filter(function (p) { return asignadas.includes(Number(p.boca_id)); });
-    function opcion(p) { return { valor: Number(p.boca_id), texto: p.boca, es_almacen: p.es_almacen }; }
-    var destinos = puestos.filter(function (p) { return p.es_destino; }).map(opcion);
+    return (P.estado.sesion.puestos || []).filter(function (p) { return asignadas.includes(Number(p.boca_id)); });
+  }
+
+  function opcionBoca(p) { return { valor: Number(p.boca_id), texto: p.boca, es_almacen: p.es_almacen }; }
+
+  function bocasTraspasoSupervisor() {
+    var puestos = puestosSupervision();
+    var destinos = puestos.filter(function (p) { return p.es_destino; }).map(opcionBoca);
     var origenes = puestos.filter(function (p) {
       return p.es_origen && destinos.some(function (d) { return d.valor !== Number(p.boca_id); });
-    }).map(opcion);
+    }).map(opcionBoca);
     return origenes.length ? [origenes, destinos] : null;
   }
 
   P.puedeTraspasar = function () { return P.esAdmin() || !!bocasTraspasoSupervisor(); };
+  P.puedeBajarStock = function () { return P.esAdmin() || puestosSupervision().length > 0; };
 
   function tieneAlmacenDeOrigen() {
     // En Mi AJB Administración no elige puesto. El formulario consulta los orígenes
@@ -285,7 +291,9 @@
   };
 
   P.formAjusteStock = function (alta, alTerminar) {
-    P.opciones("bocas").then(function (bocas) {
+    if (alta ? !P.esAdmin() : !P.puedeBajarStock()) return;
+    var opciones = P.esAdmin() ? P.opciones("bocas") : Promise.resolve(puestosSupervision().map(opcionBoca));
+    opciones.then(function (bocas) {
       var almacen = bocas.filter(function (b) { return b.es_almacen; })[0];
       var boca = P.select(bocas, almacen ? almacen.valor : null);
       var elegido = null;

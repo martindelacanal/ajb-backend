@@ -92,6 +92,42 @@ test("Seguridad inicia sesión con alcance de predio y no puede ejecutar ni enco
   }
 });
 
+test("la baja remota de Supervisión valida la boca al encolar y al descontar, incluso si se revoca la asignación", async t => {
+  for (const escritor of ["LOCAL", "CENTRAL"]) {
+    const s = await escenario(t, { escritor });
+    s.db.exec(`UPDATE predio_usuario SET rol='SUPERVISOR' WHERE predio_id=1 AND id=7;
+      INSERT INTO predio_usuario_boca(predio_id,id,usuario_id,boca_id) VALUES(1,1,7,1);
+      INSERT INTO predio_boca(predio_id,id,nombre,activo) VALUES(1,2,'Otra boca',1);
+      INSERT INTO predio_producto(predio_id,id,nombre,destino,activo) VALUES(1,1,'Agua','VENTA_DIRECTA',1);
+      INSERT INTO predio_stock(predio_id,id,boca_id,producto_id,cantidad) VALUES(1,1,1,1,6);`);
+    const { token } = await ingresar(s);
+    const base = "/app/MIRAMAR/api/";
+    const baja = { boca_id: 1, producto_id: 1, cantidad: 2, motivo: "ROTURA" };
+    const saldo = async () => (await s.db.get("SELECT cantidad FROM predio_stock WHERE predio_id=1 AND id=1")).cantidad;
+    assert.equal((await pedir(s, token, base + "altas", { ...baja, motivo: "DONACION" })).status, 403);
+    assert.equal((await pedir(s, token, base + "bajas/", { ...baja, boca_id: 2, bocas: [2] })).status, 403);
+    const r = await pedir(s, token, base + "bajas", baja);
+    assert.equal(r.status, escritor === "LOCAL" ? 202 : 200);
+    await s.db.run("DELETE FROM predio_usuario_boca WHERE predio_id=1 AND usuario_id=7");
+    assert.equal((await pedir(s, token, base + "bajas", baja)).status, 403);
+    const ordenes = await s.db.all("SELECT ruta,actor,cuerpo FROM predio_comando");
+    if (escritor === "LOCAL") {
+      assert.equal(ordenes.length, 1);
+      const orden = ordenes[0];
+      const actor = JSON.parse(orden.actor);
+      assert.equal(actor.predio_usuario_id, 7);
+      const usuario = await require("../predios/lib/actor-remoto").resolverActorRemoto({ db: s.db, pid: 1, actor });
+      await assert.rejects(require("../predios/lib/api").ejecutar({ db: s.db, pid: 1, codigoPredio: "MIRAMAR", modo: "local",
+        origen: "REMOTO", usuario, body: JSON.parse(orden.cuerpo) }, "POST", orden.ruta), { status: 403 });
+      assert.equal(await saldo(), 6);
+    } else {
+      assert.equal(ordenes.length, 0);
+      assert.equal(await saldo(), 4);
+      assert.equal((await s.db.get("SELECT usuario_id FROM predio_baja")).usuario_id, 7);
+    }
+  }
+});
+
 test("Supervisión de Miramar sólo puede encolar traspasos entre bocas asignadas, también con baja automática", async t => {
   const s = await escenario(t);
   await s.db.run("UPDATE predio_usuario SET rol='SUPERVISOR' WHERE predio_id=1 AND id=7");
