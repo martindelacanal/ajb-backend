@@ -7,13 +7,39 @@ const { crearMysql } = require("../predios/lib/db-mysql");
 const { crearSqlite, asegurarEsquema } = require("../predios/lib/db-sqlite");
 const { ddlTabla } = require("../predios/lib/esquema");
 const { ejecutarOrden } = require("../predios/lib/inventario-ajbgestion");
-const { generarPar } = require("../predios/lib/firma");
+const { generarPar, verificar } = require("../predios/lib/firma");
 const { IMPORTADOR } = require("../predios/lib/importacion");
 const { preparar, prepararOperacion } = require("../scripts/importar-inventario-ajbgestion");
 
 test("el recuento del pedido 7287 no se combina con otras operaciones del corte", async () => {
   for (const opcion of [{ compras: true }, { noviembre: true }, { despachar: [7291] }]) {
-    await assert.rejects(prepararOperacion(null, {}, null, null, { ...opcion, conciliar7287: true }), /por separado/);
+    await assert.rejects(prepararOperacion(null, {}, null, null, { ...opcion, conciliar7287: true, envioProveeduria: 7292 }), /por separado/);
+  }
+  await assert.rejects(prepararOperacion(null, {}, null, null, { envioProveeduria: 7292 }), /requiere --conciliar/);
+});
+
+test("la orden firma el envío de Proveeduría que se simuló y conserva el 7291 como opción original", async t => {
+  const recuento = require("../predios/lib/recuento-ajbgestion");
+  const llaves = generarPar();
+  const central = { claveFirma: () => llaves, enLinea: () => true, paqueteCodigoParaEquipo: () => ({ version: "actual" }) };
+  const ordenes = [];
+  const db = {
+    forUpdate: " FOR UPDATE",
+    get: async sql => sql.includes("FROM predio_comando") ? null : { codigo: "MIRAMAR", activo: 1, escritor: "LOCAL",
+      equipo: "ajbmiramar", equipo_id: "principal", instancia_id: "test", pendientes_local: 0, version_local: "actual" },
+    run: async (_sql, [, cuerpo, descripcion]) => ({ insertId: ordenes.push({ ...JSON.parse(cuerpo), descripcion }) }),
+  };
+  t.mock.method(recuento, "simular", async (_db, _datos, envio = 7291) =>
+    ({ aplicado: false, accion: "Recuento " + envio, revision: String(envio).repeat(16), resumen: [] }));
+  for (const envioProveeduria of [undefined, 7292]) {
+    const opciones = { conciliar7287: true, envioProveeduria };
+    const plan = await prepararOperacion(db, {}, null, central, opciones);
+    const resultado = await prepararOperacion(db, {}, plan.revision, central, opciones);
+    const { contenido, firma, descripcion } = ordenes[resultado.orden - 1];
+    assert.ok(verificar(contenido, firma, llaves.publica));
+    const pedido = envioProveeduria ?? 7291;
+    assert.deepEqual(JSON.parse(contenido).recuento, { eventos: 7287, proveeduria: pedido });
+    assert.equal(descripcion, "Recuento " + pedido);
   }
 });
 

@@ -251,24 +251,32 @@ y los comprobantes en la notebook y en la réplica.
 
 ### Recuento de Almacén del 30 de diciembre de 2026
 
-La compra 3803 ingresó 120 unidades de Coca-Cola de 500 ml y 120 de Zero.
-El pedido 7291 llevó 24 de cada una a Proveeduría. AJBGestion también registró
-100 de cada una en el pedido 7287 a Eventos. El corte descontó las 96 disponibles
-de cada variedad. Supervisión confirmó esas 96 unidades de cada una en Almacén.
+AJBGestion registró 100 unidades de cada una de estas bebidas de la compra 3803
+en el pedido 7287 a Eventos. El corte descontó lo que quedaba en Almacén después
+de los envíos a Proveeduría. Supervisión confirmó ese remanente en dos recuentos.
+
+| Producto de 500 ml | Compra | Envío a Proveeduría | Enviadas | Recuento en Almacén |
+| --- | ---: | ---: | ---: | ---: |
+| Coca-Cola | 120 | 7291 | 24 | 96 |
+| Coca-Cola Zero | 120 | 7291 | 24 | 96 |
+| Fanta | 72 | 7292 | 24 | 48 |
 
 Para conciliar, usar el inventario original de diciembre, sin editar las salidas.
 Verificar el respaldo y simular desde el backend publicado.
 
 ```sh
-node scripts/importar-inventario-ajbgestion.js --conciliar-7287 --archivo inventario.json --allow-production
+node scripts/importar-inventario-ajbgestion.js --conciliar-7287 --envio-proveeduria 7291 --archivo inventario.json --allow-production
+node scripts/importar-inventario-ajbgestion.js --conciliar-7287 --envio-proveeduria 7292 --archivo inventario.json --allow-production
 ```
 
-Si ya figura aplicado, se devuelve el recibo aunque haya habido envíos posteriores.
-En la primera ejecución, comprobar las dos diferencias de 96 y agregar
-`--aplicar REVISION`. La notebook valida el corte, el comprobante, las fichas,
-las altas de Proveeduría y los movimientos de Almacén. Registra las dos altas
-por recuento en una transacción. Conserva las compras, los envíos y los demás
-productos del pedido. Verificar la orden, el disponible para enviar y la réplica.
+Cada envío tiene su propia revisión y su propio recibo. Omitir `--envio-proveeduria`
+conserva el comportamiento original del 7291. Si ya figura aplicado, se devuelve
+su recibo aunque haya habido despachos posteriores. En la primera ejecución,
+comprobar las diferencias de ese envío y agregar `--aplicar REVISION`.
+La notebook valida el corte, el comprobante, las fichas, las altas de Proveeduría
+y los movimientos de Almacén. Registra el recuento en una transacción y conserva
+las compras, los envíos y los demás productos del pedido. Verificar la orden,
+el disponible para enviar y la réplica.
 
 ## Ingreso y red local
 

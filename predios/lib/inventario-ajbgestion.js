@@ -456,9 +456,12 @@ async function ejecutarOrden(t, cuerpo, { config, equipoId, instancia, consultar
   const ctx = { db: t, pid: 1, codigoPredio: config.predio_codigo, modo: "local", origen: "SISTEMA",
     usuario: { id: null, rol: "ADMIN", nombre: "Migración de AJBGestion" } };
   if (orden.recuento !== undefined) {
-    exigir(orden.recuento === 7287 && orden.noviembre === undefined && orden.compras === undefined && orden.despachar === undefined,
+    // La orden original de las Coca sólo identificaba la salida a Eventos.
+    const lote = orden.recuento === 7287 ? { eventos: 7287, proveeduria: 7291 } : orden.recuento;
+    exigir(lote?.eventos === 7287 && Number.isSafeInteger(lote.proveeduria) &&
+      orden.noviembre === undefined && orden.compras === undefined && orden.despachar === undefined,
       "El recuento del pedido 7287 debe viajar solo");
-    return require("./recuento-ajbgestion").aplicar(ctx, orden.datos, orden.revision);
+    return require("./recuento-ajbgestion").aplicar(ctx, orden.datos, orden.revision, lote.proveeduria);
   }
   if (orden.noviembre !== undefined) {
     exigir(orden.noviembre === true && orden.compras === undefined && orden.despachar === undefined,

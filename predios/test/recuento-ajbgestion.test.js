@@ -11,7 +11,7 @@ const { ACCION, simular, aplicar } = require("../lib/recuento-ajbgestion");
 const N = require("../lib/negocio");
 const api = require("../lib/api");
 
-async function escenario(t) {
+async function escenario(t, pedidoFanta = 7292) {
   t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-28T19:00:00-03:00") });
   const db = crearSqlite(":memory:", { predioId: 1 });
   t.after(() => db.cerrar());
@@ -26,7 +26,7 @@ async function escenario(t) {
       const m = { fecha: "2026-12-21", estado: "CONFIRMADO", producto_id: ref, unidad: "UN" };
       return [
         { ...m, id: "C-3803-" + i, tipo: "INGRESO", destino: "Almacén", cantidad: i === 2 ? 72 : 120 },
-        { ...m, id: "S-7291-" + ref, tipo: "TRASPASO", origen: "Almacén", destino: "Proveeduría", cantidad: 24 },
+        { ...m, id: `S-${i === 2 ? pedidoFanta : 7291}-${ref}`, tipo: "TRASPASO", origen: "Almacén", destino: "Proveeduría", cantidad: 24 },
         { ...m, id: "S-7287-" + ref, tipo: "SALIDA", origen: "Almacén", cantidad: i === 2 ? 48 : 96 },
       ];
     }),
@@ -49,31 +49,32 @@ async function escenario(t) {
   const supervisor = { ...ctx, origen: "LOCAL", usuario: { id: 9, rol: "SUPERVISOR", bocas: [1] } };
   const disponible = async (producto_id, boca_id = 1) =>
     (await api.ejecutar({ ...supervisor, query: { producto_id, boca_id } }, "GET", "/stock/disponible")).cantidad;
-  const enviar = cantidad => api.ejecutar({ ...supervisor, body: { boca_origen_id: 1, boca_destino_id: 5,
-    lineas: [comun, zero].map(producto_id => ({ producto_id, cantidad })) } }, "POST", "/envios");
+  const enviar = (cantidad, ids = [comun, zero]) => api.ejecutar({ ...supervisor, body: { boca_origen_id: 1, boca_destino_id: 5,
+    lineas: ids.map(producto_id => ({ producto_id, cantidad })) } }, "POST", "/envios");
   const foto = () => Promise.all(["stock", "movimiento", "auditoria", "outbox", "secuencia", "solicitud", "producto",
     "compra", "compra_item", "config", "precio_historial"].map(tabla => db.all("SELECT * FROM predio_" + tabla)));
-  return { db, datos, ctx, mover, comun, zero, fanta, foto, disponible, enviar };
-}
-
-test("corrige sólo las dos diferencias verificadas, permite enviar 96 y no las repone al reintentar", async t => {
-  const { db, datos, ctx, comun, zero, fanta, foto, disponible, enviar } = await escenario(t);
-  await assert.rejects(enviar(1), /Stock insuficiente/);
-  const antes = await foto();
-  const plan = await simular(db, datos);
-  assert.deepEqual(await foto(), antes);
-  assert.deepEqual(plan.resumen.map(p => [p.producto_id, p.compra, p.enviado, p.previo, p.cantidad]),
-    [[comun, 120, 24, 0, 96], [zero, 120, 24, 0, 96]]);
   const llaves = generarPar(), equipo = "principal";
-  const orden = cambios => {
+  const firmada = (revision, cambios) => {
     const contenido = JSON.stringify({ accion: "INVENTARIO_AJBGESTION_MIRAMAR", equipo, instancia: "test",
-      predio: "MIRAMAR", vence: Date.now() + 60000, revision: plan.revision, datos, recuento: 7287, ...cambios });
+      predio: "MIRAMAR", vence: Date.now() + 60000, revision, datos, recuento: 7287, ...cambios });
     return db.tx(tx => ejecutarOrden(tx, { contenido, firma: firmar(contenido, llaves.privada) }, {
       config: { predio_id: 1, predio_codigo: "MIRAMAR", clave_publica: llaves.publica }, equipoId: equipo, instancia: "test",
       grupo: { habilitado: true, escritor: true, nodoId: equipo, miembros: [{ id: equipo, preferido: true }] },
       consultarQuorum: async () => ({ solo_principal: true, regreso_automatico: false, escritor: equipo, votantes: [equipo] }),
     }));
   };
+  return { db, datos, ctx, mover, comun, zero, fanta, foto, disponible, enviar, firmada };
+}
+
+test("corrige sólo las dos diferencias verificadas, permite enviar 96 y no las repone al reintentar", async t => {
+  const { db, datos, ctx, comun, zero, fanta, foto, disponible, enviar, firmada } = await escenario(t);
+  await assert.rejects(enviar(1), /Stock insuficiente/);
+  const antes = await foto();
+  const plan = await simular(db, datos);
+  assert.deepEqual(await foto(), antes);
+  assert.deepEqual(plan.resumen.map(p => [p.producto_id, p.compra, p.enviado, p.previo, p.cantidad]),
+    [[comun, 120, 24, 0, 96], [zero, 120, 24, 0, 96]]);
+  const orden = cambios => firmada(plan.revision, cambios);
   for (const cambio of [{ recuento: 7291 }, { despachar: [7291] }, { noviembre: true }, { compras: true }]) {
     await assert.rejects(orden(cambio), /viajar solo/);
   }
@@ -97,6 +98,51 @@ test("corrige sólo las dos diferencias verificadas, permite enviar 96 y no las 
   assert.deepEqual(await foto(), despues);
   assert.equal(await disponible(comun), 0);
   assert.equal(await disponible(zero), 0);
+});
+
+test("el envío 7292 acredita 48 Fanta una sola vez y conserva el recibo y los despachos de las Coca", async t => {
+  const { db, datos, comun, zero, fanta, foto, disponible, enviar, firmada } = await escenario(t);
+  const coca = await simular(db, datos);
+  await firmada(coca.revision); // formato de la orden original
+  await enviar(12);
+  const anterior = await db.get("SELECT * FROM predio_auditoria WHERE accion=?", [ACCION]);
+  const antes = await foto();
+  const plan = await simular(db, datos, 7292);
+  const lote = { recuento: { eventos: 7287, proveeduria: 7292 } };
+  assert.deepEqual(plan.resumen.map(p => [p.producto_id, p.compra, p.enviado, p.previo, p.cantidad]), [[fanta, 72, 24, 0, 48]]);
+  assert.notEqual(plan.revision, coca.revision);
+  await assert.rejects(firmada(coca.revision, lote), /simulación/);
+  await assert.rejects(firmada(plan.revision), /simulación/);
+  await assert.rejects(firmada(plan.revision, { ...lote, compras: true }), /viajar solo/);
+  await assert.rejects(enviar(1, [fanta]), /Stock insuficiente/);
+  assert.deepEqual(await foto(), antes);
+  assert.equal((await firmada(plan.revision, lote)).repetido, false);
+  assert.equal(await disponible(fanta), 48);
+  assert.equal(await disponible(fanta, 5), 24);
+  assert.equal(await disponible(fanta, 4), 0);
+  assert.equal(await disponible(comun), 84);
+  assert.equal(await disponible(zero), 84);
+  assert.deepEqual(await db.get("SELECT * FROM predio_auditoria WHERE accion=?", [ACCION]), anterior);
+  assert.deepEqual((await foto()).slice(5), antes.slice(5));
+  const altas = await db.all("SELECT cantidad,detalle FROM predio_movimiento WHERE tipo='ALTA' AND motivo='RECUENTO' AND producto_id=?", [fanta]);
+  assert.equal(altas.length, 1);
+  assert.equal(altas[0].cantidad, 48);
+  assert.match(altas[0].detalle, /3803.*7292.*7287/);
+  await assert.rejects(enviar(49, [fanta]), /Stock insuficiente/);
+  await enviar(48, [fanta]);
+  const despues = await foto();
+  assert.equal((await firmada(plan.revision, lote)).repetido, true);
+  assert.equal((await firmada(coca.revision, { recuento: { eventos: 7287, proveeduria: 7291 } })).repetido, true);
+  assert.equal(await disponible(fanta), 0);
+  assert.deepEqual(await foto(), despues);
+});
+
+test("no confunde las 24 Fanta con otro pedido ni acepta un lote no verificado", async t => {
+  const { db, datos, firmada } = await escenario(t, 7291);
+  await assert.rejects(simular(db, datos, 7292), /No cierra/);
+  await assert.rejects(firmada("0".repeat(64), { recuento: { eventos: 7287, proveeduria: 7293 } }), /recuento verificado/);
+  await assert.rejects(firmada("0".repeat(64), { recuento: { eventos: 7288, proveeduria: 7292 } }), /viajar solo/);
+  await assert.rejects(firmada("0".repeat(64), { recuento: { eventos: 7287 } }), /viajar solo/);
 });
 
 test("rechaza un corte distinto, cambios en el comprobante o la ficha y conteos abiertos", async t => {

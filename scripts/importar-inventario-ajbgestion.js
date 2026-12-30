@@ -20,7 +20,10 @@ function preparar(t, datos, revision, central, despachar, compras, noviembre) {
 }
 
 async function prepararOperacion(t, datos, revision, central, opciones) {
-  const { despachar, compras, noviembre, conciliar7287 } = opciones;
+  const { despachar, compras, noviembre, conciliar7287, envioProveeduria } = opciones;
+  if (envioProveeduria !== undefined && (!conciliar7287 || !Number.isSafeInteger(envioProveeduria))) {
+    throw U.error("El envío a Proveeduría requiere --conciliar-7287 y un número de pedido");
+  }
   if ([compras, noviembre, conciliar7287, despachar !== undefined].filter(Boolean).length > 1) {
     throw U.error("Cada operación de AJBGestion se debe aplicar por separado");
   }
@@ -30,8 +33,8 @@ async function prepararOperacion(t, datos, revision, central, opciones) {
       !p.equipo_id || !p.instancia_id) throw U.error("Revisá la instalación titular de Miramar");
   let plan, descripcion;
   if (conciliar7287) {
-    plan = await recuento.simular(t, datos);
-    descripcion = recuento.ACCION;
+    plan = await recuento.simular(t, datos, envioProveeduria);
+    descripcion = plan.accion;
   } else if (noviembre) {
     plan = await complemento.simular(t, complemento.verificarLote(datos));
     descripcion = complemento.ACCION;
@@ -58,7 +61,7 @@ async function prepararOperacion(t, datos, revision, central, opciones) {
   const contenido = JSON.stringify({
     accion: ACCION, predio: p.codigo, equipo: p.equipo_id, instancia: p.instancia_id,
     vence: Date.now() + 15 * 60000, revision, datos, despachar, compras: compras || undefined, noviembre: noviembre || undefined,
-    recuento: conciliar7287 ? 7287 : undefined,
+    recuento: conciliar7287 ? { eventos: 7287, proveeduria: envioProveeduria ?? 7291 } : undefined,
   });
   const cuerpo = JSON.stringify({ contenido, firma: firmar(contenido, central.claveFirma().privada) });
   const r = await t.run(`INSERT INTO predio_comando (predio_id, tipo, ruta, cuerpo, descripcion)
@@ -73,11 +76,14 @@ async function main() {
     compras: { type: "boolean" },
     "completar-noviembre": { type: "boolean" },
     "conciliar-7287": { type: "boolean" },
+    "envio-proveeduria": { type: "string" },
   } });
   const pedidos = values["despachar-pendientes"];
+  const envio = values["envio-proveeduria"];
   if (!values.archivo || (values.aplicar !== undefined && !/^[a-f0-9]{64}$/.test(values.aplicar)) ||
-      (pedidos !== undefined && !/^[1-9]\d*(,[1-9]\d*)*$/.test(pedidos))) {
-    throw U.error("Uso: --archivo datos.json [--despachar-pendientes 123,456 | --compras | --completar-noviembre | --conciliar-7287] [--aplicar REVISION] [--allow-production]");
+      (pedidos !== undefined && !/^[1-9]\d*(,[1-9]\d*)*$/.test(pedidos)) ||
+      (envio !== undefined && (!values["conciliar-7287"] || !/^[1-9]\d*$/.test(envio)))) {
+    throw U.error("Uso: --archivo datos.json [--despachar-pendientes 123,456 | --compras | --completar-noviembre | --conciliar-7287 [--envio-proveeduria NUMERO]] [--aplicar REVISION] [--allow-production]");
   }
   require("dotenv").config({ quiet: true });
   if (!["localhost", "127.0.0.1", "::1"].includes(process.env.DB_HOST) &&
@@ -93,6 +99,7 @@ async function main() {
     const r = await db.tx(t => prepararOperacion(t, datos, values.aplicar, central, {
       despachar: pedidos?.split(",").map(Number), compras: values.compras,
       noviembre: values["completar-noviembre"], conciliar7287: values["conciliar-7287"],
+      envioProveeduria: envio === undefined ? undefined : Number(envio),
     }));
     console.log(JSON.stringify(r));
   } finally {
