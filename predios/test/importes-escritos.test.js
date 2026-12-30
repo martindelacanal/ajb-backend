@@ -420,6 +420,31 @@ test("en «Pedir productos», leer el siguiente suma el que estaba con la cantid
   assert.equal(lector.leer, null);
 });
 
+test("Sumar stock desde Mi AJB ofrece a Supervisión sólo su boca asignada, aun sin Almacén", async () => {
+  const s = pantalla();
+  const { lector } = conLector(s);
+  s.P.esAdmin = () => false;
+  s.P.predioCodigo = "MIRAMAR";
+  s.P.estado.sesion = {
+    usuario: { rol: "SUPERVISOR", bocas: [3] },
+    puestos: [{ boca_id: 1, boca: "Almacén", es_almacen: true }, { boca_id: 3, boca: "Eventos" }],
+  };
+  s.cargar("pantallas/stock.js");
+  s.P.formAjusteStock(true);
+  await esperar();
+  assert.deepEqual(Array.from(s.campos.Boca.options, o => o.valor), [3]);
+  lector.elegir({ id: 8, nombre: "Queso", unidad: "KG", stock_boca: 2 });
+  s.campos.Cantidad.value = "0,325";
+  s.campos.Motivo.value = "RECUENTO";
+  s.botones["Registrar alta"]();
+  await esperar();
+  assert.deepEqual(s.envios, [{ ruta: "/altas", datos: { boca_id: 3, producto_id: 8, cantidad: 0.325, motivo: "RECUENTO", observaciones: "" } }]);
+  s.P.estado.sesion.usuario.bocas = [];
+  s.P.formAjusteStock(true);
+  await esperar();
+  assert.equal(s.P.hayVentana(), false);
+});
+
 test("Bajar stock ofrece sólo bocas propias de Supervisión y descuenta en la elegida", async () => {
   const s = pantalla();
   const { lector } = conLector(s);
@@ -429,9 +454,6 @@ test("Bajar stock ofrece sólo bocas propias de Supervisión y descuenta en la e
     puestos: [{ boca_id: 1, boca: "Almacén", es_almacen: true }, { boca_id: 2, boca: "Comedor" }, { boca_id: 3, boca: "Eventos" }],
   };
   s.cargar("pantallas/stock.js");
-  s.P.formAjusteStock(true);
-  await esperar();
-  assert.equal(s.P.hayVentana(), false);
   s.P.formAjusteStock(false);
   await esperar();
   assert.deepEqual(Array.from(s.campos.Boca.options, o => o.valor), [1, 3]);

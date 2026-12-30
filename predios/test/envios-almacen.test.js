@@ -450,27 +450,53 @@ test("Supervisión de Miramar registra bajas en Almacén y en otra boca propia, 
   assert.deepEqual(historial.filas.map(f => f.id), ids);
 });
 
-test("la baja manual de Supervisión exige Miramar, boca asignada, producto activo y stock suficiente", async t => {
+test("Supervisión de Miramar suma en Almacén y en otra boca asignada con motivo y responsable", async t => {
+  const { db, ctx, supervisor, post, saldo } = await escenario(t);
+  const asignado = { ...supervisor, bocas: [2] };
+  await post(supervisor, "/altas", { boca_id: 1, producto_id: 1, cantidad: 2, motivo: "RECUENTO" });
+  await post(asignado, "/altas", { boca_id: 2, producto_id: 2, cantidad: 0.325, motivo: "OTROS", observaciones: "Devolución" });
+  assert.deepEqual(await Promise.all([saldo(1, 1), saldo(1, 2), saldo(2, 2)]), [12, 10, 0.325]);
+  const movimientos = await db.all("SELECT * FROM predio_movimiento WHERE tipo='ALTA' ORDER BY id");
+  assert.deepEqual(movimientos.map(m => [m.boca_id, m.producto_id, m.cantidad, m.saldo, m.motivo, m.usuario_id]), [
+    [1, 1, 2, 12, "RECUENTO", supervisor.id], [2, 2, 0.325, 0.325, "OTROS", supervisor.id],
+  ]);
+  const auditorias = await db.all("SELECT usuario_id,detalle FROM predio_auditoria WHERE accion='Alta de stock' ORDER BY id");
+  assert.deepEqual(auditorias.map(a => [a.usuario_id, JSON.parse(a.detalle).boca]), [[supervisor.id, 1], [supervisor.id, 2]]);
+  const historial = await api.ejecutar({ ...ctx, usuario: asignado }, "GET", "/listados/altas");
+  assert.deepEqual(historial.filas.map(f => f.id), [movimientos[1].id]);
+  assert.equal(historial.filas[0].detalle, "Otro ingreso · Devolución");
+});
+
+test("los ajustes de Supervisión exigen Miramar, boca asignada y producto activo y la baja exige saldo", async t => {
   const { db, ctx, admin, supervisor, boca, post, saldo } = await escenario(t);
   const baja = { boca_id: 1, producto_id: 1, cantidad: 1, motivo: "ROTURA" };
+  const alta = { ...baja, motivo: "DONACION" };
   for (const usuario of [{ ...supervisor, bocas: [2] }, { ...supervisor, bocas: [] },
     { ...boca, bocas: [1], puede_enviar_mercaderia: true }, { rol: "SEGURIDAD", bocas: [1] }]) {
     await assert.rejects(post(usuario, "/bajas", { ...baja, bocas: [1] }), { status: 403 });
+    await assert.rejects(post(usuario, "/altas", { ...alta, bocas: [1] }), { status: 403 });
   }
-  const parador = usuario => api.ejecutar({ ...ctx, codigoPredio: "PARADOR", usuario, body: baja }, "POST", "/bajas");
-  await assert.rejects(parador(supervisor), { status: 403 });
-  await assert.rejects(post(supervisor, "/altas", { ...baja, motivo: "RECUENTO" }), { status: 403 });
+  const parador = (usuario, ruta, body) => api.ejecutar({ ...ctx, codigoPredio: "PARADOR", usuario, body }, "POST", ruta);
+  await assert.rejects(parador(supervisor, "/bajas", baja), { status: 403 });
+  await assert.rejects(parador(supervisor, "/altas", alta), { status: 403 });
+  await assert.rejects(post(supervisor, "/altas", { ...alta, motivo: "OTROS" }), /observación/);
+  await assert.rejects(post(supervisor, "/altas", { ...alta, cantidad: -1 }), /cantidad/i);
   await assert.rejects(post(supervisor, "/bajas", { ...baja, motivo: "OTROS" }), /observaciones/);
   await assert.rejects(post(supervisor, "/bajas", { ...baja, cantidad: 11, confirmar_sin_stock: true }), { codigo: "SIN_STOCK" });
   await db.run("UPDATE predio_boca SET activo=0 WHERE id=1");
   await assert.rejects(post(supervisor, "/bajas", baja), { status: 409 });
+  await assert.rejects(post(supervisor, "/altas", alta), /boca activa/);
   await db.run("UPDATE predio_boca SET activo=1 WHERE id=1");
   await db.run("UPDATE predio_producto SET activo=0 WHERE id=2");
   await assert.rejects(post(supervisor, "/bajas", { ...baja, lineas: [baja, { producto_id: 2, cantidad: 0.5 }] }), /dado de baja/);
+  await assert.rejects(post(supervisor, "/altas", { ...alta, lineas: [alta, { producto_id: 2, cantidad: 0.5 }] }), /producto activo/);
+  assert.equal((await db.get("SELECT COUNT(*) n FROM predio_movimiento WHERE tipo='ALTA'")).n, 0);
   assert.equal((await db.get("SELECT COUNT(*) n FROM predio_baja")).n, 0);
   assert.equal(await saldo(1, 1), 10);
-  await parador(admin);
+  await parador(admin, "/bajas", baja);
   assert.equal(await saldo(1, 1), 9);
+  await parador(admin, "/altas", alta);
+  assert.equal(await saldo(1, 1), 10);
 });
 
 test("Supervisión de Miramar traspasa entre dos bocas propias y deja la recepción y los movimientos registrados en el acto", async t => {

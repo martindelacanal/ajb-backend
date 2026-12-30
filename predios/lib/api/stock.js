@@ -12,7 +12,7 @@ const Porciones = require("../porciones");
 const OpcionesBoca = require("../opciones-boca");
 const { bloquearPrecios } = require("../precio-boca");
 const { MOTIVOS_BAJA } = require("../listados");
-const { exigirAdmin, esAdmin, esSupervisor, exigirBoca, bocasDe, autorizar, ROLES_GESTION_CAJA } = require("./comun");
+const { esAdmin, esSupervisor, exigirBoca, bocasDe, autorizar, ROLES_GESTION_CAJA } = require("./comun");
 const Conteo = require("./conteo");
 
 const MOTIVOS = MOTIVOS_BAJA.map((m) => m.valor);
@@ -306,7 +306,7 @@ async function recibirSeleccion(ctx) {
 }
 
 function exigirAccionEnvio(ctx, solicitud, accion) {
-  if (!puedeGestionarSalidas(ctx)) throw U.error("Tu cuenta no puede gestionar envíos en este predio.", 403);
+  if (!puedeGestionarStock(ctx)) throw U.error("Tu cuenta no puede gestionar envíos en este predio.", 403);
   const origen = Number(solicitud.boca_origen_id), destino = Number(solicitud.boca_destino_id);
   if (accion === "cancelar") exigirBoca(ctx, origen, "Sólo el origen puede cancelar el envío.");
   else if (accion === "recibir") exigirBoca(ctx, destino, "Sólo el destino puede recibir el envío.");
@@ -396,14 +396,14 @@ async function rechazarOAnular(ctx, accion) {
   });
 }
 
-function puedeGestionarSalidas(ctx) {
+function puedeGestionarStock(ctx) {
   return esAdmin(ctx) || (esSupervisor(ctx) && ctx.codigoPredio === "MIRAMAR");
 }
 
 // Un traspaso directo equivale a despachar y recibir en un solo paso.
 // Se comprueban las dos asignaciones al encolar y de nuevo al aplicar la orden.
 function exigirTraspasoDirecto(ctx, body) {
-  if (!puedeGestionarSalidas(ctx)) throw U.error("Tu cuenta no puede realizar traspasos directos en este predio.", 403);
+  if (!puedeGestionarStock(ctx)) throw U.error("Tu cuenta no puede realizar traspasos directos en este predio.", 403);
   exigirBoca(ctx, body.boca_origen_id, "No tenés asignada la boca de origen.");
   exigirBoca(ctx, body.boca_destino_id, "No tenés asignada la boca de destino.");
 }
@@ -415,7 +415,7 @@ async function traspaso(ctx, directo) {
   const origenId = U.id(b.boca_origen_id, "La boca de origen");
   const destinoId = U.id(b.boca_destino_id, "La boca de destino");
   if (!directo) exigirBoca(ctx, origenId, "Necesitás tener asignado el Almacén para enviar mercadería");
-  const pedidas = leerLineas(b, { bajaPorLinea: puedeGestionarSalidas(ctx) });
+  const pedidas = leerLineas(b, { bajaPorLinea: puedeGestionarStock(ctx) });
   let observaciones = U.texto(b.observaciones, { max: 255 });
   return ctx.db.tx(async (t) => {
     if (!directo && ctx.usuario.rol === "CAJERO" && !await puedeEnviar(t, ctx, ctx.usuario)) {
@@ -464,10 +464,17 @@ async function traspaso(ctx, directo) {
   });
 }
 
-async function registrarAlta(ctx) {
-  exigirAdmin(ctx);
-  const { body } = ctx;
+// Tanto al encolar en Mi AJB como al aplicar el ajuste, vale la asignación vigente.
+function exigirAjusteStock(ctx, body) {
+  if (!puedeGestionarStock(ctx)) throw U.error("Tu cuenta no puede ajustar stock en este predio.", 403);
   const bocaId = U.id(body.boca_id, "La boca");
+  exigirBoca(ctx, bocaId);
+  return bocaId;
+}
+
+async function registrarAlta(ctx) {
+  const { body } = ctx;
+  const bocaId = exigirAjusteStock(ctx, body);
   const lineas = leerLineas(body);
   const motivo = U.opcion(body.motivo, ["DONACION", "RECUENTO", "OTROS"], "El motivo");
   const observaciones = U.texto(body.observaciones, { max: 255, requerido: motivo === "OTROS", campo: "La observación" });
@@ -489,17 +496,9 @@ async function registrarAlta(ctx) {
   });
 }
 
-// Tanto al encolar en Mi AJB como al descontar, vale la asignación vigente.
-function exigirBajaStock(ctx, body) {
-  if (!puedeGestionarSalidas(ctx)) throw U.error("Tu cuenta no puede bajar stock en este predio.", 403);
-  const bocaId = U.id(body.boca_id, "La boca");
-  exigirBoca(ctx, bocaId);
-  return bocaId;
-}
-
 async function bajar(ctx) {
   const b = ctx.body;
-  const bocaId = exigirBajaStock(ctx, b);
+  const bocaId = exigirAjusteStock(ctx, b);
   const lineas = leerLineas(b);
   const motivo = U.opcion(b.motivo, MOTIVOS, "El motivo");
   const observaciones = U.texto(b.observaciones, { max: 255 });
@@ -547,7 +546,7 @@ async function detalleSolicitud(ctx) {
 }
 
 module.exports = {
-  exigirTraspasoDirecto, exigirAccionEnvio, exigirBajaStock,
+  exigirTraspasoDirecto, exigirAccionEnvio, exigirAjusteStock,
   rutas: [
     { m: "GET", p: "/stock/disponible", h: disponible },
     { m: "POST", p: "/solicitudes", h: crearSolicitud, escritura: true },
@@ -563,6 +562,6 @@ module.exports = {
     { m: "POST", p: "/envios/:id/cancelar", h: ctx => confirmarEnvio(ctx, "cancelar"), escritura: true, roles: ROLES_GESTION_CAJA },
     { m: "POST", p: "/traspasos", h: ctx => traspaso(ctx, true), escritura: true, roles: ROLES_GESTION_CAJA },
     { m: "POST", p: "/bajas", h: bajar, escritura: true, roles: ROLES_GESTION_CAJA },
-    { m: "POST", p: "/altas", h: registrarAlta, escritura: true, roles: ["ADMIN"] },
+    { m: "POST", p: "/altas", h: registrarAlta, escritura: true, roles: ROLES_GESTION_CAJA },
   ],
 };

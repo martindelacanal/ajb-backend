@@ -221,7 +221,7 @@ test("Solicitudes y Compras permiten enviar sin autorización sólo con permiso 
   assert.ok(P.botonEnviarMercaderia());
 });
 
-test("Gestión habilita bajas con una boca propia y traspasos con dos para Supervisión de Miramar", async () => {
+test("Gestión habilita altas y bajas con una boca propia y traspasos con dos para Supervisión de Miramar", async () => {
   const { P } = pantalla();
   const rutas = [];
   const usuario = { rol: "SUPERVISOR", bocas: [1, 2, 3] };
@@ -251,14 +251,14 @@ test("Gestión habilita bajas con una boca propia y traspasos con dos para Super
     rutas.find(r => r.patron.test("/gestion/" + ruta)).fn(c);
     return c.querySelectorAll("button").map(b => b.hijos.at(-1));
   }
-  function verificar(permitido, bajas = permitido) {
+  function verificar(permitido, ajustes = permitido) {
     const productos = botones("productos"), solicitudes = botones("solicitudes");
     assert.equal(productos.includes("Traspasos entre bocas"), permitido);
     assert.equal(solicitudes.includes("Traspaso directo"), permitido);
-    assert.equal(productos.includes("Sumar stock"), P.esAdmin());
-    assert.equal(productos.includes("Bajar stock"), bajas);
-    assert.equal(botones("bajas").includes("Bajar stock"), bajas);
-    assert.equal(botones("altas").includes("Sumar stock"), P.esAdmin());
+    assert.equal(productos.includes("Sumar stock"), ajustes);
+    assert.equal(productos.includes("Bajar stock"), ajustes);
+    assert.equal(botones("bajas").includes("Bajar stock"), ajustes);
+    assert.equal(botones("altas").includes("Sumar stock"), ajustes);
     assert.ok(solicitudes.includes("Pedir productos"));
   }
   verificar(true);
@@ -331,7 +331,7 @@ async function gestionConProductos(t, rol, lectura = "7791813444411", predio = "
   P.ventanasAbiertas = () => s.modal ? [s.modal] : [];
   P.botonEnviarMercaderia = () => null;
   P.puedeTraspasar = P.esAdmin;
-  P.puedeBajarStock = P.esAdmin;
+  P.puedeAjustarStock = P.esAdmin;
   P.continuidad = { registrarVentana() {} };
   P.ruta = { registrar(patron, fn) { if (patron.test("/gestion/productos")) abrir = fn; } };
   Object.assign(P.f, { pesos: n => "$" + n, costo: n => "$" + n, cantidad: String, pct: String, fecha: String, fechaHora: String });

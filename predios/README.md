@@ -717,13 +717,15 @@ pendiente. El descuento de haberes siempre queda pendiente de la departamental.
   indica el motivo y confirma. Vuelve al origen únicamente la mercadería que sigue
   en camino. Lo ya recibido se conserva. Si cambió el envío mientras estaba abierta
   la confirmación, hay que volver a revisarlo. La cancelación queda en movimientos y auditoría.
-- En **Gestión → Productos y stock general → Bajar stock**, Administración y, en
-  Miramar, Supervisión pueden descontar mercadería. Elegí **Almacén** o la boca
-  correspondiente, seleccioná el producto, indicá cantidad y motivo y tocá
-  **Dar de baja**. Para **Otros motivos**, completá las observaciones.
-  Supervisión sólo puede descontar productos activos de sus bocas asignadas,
-  hasta el saldo disponible. Podés consultar el historial en **Más → Bajas
-  registradas**. **Sumar stock** sigue reservado a Administración.
+- En **Gestión → Productos y stock general**, Administración y, en Miramar,
+  Supervisión pueden **Sumar stock** y **Bajar stock**. Supervisión sólo puede
+  ajustar productos activos en las bocas que tiene asignadas, incluido Almacén.
+  Elegí la boca, el producto, la cantidad y el motivo. Si elegís otro motivo,
+  completá las observaciones.
+  - Para sumar, ingresá la cantidad adicional y tocá **Registrar alta**. Si había
+    10 unidades y contaste 12, sumá 2 por **Diferencia de recuento**.
+  - Para descontar, ingresá hasta el saldo disponible y tocá **Dar de baja**.
+  - En **Más** podés consultar **Altas registradas** y **Bajas registradas**.
 - En **Solicitudes → Traspaso directo** o **Gestión → Productos y stock general → Traspasos entre bocas**,
   Administración y, en Miramar, Supervisión pueden registrar la salida y la recepción en un solo paso.
   Supervisión debe tener asignadas las dos bocas y sólo puede traspasar productos activos.

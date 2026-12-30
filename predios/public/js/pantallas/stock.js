@@ -39,7 +39,7 @@
   }
 
   P.puedeTraspasar = function () { return P.esAdmin() || !!bocasTraspasoSupervisor(); };
-  P.puedeBajarStock = function () { return P.esAdmin() || puestosSupervision().length > 0; };
+  P.puedeAjustarStock = function () { return P.esAdmin() || puestosSupervision().length > 0; };
 
   function tieneAlmacenDeOrigen() {
     // En Mi AJB Administración no elige puesto. El formulario consulta los orígenes
@@ -291,7 +291,7 @@
   };
 
   P.formAjusteStock = function (alta, alTerminar) {
-    if (alta ? !P.esAdmin() : !P.puedeBajarStock()) return;
+    if (!P.puedeAjustarStock()) return;
     var opciones = P.esAdmin() ? P.opciones("bocas") : Promise.resolve(puestosSupervision().map(opcionBoca));
     opciones.then(function (bocas) {
       var almacen = bocas.filter(function (b) { return b.es_almacen; })[0];
@@ -317,7 +317,7 @@
       var m = P.modal({
         titulo: alta ? "Sumar stock" : "Bajar stock",
         alCerrar: dejarDeLeer,
-        subtitulo: alta ? "Indicá cuántas unidades ingresaron a la boca." : "Para productos que se rompieron, vencieron o se usaron como materia prima o insumo.",
+        subtitulo: alta ? "La cantidad que ingreses se suma al stock actual de la boca elegida." : "Para productos que se rompieron, vencieron o se usaron como materia prima o insumo.",
         contenido: h("div.columna", P.campo("Boca", boca), P.campo("Producto", h("div", combo.el, disp)), P.campo("Cantidad", cantidad, { ayuda: "Ej.: 0,5 para media unidad." }), P.campo("Motivo", motivo), P.campo("Observaciones", obs)),
         acciones: [P.btn("Cancelar", { onclick: function () { m.cerrar(); } }), P.btn(alta ? "Registrar alta" : "Dar de baja", { tipo: alta ? "primario" : "peligro-lleno", icono: alta ? "mas" : "baja", onclick: function (ev) {
           if (!elegido) { P.aviso("Elegí el producto", "error"); combo.foco(); return; }

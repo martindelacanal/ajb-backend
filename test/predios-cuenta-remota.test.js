@@ -92,7 +92,7 @@ test("Seguridad inicia sesión con alcance de predio y no puede ejecutar ni enco
   }
 });
 
-test("la baja remota de Supervisión valida la boca al encolar y al descontar, incluso si se revoca la asignación", async t => {
+test("los ajustes remotos de Supervisión validan la boca al encolar y al aplicar, incluso si se revoca la asignación", async t => {
   for (const escritor of ["LOCAL", "CENTRAL"]) {
     const s = await escenario(t, { escritor });
     s.db.exec(`UPDATE predio_usuario SET rol='SUPERVISOR' WHERE predio_id=1 AND id=7;
@@ -102,27 +102,34 @@ test("la baja remota de Supervisión valida la boca al encolar y al descontar, i
       INSERT INTO predio_stock(predio_id,id,boca_id,producto_id,cantidad) VALUES(1,1,1,1,6);`);
     const { token } = await ingresar(s);
     const base = "/app/MIRAMAR/api/";
-    const baja = { boca_id: 1, producto_id: 1, cantidad: 2, motivo: "ROTURA" };
+    const ajustes = [
+      ["altas", { boca_id: 1, producto_id: 1, cantidad: 3, motivo: "RECUENTO" }],
+      ["bajas", { boca_id: 1, producto_id: 1, cantidad: 2, motivo: "ROTURA" }],
+    ];
     const saldo = async () => (await s.db.get("SELECT cantidad FROM predio_stock WHERE predio_id=1 AND id=1")).cantidad;
-    assert.equal((await pedir(s, token, base + "altas", { ...baja, motivo: "DONACION" })).status, 403);
-    assert.equal((await pedir(s, token, base + "bajas/", { ...baja, boca_id: 2, bocas: [2] })).status, 403);
-    const r = await pedir(s, token, base + "bajas", baja);
-    assert.equal(r.status, escritor === "LOCAL" ? 202 : 200);
+    for (const [ruta, datos] of ajustes) {
+      assert.equal((await pedir(s, token, base + ruta + "/", { ...datos, boca_id: 2, bocas: [2] })).status, 403);
+      const r = await pedir(s, token, base + ruta, datos);
+      assert.equal(r.status, escritor === "LOCAL" ? 202 : 200);
+    }
     await s.db.run("DELETE FROM predio_usuario_boca WHERE predio_id=1 AND usuario_id=7");
-    assert.equal((await pedir(s, token, base + "bajas", baja)).status, 403);
-    const ordenes = await s.db.all("SELECT ruta,actor,cuerpo FROM predio_comando");
+    for (const [ruta, datos] of ajustes) assert.equal((await pedir(s, token, base + ruta, datos)).status, 403);
+    const ordenes = await s.db.all("SELECT ruta,actor,cuerpo FROM predio_comando ORDER BY id");
     if (escritor === "LOCAL") {
-      assert.equal(ordenes.length, 1);
-      const orden = ordenes[0];
-      const actor = JSON.parse(orden.actor);
-      assert.equal(actor.predio_usuario_id, 7);
-      const usuario = await require("../predios/lib/actor-remoto").resolverActorRemoto({ db: s.db, pid: 1, actor });
-      await assert.rejects(require("../predios/lib/api").ejecutar({ db: s.db, pid: 1, codigoPredio: "MIRAMAR", modo: "local",
-        origen: "REMOTO", usuario, body: JSON.parse(orden.cuerpo) }, "POST", orden.ruta), { status: 403 });
+      assert.deepEqual(ordenes.map(o => o.ruta), ["/altas", "/bajas"]);
+      for (const orden of ordenes) {
+        const actor = JSON.parse(orden.actor);
+        assert.equal(actor.predio_usuario_id, 7);
+        const usuario = await require("../predios/lib/actor-remoto").resolverActorRemoto({ db: s.db, pid: 1, actor });
+        await assert.rejects(require("../predios/lib/api").ejecutar({ db: s.db, pid: 1, codigoPredio: "MIRAMAR", modo: "local",
+          origen: "REMOTO", usuario, body: JSON.parse(orden.cuerpo) }, "POST", orden.ruta), { status: 403 });
+      }
       assert.equal(await saldo(), 6);
     } else {
       assert.equal(ordenes.length, 0);
-      assert.equal(await saldo(), 4);
+      assert.equal(await saldo(), 7);
+      const movimientos = await s.db.all("SELECT tipo, cantidad, saldo, usuario_id FROM predio_movimiento ORDER BY id");
+      assert.deepEqual(movimientos.map(m => [m.tipo, m.cantidad, m.saldo, m.usuario_id]), [["ALTA", 3, 9, 7], ["BAJA", -2, 7, 7]]);
       assert.equal((await s.db.get("SELECT usuario_id FROM predio_baja")).usuario_id, 7);
     }
   }

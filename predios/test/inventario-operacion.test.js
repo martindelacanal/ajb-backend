@@ -44,7 +44,7 @@ test("una donación suma existencias en su boca, queda auditada y respeta el umb
   assert.equal((await avisos()).length, 0);
 });
 
-test("el historial de altas lista las líneas de Sumar stock y sólo está disponible para administradores", async t => {
+test("el historial de altas lista las líneas de Sumar stock y respeta las bocas de Supervisión", async t => {
   const db = crearSqlite(":memory:", { predioId: 1 });
   asegurarEsquema(db);
   t.after(() => db.cerrar());
@@ -73,6 +73,10 @@ test("el historial de altas lista las líneas de Sumar stock y sólo está dispo
   assert.deepEqual(filtrado.filas.map(f => f.id), [filas[2].id]);
   const { csv } = await llamar("GET", ruta, {}, { formato: "csv", modo: "resumen", grupo: "motivo" });
   assert.match(csv, /Donación;2;14,5/);
+  const consultar = bocas => api.ejecutar({ ...ctx, codigoPredio: "MIRAMAR",
+    usuario: { id: 26, rol: "SUPERVISOR", bocas } }, "GET", ruta);
+  assert.equal((await consultar([boca.id])).total, 3);
+  assert.equal((await consultar([])).total, 0);
   const empleado = { ...ctx, query: {}, usuario: { id: 25, rol: "CAJERO", bocas: [boca.id] } };
   for (const endpoint of [ruta, ruta + "/meta"]) {
     await assert.rejects(api.ejecutar(empleado, "GET", endpoint), e => e.status === 403);

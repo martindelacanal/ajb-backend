@@ -28,7 +28,7 @@ const U = require("../../predios/lib/util");
 const clavesUsuario = require("../../predios/lib/claves-usuario");
 const apiPredio = require("../../predios/lib/api");
 const sesionPredio = require("../../predios/lib/api/sesion");
-const { exigirTraspasoDirecto, exigirAccionEnvio, exigirBajaStock } = require("../../predios/lib/api/stock");
+const { exigirTraspasoDirecto, exigirAccionEnvio, exigirAjusteStock } = require("../../predios/lib/api/stock");
 const { puedeGestionarReservas, exigirBoca } = require("../../predios/lib/api/comun");
 const { crearMysql } = require("../../predios/lib/db-mysql");
 const { TIPOS_PERMISO, textoDe } = require("../../predios/lib/listados");
@@ -300,11 +300,12 @@ async function ejecutarComoCuentaPredio(res, predio, cuenta, token, { metodo, ru
       salida = { resultado, predio: p };
     } else {
       const operacion = encontrada.ruta.p;
-      if (usuario.rol === "SUPERVISOR" && (operacion === "/bajas" || operacion === "/traspasos" || operacion.startsWith("/envios"))) {
+      const ajusteStock = operacion === "/altas" || operacion === "/bajas";
+      if (usuario.rol === "SUPERVISOR" && (ajusteStock || operacion === "/traspasos" || operacion.startsWith("/envios"))) {
         const db = crearMysql(conexion, { predioId: p.id });
         const bocas = await sesionPredio.bocasUsuario(db, { pid: p.id }, usuario);
         const ctx = { codigoPredio: p.codigo, usuario: { rol: usuario.rol, bocas } };
-        if (operacion === "/bajas") exigirBajaStock(ctx, cuerpo || {});
+        if (ajusteStock) exigirAjusteStock(ctx, cuerpo || {});
         else if (operacion === "/traspasos") exigirTraspasoDirecto(ctx, cuerpo || {});
         else if (operacion === "/envios") exigirBoca(ctx, cuerpo?.boca_origen_id);
         else {
