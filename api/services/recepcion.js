@@ -6,6 +6,9 @@ const { puedeGestionarReservas } = require("../../predios/lib/api/comun");
 const { recursoUnico, MENSAJE_RECURSO_UNICO } = require("./reserva-recurso-unico");
 const { seleccionArticulos, cotizarAlquileres } = require("./recepcion-alquileres");
 const VEHICULOS = require("./recepcion-vehiculos");
+const Horarios = require("../../predios/lib/horarios-estadia");
+const Perfiles = require("./miramar-perfiles");
+const { calcularEdadEnFecha } = require("./valores-dominio");
 const { repartir } = require("../../predios/lib/cuenta-estadia");
 const Catalogo = require("./recepcion-catalogo");
 const { buscarPadron } = require("./padron-miramar");
@@ -45,7 +48,12 @@ async function cargarRecursos(c, filas, lock = false) {
     for (const o of otros) if (Number(o.reserva_id) === Number(r.id)) r.recursos.push({ id: o.id, nombre: o.nombre });
   }
 }
-async function opciones(c, codigos) {
+async function horarios(c, predio) {
+  const fila = await uno(c, "SELECT valor FROM predio_config WHERE predio_id=? AND clave='reservas_horarios'", [predio.id]);
+  return Horarios.leer(fila?.valor);
+}
+
+async function opciones(c, codigos, predio) {
   const servicios = await todos(c, "SELECT s.id,s.nombre,s.codigo,s.modelo_tarifa,ts.codigo AS tipo_codigo FROM servicio s JOIN tipo_servicio ts ON ts.id=s.tipo_servicio_id WHERE s.activo=1 AND s.estado_aprobacion='APROBADO' AND s.codigo IN (?) ORDER BY s.nombre", [codigos]);
   const ids = servicios.map(s => s.id);
   const recursos = ids.length ? await todos(c, "SELECT id,nombre,servicio_id FROM recurso WHERE activo=1 AND servicio_id IN (?) ORDER BY orden,nombre", [ids]) : [];
@@ -59,6 +67,7 @@ async function opciones(c, codigos) {
     recursos,
     adicionales,
     servicio_regimenes: servicioRegimenes,
+    ...(predio.codigo === "MIRAMAR" ? { horarios: await horarios(c, predio) } : {}),
     regimenes: await todos(c, "SELECT id,nombre FROM regimen"),
     parentescos: await todos(c, "SELECT id,nombre FROM parentesco")
   };
@@ -87,10 +96,15 @@ async function familia(c, q, predio, soloDni = false) {
   const numero = q.replace(/[.\s/-]/g, "");
   const consultarPadron = !soloDni && predio.codigo === "MIRAMAR" && /^\d{1,12}$/.test(numero);
   if (consultarPadron) q = String(Number(numero));
-  const t = await uno(c, `SELECT ${personaCols},u.departamental_id, (rp.usuario_id IS NULL) AS afiliado FROM usuario u
+  const conConvenio = predio.codigo === "MIRAMAR" ? ` OR (u.rol_id=4 AND u.usuario_familiar_id IS NULL
+      AND u.fecha_nacimiento IS NOT NULL AND EXISTS(SELECT 1 FROM turismo_usuario_convenio uc
+      JOIN turismo_convenio_predio cp ON cp.id=uc.convenio_id AND cp.activo=1
+      WHERE uc.usuario_id=u.id AND uc.activo=1 AND cp.predio_id=?))` : "";
+  const t = await uno(c, `SELECT ${personaCols},u.departamental_id,
+    (u.rol_id=2 AND u.habilitado='Y' AND u.desafiliacion_en_proceso=0) AS afiliado FROM usuario u
     LEFT JOIN recepcion_particular rp ON rp.usuario_id=u.id
-    WHERE (u.documento=?${soloDni ? "" : " OR u.legajo=?"}) AND ((u.rol_id=2 AND u.habilitado='Y' AND u.usuario_familiar_id IS NULL) OR rp.predio_id=?)
-    ORDER BY (u.documento=?) DESC LIMIT 1`, [...(soloDni ? [q] : [q, q]), predio.id, q]);
+    WHERE (u.documento=?${soloDni ? "" : " OR u.legajo=?"}) AND ((u.rol_id=2 AND u.habilitado='Y' AND u.usuario_familiar_id IS NULL) OR rp.predio_id=?${conConvenio})
+    ORDER BY (u.documento=?) DESC LIMIT 1`, [...(soloDni ? [q] : [q, q]), predio.id, ...(conConvenio ? [predio.id] : []), q]);
   if (consultarPadron && (!t || String(t.dni) !== q)) {
     const fichas = await buscarPadron(c, { numero: q });
     const porDni = fichas.filter(f => f.documento === q);
@@ -104,7 +118,7 @@ async function familia(c, q, predio, soloDni = false) {
       const actual = await familia(c, ficha.documento, predio, true);
       if (actual.titular && Number(actual.titular.id) === ficha.usuario_id) return actual;
       const particular = await particularPadron(c, ficha.usuario_id, ficha.documento);
-      return { titular: null, personas: [], particular_padron: particular };
+      return { titular: null, personas: [], particular_padron: particular, ...await Perfiles.opciones(c, predio, particular) };
     }
   }
   if (!t) return {
@@ -114,6 +128,7 @@ async function familia(c, q, predio, soloDni = false) {
   const personas = await todos(c, `SELECT ${personaCols} FROM usuario u WHERE u.id=? OR u.usuario_familiar_id=? ORDER BY u.id=? DESC,u.apellido,u.nombre`, [t.id, t.id, t.id]);
   return {
     titular: t,
+    ...await Perfiles.opciones(c, predio, t),
     personas
   };
 }
@@ -167,6 +182,9 @@ async function detalle(c, codigos, id, lock = false) {
     manual: ext.manual ?? null,
     automatico: ext.automatico ?? r.precio_total,
     cuotas_alojamiento: ext.cuotas_alojamiento || null,
+    ...(ext.perfil_tarifa ? { perfil_tarifa: ext.perfil_tarifa, rebaja_convenio: ext.rebaja_convenio || 0,
+      afiliado: ext.perfil_tarifa.codigo === "AFILIADO" && !ext.perfil_tarifa.verificado_padron && Number(r.afiliado) ? 1 : 0 } : {}),
+    ...(ext.horarios_registrados ? { horarios_registrados: ext.horarios_registrados } : {}),
     tramos,
     personas,
     adicionales,
@@ -190,6 +208,13 @@ async function detalle(c, codigos, id, lock = false) {
 }
 function resumenCambios(a, b) {
   const cambios = [];
+  for (const h of b.horarios_registrados || []) {
+    if (!a?.horarios_registrados?.some(p => p.accion === h.accion)) {
+      cambios.push([h.accion === "ingreso" ? "Hora de ingreso" : "Hora de salida", null,
+        h.dia + " " + h.hora + " · " + h.porcentaje + "% · $" + h.importe]);
+    }
+  }
+  if (b.perfil_tarifa && a?.perfil_tarifa?.nombre !== b.perfil_tarifa.nombre) cambios.push(["Tarifa del titular", a?.perfil_tarifa?.nombre, b.perfil_tarifa.nombre]);
   const otros = r => (r?.recursos || []).slice(1).map(x => x.nombre).join(", ");
   if (otros(a) !== otros(b)) cambios.push(["Otros recursos", otros(a) || null, otros(b) || null]);
   for (const [k, l] of Object.entries({
@@ -712,6 +737,15 @@ async function guardar(c, predio, actor, b, codigos, previa) {
   }
   const viajeros = b.personas;
   const grupo = await T.obtenerUsuarioPrincipalFamilia(c, titular.id);
+  let perfil = null;
+  if (predio.codigo === "MIRAMAR") {
+    const estado = await Perfiles.situacion(c, predio, grupo.usuarioFamiliarPrincipalId, true);
+    const nuevaEntrada = viajeros.some(p => p.entrada && !anterior?.personas.some(a => String(a.dni) === String(p.dni) && a.entrada));
+    const esFamiliar = Number(titular.id) !== Number(grupo.usuarioFamiliarPrincipalId);
+    perfil = Perfiles.resolver(estado, b, esFamiliar && anterior ? { ...anterior, afiliado: 1 } : anterior, titular, tipo, nuevaEntrada);
+    titular.afiliado = perfil.codigo === "AFILIADO" ? 1 : 0;
+    if (titular.afiliado) titular.departamental_id = grupo.departamentalId;
+  }
   // La departamental histórica no habilita tarifas ni descuentos para particulares.
   if (!Number(titular.afiliado)) titular.departamental_id = grupo.departamentalId = null;
   const existentesParticular = Number(titular.afiliado) ? null : new Set((await todos(c, "SELECT documento FROM usuario WHERE documento IN (?)", [viajeros.map(p => String(p.dni))])).map(x => String(x.documento)));
@@ -721,7 +755,10 @@ async function guardar(c, predio, actor, b, codigos, previa) {
     apellido: p.apellido,
     fecha_nacimiento: p.fecha_nacimiento,
     parentesco_id: p.parentesco_id || 5,
-    tipo_persona_id: !Number(titular.afiliado) && p.tipo_persona_id !== 5 ? 4 : p.tipo_persona_id
+    tipo_persona_id: perfil
+      ? calcularEdadEnFecha(p.fecha_nacimiento, inicio) < 2 ? 5
+        : perfil.codigo !== "AFILIADO" ? 4 : [2,3,4].includes(Number(p.parentesco_id)) ? 2 : 3
+      : !Number(titular.afiliado) && p.tipo_persona_id !== 5 ? 4 : p.tipo_persona_id
   })), {
     ...grupo,
     usuarioModificadorId: actorId,
@@ -732,6 +769,7 @@ async function guardar(c, predio, actor, b, codigos, previa) {
     const a = personas[i],
       p = viajeros[i];
     if (existentesParticular && !existentesParticular.has(String(a.dni))) await c.query("UPDATE usuario SET habilitado=\'N\',modulo_turismo=0,modulo_coseguro=0,modulo_olimpiadas=0 WHERE id=? AND password IS NULL AND rol_id=4", [a.usuario_id]);
+    if (perfil) a.tipo_persona_id = Perfiles.tipoPasajero(a, grupo.usuarioFamiliarPrincipalId, perfil);
     Object.assign(a, fechas[i]);
     if (a.entrada && (a.entrada < inicio || a.entrada > fin || a.entrada > U.hoy())) throw U.error("Revisá el ingreso de " + nombre(a) + ": debe estar dentro de la estadía y no ser futuro.");
     if (a.salida && (!a.entrada || a.salida < a.entrada || a.salida > U.hoy())) throw U.error("Revisá la salida de " + nombre(a) + ": debe seguir al ingreso y no ser futura.");
@@ -820,7 +858,10 @@ async function guardar(c, predio, actor, b, codigos, previa) {
   };
   const descuentosAutomaticos = await T.aplicarDescuentosReserva(c, contextoDescuento);
   const subtotalAutomatico = cot.total + cot.extras.total - descuentosAutomaticos.total_descuento;
-  const automatico = Math.max(0, cot.extras.alquileres ? U.redondear(subtotalAutomatico) : Math.round(subtotalAutomatico));
+  const baseAutomatica = Math.max(0, cot.extras.alquileres ? U.redondear(subtotalAutomatico) : Math.round(subtotalAutomatico));
+  const rebajaConvenio = U.redondear(Math.max(0, baseAutomatica - cot.extras.total) * (perfil?.porcentaje || 0) / 100);
+  const automatico = U.redondear(baseAutomatica - rebajaConvenio);
+  const convenioAplicado = manual == null ? rebajaConvenio : 0;
   const usarBaseManual = manual !== null && descuentosAutomaticos.items.some(x => x.tipo === "CUPON");
   const cuotasManuales = manual !== null ? repartir(manual, personas.map(() => 1)) : [];
   const descuentos = usarBaseManual ? await T.aplicarDescuentosReserva(c, {
@@ -838,8 +879,17 @@ async function guardar(c, predio, actor, b, codigos, previa) {
     max: 255
   });
   if (tipo !== "GENERAL" && manual === null) throw U.error("Indicá el precio acordado. Puede ser cero.");
-  const total = manual === null ? automatico : U.redondear(manual + cot.extras.alquileres - (usarBaseManual ? descuentos.total_descuento : 0));
-  if (tipo === "GENERAL" && manual !== null && total !== automatico && !motivo && (anterior?.manual == null || Number(anterior.manual) !== manual)) throw U.error("Justificá el cambio de precio en la observación.");
+  const sinRecargos = manual === null ? automatico : U.redondear(manual + cot.extras.alquileres - (usarBaseManual ? descuentos.total_descuento : 0));
+  if (tipo === "GENERAL" && manual !== null && sinRecargos !== automatico && !motivo && (anterior?.manual == null || Number(anterior.manual) !== manual)) throw U.error("Justificá el cambio de precio en la observación.");
+  const registraLlegada = !anterior?.personas.some(p => p.entrada) && personas.some(p => p.entrada);
+  const controlaHoras = predio.codigo === "MIRAMAR" && tipo !== "PASA_EL_DIA" && !anterior?.bloque_fecha_id
+    && (registraLlegada || salida && !presentes.length);
+  const recargos = Horarios.calcular({
+    anterior, personas, inicio, fin, acordado: finAcordado, tipo, habilitado: controlaHoras,
+    config: controlaHoras ? await horarios(c, predio) : Horarios.leer(),
+    neto: sinRecargos - (manual === null ? cot.extras.total : cot.extras.alquileres)
+  });
+  const total = U.redondear(sinRecargos + recargos.total);
   const diferencia = U.redondear(total - Number(anterior?.precio_total || 0));
   const tarifaFija = servicio.modelo_tarifa === "PRECIO_UNICO" ||
     ["POR_ESTADIA", "POR_RECURSO_NOCHE", "POR_RECURSO_DIA"].includes(servicio.unidad_cobro);
@@ -871,16 +921,21 @@ async function guardar(c, predio, actor, b, codigos, previa) {
       return { adicional_id: a.adicional_id, nombre: item.nombre_adicional, cantidad: a.cantidad,
         dias: item.dias, fecha_desde: a.fecha_desde, fecha_hasta: a.fecha_hasta, subtotal: item.subtotal };
     }),
-    descuentos: descuentos.total_descuento,
+    descuentos: U.redondear(descuentos.total_descuento + convenioAplicado),
+    ...(perfil ? { perfil_tarifa: perfil, rebaja_convenio: convenioAplicado } : {}),
     ...(b.cupon_codigo !== undefined && cupon ? { cupon } : {})
   };
   if (salida) {
     cotizacion.salida = salida;
     cotizacion.diferenciales = diferenciales;
   }
+  // El minuto del reloj puede avanzar entre revisar y confirmar. Sí se firma
+  // el importe aplicado y la regla para exigir otra revisión al cruzar el límite.
+  if (recargos.registros.length) cotizacion.horarios_registrados = recargos.registros.map(({ hora, ...regla }) => regla);
   const huellaCotizacion = !anterior && b.particular?.padron_id != null
     ? firma({ cotizacion, titular: titular.id, particular: b.particular }) : firma(cotizacion);
-  if (!previa && b.cotizacion_esperada != null && b.cotizacion_esperada !== huellaCotizacion) {
+  if (recargos.registros.length) cotizacion.horarios_registrados = recargos.registros;
+  if (!previa && (recargos.requiereRevision || b.cotizacion_esperada != null) && b.cotizacion_esperada !== huellaCotizacion) {
     throw U.error("El importe cambió desde la revisión. Volvé a revisar la cotización antes de guardar.", 409);
   }
   if (!previa && salida) {
@@ -913,7 +968,7 @@ async function guardar(c, predio, actor, b, codigos, previa) {
   const obs = U.texto(b.observaciones, {
     max: 250
   });
-  const args = [servicio.id, recursoId, regimenId, parcela, inicio, hasta, total, cot.extras.total, descuentos.total_descuento || 0, obs];
+  const args = [servicio.id, recursoId, regimenId, parcela, inicio, hasta, total, cot.extras.total, cotizacion.descuentos || 0, obs];
   if (id) {
     await T.archivarVersionReservaAntesDeReemplazo(c, id, {
       id: actorId,
@@ -967,6 +1022,13 @@ async function guardar(c, predio, actor, b, codigos, previa) {
     diferenciales,
     cuotas_alojamiento: cuotasAlojamiento
   });
+  if (perfil) {
+    actual.perfil_tarifa = perfil;
+    actual.rebaja_convenio = convenioAplicado;
+    actual.afiliado = perfil.codigo === "AFILIADO" && !perfil.verificado_padron && Number(actual.afiliado) ? 1 : 0;
+  }
+  if (recargos.registros.length) actual.horarios_registrados = recargos.registros;
+  if (registraLlegada) await VEHICULOS.emitirQr(c, predio, codigos, id);
   actual.alquileres = ad.filter(a => a.fecha_desde);
   for (const a of actual.adicionales) {
     for (const k of ["fecha_desde", "fecha_hasta", "recurso_tarifa_id", "regimen_tarifa_id"]) delete a[k];
@@ -1085,7 +1147,7 @@ async function operar(c, predio, actor, accion, b) {
   const codigos = serviciosDe(predio);
   if (!codigos.length) throw U.error("Este predio no tiene servicios asignados.", 403);
   try {
-    if (accion === "opciones") return opciones(c, codigos);
+    if (accion === "opciones") return opciones(c, codigos, predio);
     if (accion === "estadisticas") {
       if (actor.rol !== "ADMIN") throw U.error("Solo un administrador puede consultar las estadísticas de estadías.", 403);
       return require("./recepcion-estadisticas").estadisticas(c, codigos, predio.id, b);

@@ -33,7 +33,10 @@
   }
   // sugerida: la caja por la que pasó el efectivo del comprobante que se corrige.
   function selectorCaja(caja, sugerida) {
-    return P.opciones("cajas").then(function (xs) {
+    return Promise.all([P.opciones("cajas_reserva", true), sugerida ? P.opciones("cajas", true) : []]).then(function (listas) {
+      var xs = listas[0].slice();
+      var original = listas[1].find(function (x) { return String(x.valor) === String(sugerida); });
+      if (original && !xs.some(function (x) { return String(x.valor) === String(sugerida); })) xs.unshift(original);
       var asignada = P.puesto() && P.puesto().caja_id;
       if (!P.esAdmin()) xs = xs.filter(function (x) { return asignada && String(x.valor) === String(asignada); });
       var elegida = [sugerida, asignada].filter(function (id) { return id && xs.some(function (x) { return String(x.valor) === String(id); }); })[0];

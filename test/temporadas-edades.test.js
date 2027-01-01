@@ -2,9 +2,23 @@
 
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { validarRangosEdadTemporada } = require("../api/services/temporadas-edades");
+const { validarRangosEdadTemporada, tiposConEdadAutomatica } = require("../api/services/temporadas-edades");
 
 const rango = (edad_minima, edad_maxima) => ({ edad_minima, edad_maxima });
+
+test("alta y edición incorporan automáticamente el tramo 0–1 y conservan el histórico", () => {
+  const tarifas = [{ tipoPersonaId: 4, rangosEdad: [rango(2, 17)] }];
+  const resultado = tiposConEdadAutomatica(tarifas);
+  assert.equal(tarifas.length, 1);
+  assert.deepEqual(resultado[1], { tipoPersonaId: 5, rangosEdad: [
+    { edadMinima: 0, edadMaxima: 1, precio: 0, usa_porcentaje: false },
+  ] });
+  assert.equal(validarRangosEdadTemporada(5, resultado[1].rangosEdad), null);
+  assert.deepEqual(tiposConEdadAutomatica(resultado), resultado);
+  const historico = [...tarifas, { tipo_persona_id: "5", rangosEdad: [{ ...rango(0, 1), precio: 30 }] }];
+  assert.deepEqual(tiposConEdadAutomatica(historico), historico);
+  assert.deepEqual(tiposConEdadAutomatica([]), []);
+});
 
 test("bebés tienen un único rango inclusivo de 0 a 1 años", () => {
   assert.equal(validarRangosEdadTemporada(5, [rango(0, 1)]), null);

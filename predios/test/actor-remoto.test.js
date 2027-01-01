@@ -94,7 +94,7 @@ test("Supervisión empieza con todas las bocas activas y pierde acceso al revoca
   const { usuario } = await operar("GET", "/sesion");
   assert.equal(usuario.rol, "SUPERVISOR");
   assert.deepEqual(usuario.bocas, [1, 2]);
-  assert.equal(usuario.gestionar_reservas, true);
+  assert.equal(usuario.gestionar_reservas, false);
   assert.equal(usuario.puede_anular_ticket, true);
   assert.equal((await operar("POST", "/sesion/puesto", { boca_id: 1, caja_id: 1 })).puesto.caja_id, 1);
   assert.deepEqual((await operar("GET", "/listados/cajas")).filas.map(f => f.id).sort(), [1, 2]);

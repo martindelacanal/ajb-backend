@@ -54,7 +54,7 @@ async function enviarClaveTemporal({ para, nombre, passwordTemporal }) {
 }
 
 function crearServicioAccesoUsuarios({ db, enviar = enviarClaveTemporal }) {
-  async function gestionar(actorId, usuarioId, operacion) {
+  async function gestionar(actorId, usuarioId, operacion, autorizar = autorizarGestionAcceso) {
     if (!idValido(usuarioId)) throw errorAcceso("Usuario inválido.");
     const connection = await db.getConnection();
     try {
@@ -64,7 +64,7 @@ function crearServicioAccesoUsuarios({ db, enviar = enviarClaveTemporal }) {
         WHERE u.id IN (?, ?) ORDER BY u.id FOR UPDATE`, [actorId, usuarioId]);
       const actor = usuarios.find((u) => Number(u.id) === Number(actorId));
       const objetivo = usuarios.find((u) => Number(u.id) === Number(usuarioId));
-      autorizarGestionAcceso(actor, objetivo);
+      await autorizar(actor, objetivo, connection);
       if (["N", "0"].includes(String(actor.habilitado)) || actor.bloqueo_tipo === "total" || Number(actor.requiere_cambio_clave) === 1) {
         throw errorAcceso("Tu cuenta no está habilitada para esta operación.", 403);
       }
@@ -73,6 +73,66 @@ function crearServicioAccesoUsuarios({ db, enviar = enviarClaveTemporal }) {
       return resultado;
     } catch (error) { await connection.rollback(); throw error; }
     finally { connection.release(); }
+  }
+
+  async function autorizarTurismo(actor, objetivo, db, accion) {
+    if (!actor || !objetivo) throw errorAcceso("Usuario inexistente.", 404);
+    const general = ["admin", "admin-central"].includes(actor.rol);
+    const local = accion === "desafiliacion" && actor.rol === "departamental"
+      && Number(actor.departamental_id) > 0 && Number(actor.departamental_id) === Number(objetivo.departamental_id)
+      && ["afiliado", "invitado"].includes(objetivo.rol);
+    if ((!general && !local) || Number(actor.id) === Number(objetivo.id) || objetivo.usuario_familiar_id) {
+      throw errorAcceso("No podés gestionar los beneficios de esta persona.", 403);
+    }
+    const [padron] = await db.query(`SELECT usuario_id FROM usuario_padron
+      WHERE usuario_id=? AND afiliado=1 AND principal=1 AND cod_sit <> '4' LIMIT 1 FOR SHARE`, [objetivo.id]);
+    const afiliado = objetivo.rol === "afiliado" || padron.length > 0;
+    const marcado = Number(objetivo.desafiliacion_en_proceso) === 1;
+    if (accion === "desafiliacion" ? (!afiliado && !marcado) : (afiliado || objetivo.rol !== "invitado" || marcado)) {
+      throw errorAcceso("La situación de la persona no permite esa acción. Actualizá el listado.", 409);
+    }
+  }
+
+  async function desafiliacion({ actorId, usuarioId, body }) {
+    if (typeof body?.en_proceso !== "boolean" || typeof body.anterior !== "boolean") throw errorAcceso("Indicá el estado de la desafiliación.");
+    return gestionar(actorId, usuarioId, async (c, u) => {
+      const previa = Number(u.desafiliacion_en_proceso) === 1;
+      if (previa !== body.anterior) throw errorAcceso("Otra persona cambió la marca. Actualizá el listado.", 409);
+      if (previa !== body.en_proceso) {
+        await c.query("UPDATE usuario SET desafiliacion_en_proceso=? WHERE id=?", [Number(body.en_proceso), usuarioId]);
+        await auditar(c, actorId, usuarioId, "desafiliacion_en_proceso", String(+previa), String(+body.en_proceso),
+          body.en_proceso ? "Inicio de trámite de desafiliación" : "Retiro de la marca de desafiliación");
+      }
+      return { success: true, desafiliacion_en_proceso: body.en_proceso };
+    }, (a, u, c) => autorizarTurismo(a, u, c, "desafiliacion"));
+  }
+
+  async function convenios({ actorId, usuarioId, body }, guardar = false) {
+    return gestionar(actorId, usuarioId, async c => {
+      const [opciones] = await c.query(`SELECT t.id,t.nombre,t.descuento_pct,COALESCE(uc.activo,0) AS asociado
+        FROM turismo_convenio_predio t JOIN predio p ON t.predio_id=p.id
+        LEFT JOIN turismo_usuario_convenio uc ON uc.convenio_id=t.id AND uc.usuario_id=?
+        WHERE t.activo=1 AND p.codigo='MIRAMAR' AND p.activo=1 ORDER BY t.id FOR SHARE`, [usuarioId]);
+      if (!guardar) return { convenios: opciones };
+      const previos = opciones.filter(o => Number(o.asociado)).map(o => o.id);
+      const normalizar = datos => {
+        if (!Array.isArray(datos) || datos.length > opciones.length || datos.some(id => !opciones.some(o => o.id === id))) {
+          throw errorAcceso("Revisá los convenios vigentes de Miramar.");
+        }
+        return [...new Set(datos)].sort((a,b) => a-b);
+      };
+      const nuevos = normalizar(body?.ids);
+      if (JSON.stringify(normalizar(body.anterior)) !== JSON.stringify(previos)) throw errorAcceso("Se modificaron los convenios. Actualizá el listado.", 409);
+      for (const { id } of opciones) {
+        if (previos.includes(id) === nuevos.includes(id)) continue;
+        const activo = Number(nuevos.includes(id));
+        await c.query(`INSERT INTO turismo_usuario_convenio(usuario_id,convenio_id,activo,actualizado_por) VALUES (?,?,?,?)
+          ON DUPLICATE KEY UPDATE activo=?, actualizado_por=?`, [usuarioId, id, activo, actorId, activo, actorId]);
+      }
+      if (JSON.stringify(previos) !== JSON.stringify(nuevos)) await auditar(c, actorId, usuarioId, "convenios_miramar",
+        JSON.stringify(previos), JSON.stringify(nuevos), "Convenios habilitados para reservas de Miramar");
+      return { success: true, ids: nuevos };
+    }, (a, u, c) => autorizarTurismo(a, u, c, "convenios"));
   }
 
   async function bloquear({ actorId, usuarioId, body }) {
@@ -133,7 +193,7 @@ function crearServicioAccesoUsuarios({ db, enviar = enviarClaveTemporal }) {
     } catch (error) { await connection.rollback(); throw error; }
     finally { connection.release(); }
   }
-  return { bloquear, desbloquear, resetear, cambiarObligatoria };
+  return { bloquear, desbloquear, resetear, cambiarObligatoria, desafiliacion, convenios, guardarConvenios: args => convenios(args, true) };
 }
 
 module.exports = { crearServicioAccesoUsuarios, normalizarBloqueo, autorizarGestionAcceso, enviarClaveTemporal };

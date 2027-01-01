@@ -24,6 +24,9 @@ async function escenario(t) {
   const proveeduria = await bocaDe("Proveeduría");
   const comedor = await bocaDe("Comedor");
   const [cajaRecepcion] = await cajasDe(recepcion);
+  // El escenario de vista entre dos cajas necesita habilitar la segunda explícitamente.
+  assert.equal((await cajasDe(proveeduria)).length, 1);
+  await N.insertar(db, admin, "predio_caja", { boca_id: proveeduria.id, nombre: "Caja 2", activo: 1 });
   const [cajaProveeduria, cajaProveeduria2] = await cajasDe(proveeduria);
   const [cajaComedor] = await cajasDe(comedor);
   const pedir = (actor, metodo, ruta, query = {}, body = {}) => api.ejecutar({ ...actor, body, query }, metodo, ruta);

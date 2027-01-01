@@ -157,10 +157,10 @@
   function panelAvisos(ancla) {
     var a = P.estado.avisos || {};
     var items = [];
-    if (P.puedeGestionarCajas() && P.puedeGestionarReservas() && P.estado.estadiasVencidas) items.push({
+    if (P.puedeGestionarReservas() && P.estado.estadiasVencidas) items.push({
       texto: P.textoEstadiasVencidas(), icono: "reloj", accion: function () { P.ruta.ir("/recepcion?ocupacion=VENCIDA"); }
     });
-    if (P.puedeGestionarCajas() && P.puedeGestionarReservas() && P.estado.adicionalesPendientes) items.push({
+    if (P.puedeGestionarReservas() && P.estado.adicionalesPendientes) items.push({
       texto: P.textoAdicionalesPendientes(), icono: "tag", accion: function () { P.ruta.ir("/recepcion/adicionales/pendientes"); }
     });
     (a.recientes || a.notificaciones || []).slice(0, 10).forEach(function (n) {
@@ -284,7 +284,7 @@
       if (viejo) viejo.remove();
       var a = P.estado.avisos || {};
       var total = (typeof a.notificaciones_no_leidas === "number" ? a.notificaciones_no_leidas : (a.notificaciones || []).length) + (a.permisos || []).length + (a.aperturas || []).length + (a.solicitudes_despachar || 0) + (a.solicitudes_recibir || 0);
-      if (P.puedeGestionarCajas() && P.puedeGestionarReservas()) total += (P.estado.estadiasVencidas || 0) + (P.estado.adicionalesPendientes || 0);
+      if (P.puedeGestionarReservas()) total += (P.estado.estadiasVencidas || 0) + (P.estado.adicionalesPendientes || 0);
       if (total) c.appendChild(h("span.campana-numero", total > 99 ? "99+" : String(total)));
     }
   }
@@ -298,7 +298,7 @@
   };
   // Un valor undefined conserva el último conocido (cada pantalla actualiza lo que consultó).
   P.actualizarEstadiasVencidas = function (cantidad, adicionales) {
-    if (!P.puedeGestionarCajas() || !P.puedeGestionarReservas()) return;
+    if (!P.puedeGestionarReservas()) return;
     if (cantidad !== undefined) P.estado.estadiasVencidas = Number(cantidad) || 0;
     if (adicionales !== undefined) P.estado.adicionalesPendientes = Number(adicionales) || 0;
     pintarContadores();
@@ -315,7 +315,7 @@
   };
   function consultarEstadiasVencidas() {
     var sesion = P.estado.sesion;
-    if (!P.puedeGestionarCajas() || !P.puedeGestionarReservas()) return;
+    if (!P.puedeGestionarReservas()) return;
     return P.get("/recepcion/vencidas", { sinRedireccion: true }).then(function (r) {
       if (sesion === P.estado.sesion) P.actualizarEstadiasVencidas(r.cantidad, r.adicionales || 0);
     }).catch(function () {});
@@ -388,6 +388,10 @@
           P.aviso(p.usuario_nombre + accion + ". Tocá la campana para responder.", "cola", 8000);
         }
         ultimoPermisoVisto = Math.max(ultimoPermisoVisto, max);
+      }
+      var saldo = document.getElementById("saldo-apertura");
+      if (saldo && P.puesto() && turnoAlConsultar === P.puesto().turno_id) {
+        saldo.textContent = a.apertura ? "Apertura " + P.f.pesos(a.apertura.importe) : "Saldo de apertura";
       }
       if (!P.esAdmin() && a.apertura && a.apertura.verificacion === "PENDIENTE" && P.puesto() && P.puesto().caja_id) {
         var clave = a.apertura.id + ":" + a.apertura.importe;
@@ -505,6 +509,9 @@
       P.modo === "remoto" && !seguridad ? h("div.remoto#banda-remota") : null,
       h("header.barra", botonMenu,
         etiquetaPuesto ? h("span.puesto-chip", { title: "Boca de trabajo · " + etiquetaPuesto }, P.icono("caja"), h("span", h("small", "Boca · "), etiquetaPuesto)) : null,
+        puesto && puesto.caja_id && P.modo === "local" ? h("button.apertura-barra#saldo-apertura", {
+          type: "button", title: "Ver saldo de apertura", onclick: function () { P.verificarApertura(true); }
+        }, "Saldo de apertura") : null,
         h("div.espacio"), seguridad && P.modo === "remoto" ? null : chipConexion(), seguridad ? null : campana(), botonUsuario()),
       pagina));
   }
@@ -568,7 +575,7 @@
       return;
     }
     if (encontrada.admin && !P.esAdmin() || encontrada.cajas && !P.puedeGestionarCajas() ||
-        P.esSupervisor() && /^\/recepcion(?:\/|$)/.test(ruta) && !P.puedeGestionarReservas()) {
+        /^\/recepcion(?:\/|$)/.test(ruta) && !P.puedeGestionarReservas()) {
       nueva.appendChild(P.vacio("candado", "Tu cuenta no tiene permiso para esta sección", ""));
       P.continuidad.montada();
       return;
@@ -660,7 +667,7 @@
       consultarAvisos();
       temporizadores.push(setInterval(consultarAvisos, 10000));
     }
-    if (P.puedeGestionarCajas() && P.puedeGestionarReservas()) {
+    if (P.puedeGestionarReservas()) {
       consultarEstadiasVencidas();
       temporizadores.push(setInterval(consultarEstadiasVencidas, 120000));
     }

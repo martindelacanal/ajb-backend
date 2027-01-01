@@ -937,13 +937,15 @@
           ayudaCierre.textContent += " Para hacer traspasos directos necesita tener marcadas la boca de origen y la de destino.";
         }
         if (supervisor && !supervisorInicializado) {
-          supervisorInicializado = recepcion.input.checked = anulacion.input.checked = true;
+          supervisorInicializado = anulacion.input.checked = true;
+          recepcion.input.checked = false;
           checks.forEach(function (ch) { ch.input.checked = true; });
         }
         actualizarEnvio();
       }
       mostrarPermisos(rol.valor());
-      var activo = P.check("Usuario habilitado", editar ? Number(u.activo) === 1 : true);
+      var activo = P.check("Usuario habilitado", editar ? Number(u.activo) === 1 : true,
+        "Si lo desmarcás, pierde el acceso. Sus ventas, movimientos e historial se conservan.");
       var m = P.modal({
         titulo: editar ? u.nombre : "Nuevo usuario", ancho: "ancha", reanudar: reanudar,
         subtitulo: editar ? "Cuenta " + u.id + " · " + (u.ultimo_ingreso ? "Último ingreso " + P.f.fechaHora(u.ultimo_ingreso) : "Nunca ingresó") : null,

@@ -139,7 +139,7 @@ test("el administrador general mira cualquier caja desde Mi AJB sin trabajar en 
 test("Supervisión mira sólo las cajas de sus bocas y Seguridad ninguna", async (t) => {
   const s = await escenario(t);
   const supervisora = await s.ingresar("supervisora");
-  assert.deepEqual((await s.leer(supervisora, "/ventas/puestos")).map((b) => [b.boca, b.cajas.length]), [["Proveeduría", 2]]);
+  assert.deepEqual((await s.leer(supervisora, "/ventas/puestos")).map((b) => [b.boca, b.cajas.length]), [["Proveeduría", 1]]);
   const productos = await s.leer(supervisora, `/productos/buscar?venta=1&q=gaseosa&vista_caja=${s.cajaProveeduria.id}`);
   assert.deepEqual(productos.map((p) => p.id), [s.gaseosa.id]);
   // El saldo de los huéspedes, a distancia, es de quien gestiona reservas y estadías.

@@ -19,6 +19,12 @@ function esFamiliar(usuario) {
   );
 }
 
+function exigirAfiliacionVigente(...personas) {
+  if (personas.some(p => Number(p?.desafiliacion_en_proceso) === 1)) {
+    throw errorReserva("Hay una desafiliación en trámite. No se puede reservar como afiliado. Consultá a tu departamental.", 403, "DESAFILIACION_EN_PROCESO");
+  }
+}
+
 async function obtenerGrupoReserva(connection, usuario, { forUpdate = false } = {}) {
   let titular = usuario;
   const requiereAprobacionTitular = esFamiliar(usuario);
@@ -34,7 +40,7 @@ async function obtenerGrupoReserva(connection, usuario, { forUpdate = false } = 
       const [rows] = await connection.query(
         `SELECT u.id, u.nombre, u.apellido, u.cbu, u.email, u.usuario_familiar_id,
                 u.es_familiar, u.parentesco_id, u.departamental_id, u.habilitado,
-                u.modulo_turismo, r.nombre AS rol, u.bloqueo_tipo, u.bloqueo_modulos, u.bloqueo_mensaje
+                u.desafiliacion_en_proceso, u.modulo_turismo, r.nombre AS rol, u.bloqueo_tipo, u.bloqueo_modulos, u.bloqueo_mensaje
            FROM usuario u INNER JOIN rol r ON r.id = u.rol_id
           WHERE u.id = ? LIMIT 1${forUpdate ? " FOR UPDATE" : ""}`, [id]);
       titular = rows[0];
@@ -242,7 +248,7 @@ async function decidirSolicitudTitular(connection, { reservaId, actorId, accion 
   // Mismo orden que el alta: solicitante, titular y finalmente reserva.
   const [usuarios] = await connection.query(
     `SELECT u.id, u.cbu, u.usuario_familiar_id, u.es_familiar, u.parentesco_id, u.habilitado,
-            u.modulo_turismo, r.nombre AS rol
+            u.desafiliacion_en_proceso, u.modulo_turismo, r.nombre AS rol
        FROM usuario u INNER JOIN rol r ON r.id = u.rol_id
       WHERE u.id = ? FOR UPDATE`, [referencias[0].solicitante_usuario_id]);
   const solicitante = usuarios.find((u) => Number(u.id) === Number(referencias[0].solicitante_usuario_id));
@@ -268,6 +274,7 @@ async function decidirSolicitudTitular(connection, { reservaId, actorId, accion 
     return { ...reserva, estado: ESTADO_RECHAZADA, vencida: true };
   }
   if (accion === "APROBAR") {
+    exigirAfiliacionVigente(solicitante, grupo.titular);
     exigirCbu(grupo);
     if (normalizarFechaCivil(reserva.fecha_inicio) < obtenerFechaCivilArgentina()) {
       throw errorReserva("La fecha de ingreso ya pasó", 409, "RESERVA_FECHA_VENCIDA");
@@ -374,7 +381,7 @@ async function obtenerPersonasSolicitudes(connection, reservaIds) {
 }
 
 module.exports = { ESTADO_PENDIENTE_TITULAR, MENSAJE_CBU, MENSAJE_ADULTO, esFamiliar,
-  obtenerGrupoReserva, exigirCbu, validarAdultoResponsable, registrarSolicitudTitular,
+  obtenerGrupoReserva, exigirAfiliacionVigente, exigirCbu, validarAdultoResponsable, registrarSolicitudTitular,
   asegurarSinSolicitudTitularPendiente, decidirSolicitudTitular, cerrarSolicitudesTitularDelSorteo,
   obtenerPersonasSolicitudes, PLAZO_RESPUESTA_TITULAR_HORAS, calcularVencimientoTitular,
   expirarSolicitudTitularEnTransaccion, expirarSolicitudesTitularVencidas };

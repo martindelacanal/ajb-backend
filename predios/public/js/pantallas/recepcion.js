@@ -41,6 +41,14 @@
   function sel(xs, v, vacio) {
     return P.select(xs, v, vacio == null ? {} : { vacio: vacio });
   }
+  function horariosRegistrados(r) {
+    return (r.horarios_registrados || []).map(function (a) {
+      var etiqueta = a.accion === "ingreso" ? "Ingreso" : "Salida";
+      return P.dato(etiqueta + " · " + fecha(a.dia) + " " + a.hora,
+        "Horario " + a.limite + (a.tolerancia ? " · " + a.tolerancia + " min de tolerancia" : "") +
+        (a.importe ? " · " + a.porcentaje + " % de " + pesos(a.base) + " · +" + pesos(a.importe) : " · Sin recargo"));
+    });
+  }
   function input(v, t) {
     return P.input({ valor: v, tipo: t || "text" });
   }
@@ -231,7 +239,7 @@
       campoCaja.hidden = campoMedio.hidden || medio.value !== "EFECTIVO";
       if (campoCaja.hidden || cajasCargadas) return;
       cajasCargadas = true;
-      P.opciones("cajas").then(function (xs) {
+      P.opciones("cajas_reserva", true).then(function (xs) {
         var asignada = P.puesto() && P.puesto().caja_id;
         if (!P.puedeGestionarCajas()) xs = xs.filter(function (x) { return asignada && String(x.valor) === String(asignada); });
         var preferida = borrador.caja_id || asignada || (xs.length === 1 ? xs[0].valor : "");
@@ -296,6 +304,7 @@
       volver: soloVencidas ? ["Reservas y estadías", "/recepcion"] : null,
       acciones: [P.btn("Movimientos", { tipo: "secundario", icono: "historial", onclick: function () { ir("movimientos"); } }),
         P.esAdmin() ? P.btn("Catálogo de adicionales", { tipo: "secundario", icono: "tag", onclick: function () { ir("adicionales"); } }) : null,
+        P.modo !== "remoto" && (P.estado.sesion.predio || {}).codigo === "MIRAMAR" ? P.btn("QR para hoy", { icono: "qr", onclick: P.pasesDelDia }) : null,
         P.btn("Crear reserva", { tipo: "primario", icono: "mas", onclick: function () { ir("nueva"); } })]
     }));
     c.appendChild(zonaAvisos);
@@ -444,6 +453,50 @@
       rec = sel([], null),
       reg = sel([], null);
     var campoRegimen = P.campo("Régimen", reg);
+    var miramar = !!o.horarios && !r.id;
+    var perfilFijo = r.perfil_tarifa || {};
+    var edicionMiramar = !!(o.horarios && r.id && completa);
+    if (edicionMiramar && perfilFijo.codigo === "CONVENIO") tipo.disabled = true;
+    var beneficios = previo && previo.beneficios || {};
+    var verificado = P.check("Verifiqué el DNI y la afiliación vigente", previo && previo.verificado,
+      "Aplica la tarifa AJB a esta reserva. La ficha sigue sin acceso a Mi AJB ni crédito.");
+    var solicitud = P.check("El titular afiliado hizo la reserva", previo && previo.solicitud, "Confirmalo cuando solo viajan invitados.");
+    var tarifas = sel([], "");
+    var campoTarifa = P.campo("Tarifa del titular", tarifas);
+    var condiciones = h("div.columna", verificado, campoTarifa, solicitud);
+    condiciones.hidden = true;
+    function esAfiliado() {
+      if (r.id) return perfilFijo.codigo === "AFILIADO" || (!perfilFijo.codigo && Number(r.afiliado) === 1);
+      return !!(beneficios.afiliado || beneficios.acreditable && verificado.input.checked);
+    }
+    function actualizarTarifa() {
+      if (!miramar && !edicionMiramar) return;
+      var ajb = esAfiliado();
+      condiciones.hidden = !titular;
+      verificado.hidden = !beneficios.acreditable;
+      var esTitular = function (p) { return String(p.dni) === String(titular.dni); };
+      solicitud.hidden = !titular || !ajb || viajeros.some(esTitular) || (edicionMiramar &&
+        (perfilFijo.solicitud_titular || !(r.personas || []).some(esTitular)));
+      var opcionesTipo = opciones(TIPOS).filter(function (o) { return !ajb || r.tipo === "FEDERACION" || o.valor !== "FEDERACION"; });
+      var vigente = tipo.value;
+      P.reemplazar(tipo, opcionesTipo.map(function (o) { return h("option", { value: o.valor }, o.texto); }));
+      tipo.value = ajb && r.tipo !== "FEDERACION" && vigente === "FEDERACION" ? "GENERAL" : vigente;
+      if (edicionMiramar) {
+        condiciones.hidden = solicitud.hidden;
+        campoTarifa.hidden = verificado.hidden = true;
+        return;
+      }
+      var perfil = tarifas.value;
+      var vinculados = !ajb && tipo.value === "GENERAL" ? beneficios.convenios || [] : [];
+      var unicas = [h("option", { value: "" }, ajb ? "Afiliados y grupo familiar directo" : tipo.value === "FEDERACION" ? "Federación" : "Particular")];
+      P.reemplazar(tarifas, unicas.concat(vinculados.map(function (v) {
+        return h("option", { value: v.id }, v.nombre + (Number(v.descuento_pct) ? " · " + Number(v.descuento_pct) + " %" : ""));
+      })));
+      if (vinculados.some(function (v) { return String(v.id) === perfil; })) tarifas.value = perfil;
+      tarifas.disabled = !vinculados.length;
+      manual.required = tipo.value !== "GENERAL";
+    }
+    verificado.input.onchange = actualizarTarifa;
     var campoTraslado = null;
     var inicio = input(r.fecha_inicio || hoy, "date"),
       fin = input(r.fecha_fin || P.sumarDias(hoy, 1), "date"),
@@ -561,6 +614,7 @@
       pintarAdicionales();
     }
     function pintarPersonas() {
+      actualizarTarifa();
       if (!completa) {
         var seleccionables = viajeros.filter(function (p) {
           var anterior = r.personas.find(function (v) { return String(v.dni) === String(p.dni); });
@@ -626,7 +680,7 @@
           if (p.id && ["nombre", "apellido", "fecha_nacimiento", "dni"].indexOf(key) >= 0) el.readOnly = true;
           return P.campo(label, el);
         }
-        var parentesco = sel(lista(o.parentescos), p.parentesco_id || 5);
+        var parentesco = sel(lista(o.parentescos.filter(function (x) { return !!p.id || Number(x.id) !== 1; })), p.parentesco_id || 5);
         parentesco.disabled = !!p.id;
         parentesco.onchange = function () {
           p.parentesco_id = Number(parentesco.value);
@@ -719,21 +773,24 @@
       var valores = {};
       Object.keys(campos).forEach(function (clave) { valores[clave] = campos[clave].value; });
       return { campos: valores, recurso: rec.value, familiarElegido: selectFamilia.value, adicionalElegido: selectExtra.value,
+        beneficios: beneficios, verificado: verificado.input.checked, solicitud: solicitud.input.checked, convenio: tarifas.value,
         familia: familia, titular: titular, particular: particular, particularPadron: particularPadron, titularMostrado: titularMostrado, particularSinFicha: particularSinFicha,
         viajeros: viajeros, extras: extras, vehiculos: vehiculos, cotizacion: cotizacion, ajustesSalida: ajustesSalida, opId: opId, versionInicial: versionInicial };
     }
     function mostrarTitular(p) {
       P.reemplazar(estadoTit, h("div.rec-titular", P.icono("persona"), h("strong", p.apellido + ", " + p.nombre),
-        r.id ? h("span.texto-3", "DNI " + p.dni) : null, h("span.chip.chip-sin-punto", Number(p.afiliado) ? "Afiliado" : "Particular")));
+        r.id ? h("span.texto-3", "DNI " + p.dni) : null,
+        h("span.chip.chip-sin-punto", beneficios.en_tramite ? "Desafiliación en trámite" : beneficios.acreditable ? "Afiliación en padrón" :
+          Number(p.afiliado) ? "Afiliado" : "Particular")));
     }
     function mostrarParticular() {
       nom.readOnly = !!(particularPadron && particularPadron.nombre);
       ape.readOnly = !!particularPadron;
       nac.readOnly = !!(particularPadron && particularPadron.fecha_nacimiento);
       P.reemplazar(estadoTit, P.mensaje(particularPadron
-        ? "Encontramos la ficha en el padrón de Mi AJB. Completá los datos que faltan para reservar como particular. Se guardarán al confirmar la reserva."
+        ? "Encontramos la ficha en el padrón de Mi AJB. Completá los datos que faltan. Se guardarán al confirmar la reserva."
         : "No encontramos una ficha con ese DNI o legajo. Podés registrar un particular sin acceso a Mi AJB.", "info"));
-      P.reemplazar(part, grid(P.campo("Nombre", nom), P.campo("Apellido", ape), P.campo("Nacimiento", nac)), h("div.rec-pie-acciones", btn("Usar este particular", function () {
+      P.reemplazar(part, grid(P.campo("Nombre", nom), P.campo("Apellido", ape), P.campo("Nacimiento", nac)), h("div.rec-pie-acciones", btn(beneficios.acreditable || (beneficios.convenios || []).length ? "Usar esta ficha" : "Usar este particular", function () {
         if (!nom.value.trim() || !ape.value.trim() || !nac.value || !/^\d{6,10}$/.test(dni.value)) throw Error("Completá DNI, nombre, apellido y nacimiento.");
         if (nac.value > hoy) throw Error("El nacimiento del titular no puede ser futuro.");
         particular = { nombre: nom.value, apellido: ape.value, fecha_nacimiento: nac.value, dni: dni.value, parentesco_id: 1, tipo_persona_id: 4 };
@@ -754,6 +811,9 @@
         if (!editar && dni.value.trim() !== String(q)) return;
         if (!editar) {
           titular = f.titular;
+          beneficios = f.beneficios || {};
+          verificado.input.checked = solicitud.input.checked = false;
+          tarifas.value = "";
           particular = null;
           particularPadron = f.particular_padron || null;
           viajeros = [];
@@ -784,6 +844,9 @@
     dni.addEventListener("keydown", function (e) { if (e.key === "Enter") { e.preventDefault(); botonBuscar.click(); } });
     dni.oninput = function () {
       titular = null;
+      beneficios = {};
+      verificado.input.checked = solicitud.input.checked = false;
+      tarifas.value = "";
       particular = null;
       particularPadron = null;
       nom.value = ape.value = nac.value = "";
@@ -807,6 +870,10 @@
       if (checkout && !viajeros.some(function (p) {
         return p.salida && r.personas.some(function (anterior) { return String(anterior.dni) === String(p.dni) && !anterior.salida; });
       })) throw Error("Marcá quiénes se van.");
+      if ((miramar || edicionMiramar) && !solicitud.hidden && !solicitud.input.checked) {
+        solicitud.input.focus();
+        throw Error("Confirmá que el afiliado hizo la reserva para sus invitados.");
+      }
       var precio = manual.value.trim() ? P.importeDe(manual.value) : null;
       if (precio === null && tipo.value !== "GENERAL" || precio !== null && !Number.isFinite(precio)) {
         manual.focus();
@@ -829,6 +896,10 @@
         version: versionInicial,
         titular_dni: titular && String(titular.dni),
         particular: particular,
+        convenio_id: miramar && tarifas.value ? Number(tarifas.value) : undefined,
+        afiliado_verificado: miramar && verificado.input.checked || undefined,
+        solicitud_titular: (miramar || edicionMiramar) && !solicitud.hidden && solicitud.input.checked || undefined,
+        perfil_esperado: miramar && esAfiliado() ? "AFILIADO" : undefined,
         tipo: tipo.value,
         servicio_id: serv.value,
         recurso_id: rec.value,
@@ -902,6 +973,8 @@
         h("h3", checkout ? "Liquidación de salida" : "Revisión del importe"),
         h("div.rec-grid.rec-cifras",
           P.dato("Precio final de la reserva", pesos(x.total)),
+          horariosRegistrados(x),
+          x.perfil_tarifa ? P.dato("Tarifa", x.perfil_tarifa.nombre + (x.rebaja_convenio ? " · −" + pesos(x.rebaja_convenio) : "")) : null,
           x.cupon && x.cupon.aplicado ? P.dato("Cupón #" + x.cupon.codigo, "−" + pesos(x.cupon.importe) + " · " + x.cupon.nombre) : null,
           x.adicionales ? P.dato("Incluye artículos", pesos(x.adicionales)) : null,
           r.id ? P.dato(x.diferencia < 0 ? "Disminución del precio" : "Aumento del precio", pesos(Math.abs(x.diferencia))) : null,
@@ -933,6 +1006,7 @@
     var gExtra = grupo("Alquileres y compras", "Un alquiler se cobra por unidad y por día, incluidos el primero y el último. Una compra se cobra una vez por unidad.", cargos);
     var contingente = h("div.rec-grid", P.campo("Integrantes (con responsables)", cantidad), P.campo("Entidad (opcional)", entidad));
     function modalidad(conservarFechas) {
+      actualizarTarifa();
       contingente.hidden = tipo.value !== "CONTINGENTE";
       manual.required = tipo.value !== "GENERAL";
       if (conservarFechas !== true) {
@@ -962,6 +1036,14 @@
         [r.titular_nombre, nombresRecursos(r)].filter(Boolean).join(" · ") :
         r.id ? (r.titular_nombre ? r.titular_nombre + " · " : "") + "Si cambia el importe, lo vas a ver antes de guardar." : "La reserva queda aprobada al confirmarla."
     }));
+    if ((llegada || checkout) && o.horarios && r.tipo !== "PASA_EL_DIA" && !r.bloque_fecha_id) {
+      var regla = o.horarios.periodos.find(function (p) { return p.desde <= hoy && hoy <= p.hasta; }) || o.horarios.base;
+      var movimiento = llegada ? "ingreso" : "salida";
+      var porcentaje = regla["porcentaje_" + movimiento];
+      c.appendChild(P.mensaje((llegada ? "Ingreso desde las " : "Salida hasta las ") + regla[movimiento] +
+        (porcentaje ? " · " + regla["tolerancia_" + movimiento] + " min de tolerancia. Recargo del " + porcentaje + " % " +
+          (llegada ? "por ingreso anticipado." : "por salida tardía.") : " · Sin recargo.") , "info"));
+    }
     if (checkout && vencida(r) && (r.tipo === "PASA_EL_DIA" || r.bloque_fecha_id)) c.appendChild(
       P.mensaje("La salida tardía de esta reserva conserva las fechas y el precio de alojamiento acordados.", "info"));
     c.appendChild(base);
@@ -974,7 +1056,7 @@
     });
     if (completa) {
       base.appendChild(grupo("Titular", r.id ? null : "Puede ser distinto de quienes viajan.", h("div.columna", r.id ? null :
-        h("div.rec-agregar", P.campo("DNI o legajo", dni, { clase: "rec-campo-ancho" }), botonBuscar), estadoTit, part)));
+        h("div.rec-agregar", P.campo("DNI o legajo", dni, { clase: "rec-campo-ancho" }), botonBuscar), estadoTit, part, miramar || edicionMiramar ? condiciones : null)));
       base.appendChild(grupo("Estadía", "Cada reserva tiene un recurso. Para otro recurso, creá otra reserva y asignale las personas que lo usarán.", h("div.columna",
         h("div.rec-grid", P.campo("Tipo de reserva", tipo), P.campo("Servicio", serv), P.campo("Recurso", rec), campoRegimen),
         h("div.rec-grid", P.campo("Ingreso", inicio), P.campo("Salida prevista", fin), campoTraslado),
@@ -1006,6 +1088,7 @@
     pintarPersonas();
     pintarVehiculos();
     modalidad(!!previo);
+    if (previo && previo.convenio) tarifas.value = previo.convenio;
     P.continuidad.guardarPantalla(instantanea);
     if (previo && previo.desdeBorrador) c.insertBefore(P.mensaje(h("div.fila-separada",
       h("span", "Recuperamos lo que habías cargado antes de ir al catálogo de adicionales."),
@@ -1123,7 +1206,7 @@
     var medio = sel(opciones(met), accion === "LIQUIDAR" && met.HABERES ? "HABERES" : null),
       caja = sel([], null, "Elegí una caja"),
       campoCaja = P.campo("Caja de efectivo", caja);
-    var cargarCajas = !repartir && (!liquidar || n) ? P.opciones("cajas").then(function (xs) {
+    var cargarCajas = !repartir && (!liquidar || n) ? P.opciones("cajas_reserva", true).then(function (xs) {
       var asignada = P.puesto() && P.puesto().caja_id;
       if (!P.puedeGestionarCajas()) xs = xs.filter(function (x) { return asignada && String(x.valor) === String(asignada); });
       xs.forEach(function (x) {
@@ -1347,6 +1430,8 @@
                 puedeAjustar(r) ? btn(r.ubicacion ? "Cambiar" : "Indicar ubicación", function () { editarUbicacion(r, cargar); }, "texto", { chico: true, icono: "editar" }) : null) : null,
               P.dato("Ingreso", fecha(r.fecha_inicio)), salidaReal ? P.dato("Salida", fecha(salidaReal) + (salidaReal !== r.fecha_fin ? " (prevista " + fecha(r.fecha_fin) + ")" : "")) : P.dato("Salida prevista", fecha(r.fecha_fin)),
               P.dato("Tipo", TIPOS[r.tipo] || r.tipo), P.dato("Personas", r.cantidad),
+              horariosRegistrados(r),
+              r.perfil_tarifa ? P.dato("Tarifa", r.perfil_tarifa.nombre + (r.rebaja_convenio ? " · −" + pesos(r.rebaja_convenio) : "")) : null,
               r.cupon ? P.dato("Cupón #" + r.cupon.codigo, "−" + pesos(r.cupon.importe) + " · " + r.cupon.nombre) : null,
               r.entidad ? P.dato("Entidad", r.entidad) : null),
             r.observaciones ? h("p.rec-observaciones", h("strong", "Observaciones: "), r.observaciones) : null)),

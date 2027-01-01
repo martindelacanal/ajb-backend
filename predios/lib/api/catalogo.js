@@ -67,12 +67,18 @@ async function opciones(ctx) {
           es_almacen: !!Number(f.es_almacen), margen_venta: esAdmin(ctx) || fuente === "bocas_producto" ? f.margen_venta : undefined,
           recepcion: OpcionesBoca.resolver(ctx, f.nombre, f.opciones).recepcion }));
     }
-    case "cajas": {
+    case "cajas":
+    case "cajas_reserva": {
+      const reserva = fuente === "cajas_reserva";
+      if (reserva) require("./recepcion").permiso(ctx);
+      const vinculada = reserva ? await require("../reservas-config").bocaReservas(db, ctx) : null;
       const filas = await db.all(
         `SELECT c.id, c.nombre, c.boca_id, b.nombre AS boca FROM predio_caja c
          JOIN predio_boca b ON b.predio_id = c.predio_id AND b.id = c.boca_id
-         WHERE c.predio_id = ? AND c.activo = 1 ORDER BY b.nombre, c.nombre`, [pid]);
-      return filas.filter(f => !supervisor || asignadas.includes(Number(f.boca_id)))
+         WHERE c.predio_id = ? AND c.activo = 1 AND b.activo = 1 ORDER BY b.nombre, c.nombre`, [pid]);
+      return filas.filter(f => (!supervisor || asignadas.includes(Number(f.boca_id)))
+          && (!vinculada || vinculada === Number(f.boca_id))
+          && (!reserva || ctx.usuario.rol !== "CAJERO" || Number(f.id) === Number(ctx.sesion?.caja_id)))
         .map((f) => ({ valor: f.id, texto: `${f.boca} · ${f.nombre}`, boca_id: f.boca_id }));
     }
     case "proveedores": {
@@ -781,9 +787,9 @@ async function guardarUsuario(ctx) {
     }
     if (datos.rol === "SUPERVISOR") {
       if (antes?.rol !== "SUPERVISOR") {
-        for (const permiso of ["gestionar_reservas", "puede_anular_ticket"]) {
-          if (datos[permiso] === undefined) datos[permiso] = 1;
-        }
+        // Supervisión controla las ventas. Recepción se delega por separado.
+        datos.gestionar_reservas ??= 0;
+        datos.puede_anular_ticket ??= 1;
         if (b.bocas === undefined) bocas = (await t.all("SELECT id FROM predio_boca WHERE predio_id = ? AND activo = 1", [ctx.pid])).map(f => Number(f.id));
       } else if (b.bocas === undefined) {
         bocas = (await t.all("SELECT boca_id FROM predio_usuario_boca WHERE predio_id = ? AND usuario_id = ?", [ctx.pid, id])).map(f => Number(f.boca_id));
@@ -796,7 +802,7 @@ async function guardarUsuario(ctx) {
         throw U.error("Cerrá el turno de caja del usuario antes de asignarle el rol de Seguridad.", 409);
       }
       await N.actualizar(t, ctx, "predio_usuario", id, datos);
-      if (t.dialecto === "sqlite" && (datos.password_hash || (seguridad || antes.rol === "SEGURIDAD") && antes.rol !== datos.rol)) {
+      if (t.dialecto === "sqlite" && (datos.activo === 0 || datos.password_hash || (seguridad || antes.rol === "SEGURIDAD") && antes.rol !== datos.rol)) {
         await t.run("DELETE FROM predio_sesion WHERE usuario_id = ?", [id]);
       }
       const cambios = N.diferencias(antes, await N.obtener(t, ctx, "predio_usuario", id));
@@ -836,6 +842,8 @@ async function verConfig(ctx) {
 
 // Claves con formato propio: conteo de stock al cerrar y etiquetas de balanza.
 const VALIDAR_CONFIG = {
+  reservas_horarios: v => JSON.stringify(require("../horarios-estadia").leer(v)),
+  reservas_boca_id: v => v === "" || v == null ? "" : String(U.id(v, "La boca de reservas")),
   conteo_cierre_activo: (v) => U.bool(v) ? "1" : "0",
   conteo_cierre_porcentaje: (v) => String(U.entero(v, { min: 1, max: 100, campo: "El porcentaje de productos a contar" })),
   conteo_tolerancia_peso: (v) => String(U.numero(v, { min: 0, max: 50, decimales: 1, campo: "La tolerancia de los pesables" })),
@@ -858,6 +866,9 @@ async function guardarConfigApi(ctx) {
       if (ctx.body[clave] === undefined) continue;
       const valor = VALIDAR_CONFIG[clave] ? VALIDAR_CONFIG[clave](ctx.body[clave]) : String(ctx.body[clave] ?? "").slice(0, 2000);
       if (valor !== String(antes[clave] ?? "")) {
+        if (clave === "reservas_boca_id" && valor) {
+          await require("../reservas-config").validarBoca(t, ctx, Number(valor));
+        }
         await N.guardarConfig(t, ctx, clave, valor);
         cambios[clave] = { antes: antes[clave], despues: valor };
       }

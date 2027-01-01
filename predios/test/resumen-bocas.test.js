@@ -215,6 +215,8 @@ test("el informe suma una vez cada ticket confirmado y filtra ambos importes por
 test("el corte separa mediodía y noche en cada caja sin duplicar el costo enviado a la boca", async t => {
   const { db, bocas, producto, precio, envio, venta, consultar } = await escenario(t);
   const boca = bocas.find(b => b.nombre === "Proveeduría").id;
+  // Los tickets de una caja retirada siguen formando parte de los informes.
+  await N.insertar(db, { pid: 1 }, "predio_caja", { nombre: "Caja 2", boca_id: boca, activo: 0 });
   const [caja1, caja2] = await db.all("SELECT id FROM predio_caja WHERE boca_id = ? ORDER BY nombre", [boca]);
   const pan = await producto("Pan", 100);
   await precio(pan, "2026-12-26 10:00:00", 100);
@@ -245,6 +247,8 @@ test("el corte separa mediodía y noche en cada caja sin duplicar el costo envia
   assert.deepEqual(ventas(otroCorte.totales), { vendido: 101, mediodia: 60.5, noche: 40.5 });
   const dosDias = await consultar({ ...filtro, hasta: "2026-12-28" });
   assert.deepEqual(ventas(dosDias.totales), { vendido: 161, mediodia: 100.5, noche: 60.5 });
+  // Si se vuelve a habilitar, también aparece los días sin ventas.
+  await N.actualizar(db, { pid: 1 }, "predio_caja", caja2.id, { activo: 1 });
   const siguiente = await consultar({ ...filtro, desde: "2026-12-28", hasta: "2026-12-28" });
   const sinVentas = siguiente.filas[0].cajas.find(c => c.caja_id === caja2.id);
   assert.deepEqual(ventas(sinVentas), { vendido: 0, mediodia: 0, noche: 0 });

@@ -28,6 +28,9 @@ function crearRouterAccesoUsuarios({ db = mysqlConnection.promise(), jwtSecret =
       res.status(500).json({ mensaje: "No pudimos actualizar el acceso. Volvé a intentar." });
     }
   };
+  router.patch("/usuarios/:id/desafiliacion", verificar, ejecutar("desafiliacion"));
+  router.get("/usuarios/:id/convenios-miramar", verificar, ejecutar("convenios"));
+  router.put("/usuarios/:id/convenios-miramar", verificar, ejecutar("guardarConvenios"));
   router.patch("/usuarios/:id/bloqueo", verificar, ejecutar("bloquear"));
   router.delete("/usuarios/:id/bloqueo", verificar, ejecutar("desbloquear"));
   router.post("/usuarios/:id/reset-password", verificar, ejecutar("resetear"));

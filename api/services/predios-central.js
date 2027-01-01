@@ -262,7 +262,9 @@ async function armarMaestros(db, predio, { admiteSalidas = true } = {}) {
        JOIN usuario u ON u.id = r.usuario_id
        LEFT JOIN estado_reserva er ON er.id = r.estado_reserva_id
        LEFT JOIN recurso rc ON rc.id = r.recurso_id
-       WHERE s.codigo IN (?) AND NOT EXISTS (SELECT 1 FROM recepcion_particular rp WHERE rp.usuario_id=u.id) AND r.estado_reserva_id NOT IN (?) AND r.fecha_fin >= ? AND r.fecha_inicio <= ?
+       WHERE s.codigo IN (?) AND u.desafiliacion_en_proceso=0
+         AND NOT EXISTS (SELECT 1 FROM usuario titular WHERE titular.id=u.usuario_familiar_id AND titular.desafiliacion_en_proceso=1)
+         AND NOT EXISTS (SELECT 1 FROM recepcion_particular rp WHERE rp.usuario_id=u.id) AND r.estado_reserva_id NOT IN (?) AND r.fecha_fin >= ? AND r.fecha_inicio <= ?
        ORDER BY r.fecha_inicio`, [servicios, ESTADOS_EXCLUIDOS, desde, hasta]);
   }
   const porUsuario = new Map();

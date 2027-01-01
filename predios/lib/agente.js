@@ -98,6 +98,7 @@ function crearAgente({ db, config, base, version, log, api, alActualizar, alRein
   let detenido = false;
   let fallos = 0;
   let ultimoMaestros = 0;
+  let ajustePendiente = config.predio_codigo === "MIRAMAR" && pid === 1 && os.hostname().toLowerCase() === "ajbmiramar";
   const padron = config.predio_codigo === "MIRAMAR" && pid ? require("./padron-local").crearPadronLocal(base, pid) : null;
   let copiaPadron = null, descargaPadron = null, proximoPadron = 0, errorPadron = false;
   if (padron) leerEstadoPadron();
@@ -121,7 +122,7 @@ function crearAgente({ db, config, base, version, log, api, alActualizar, alRein
   async function pedir(metodo, ruta, { cuerpo, binario = false, timeout = 20000, crudo = false } = {}) {
     const url = `${String(config.servidor).replace(/\/+$/, "")}/predios-sync${ruta}`;
     const cabeceras = { Authorization: `Bearer ${config.token}`, "X-Predio": String(config.predio_codigo || ""), "X-Predio-Instancia": instancia, "X-Predio-Equipo": equipoId };
-    cabeceras["X-Predio-Capacidades"] = "cuentas-predio-v1,precios-boca-v1,stock-predio-v2,operacion-predio-v2,recepcion-alquileres-v1,cierre-clave-dia-v1,recepcion-salidas-v1,recepcion-adicionales-v2,recepcion-estadia-v3,contable-v1,caja-temporal-v1,supervisor-predio-v1,conteo-balanza-v1,recepcion-boca-v1,cierre-anular-v1,envios-almacen-v1,envios-lote-v1";
+    cabeceras["X-Predio-Capacidades"] = "cuentas-predio-v1,precios-boca-v1,stock-predio-v2,operacion-predio-v2,recepcion-alquileres-v1,cierre-clave-dia-v1,recepcion-salidas-v1,recepcion-adicionales-v2,recepcion-estadia-v3,contable-v1,caja-temporal-v1,supervisor-predio-v1,conteo-balanza-v1,recepcion-boca-v1,cierre-anular-v1,envios-almacen-v1,envios-lote-v1,miramar-reservas-v1";
     if (!/^\/(?:version|codigo)(?:\?|$)/.test(ruta)) {
       if (!puedeSincronizar()) throw U.error("Esta PC está en espera: sólo el servidor actual sincroniza con el sistema general", 503);
       if (grupoLocal().habilitado) {
@@ -584,6 +585,11 @@ function crearAgente({ db, config, base, version, log, api, alActualizar, alRein
         estado.conflicto = hola.conflicto;
       } else {
         estado.conflicto = null;
+        if (ajustePendiente && hola.autoriza_escritura === true && hola.escritor === "LOCAL" && controlEquipo?.puedeEscribir()) {
+          try {
+            ajustePendiente = !await db.tx(t => require("./ajuste-miramar").ajustarMiramar(t, pid));
+          } catch (e) { log("No se pudo aplicar el ajuste de permisos y cajas de Miramar: " + (e.code || "reintento pendiente")); }
+        }
         await subir();
         // El envío de ventas y el sondeo de órdenes no esperan la descarga.
         bajarPadron();
@@ -669,7 +675,7 @@ function crearAgente({ db, config, base, version, log, api, alActualizar, alRein
     }
     const comandos = [...(datos.comandos || []), ...(datos.comandos_precios || []), ...(datos.comandos_stock || []), ...(datos.comandos_operacion || []),
       ...(datos.comandos_recepcion || []), ...(datos.comandos_cierre || []), ...(datos.comandos_recepcion_salidas || []), ...(datos.comandos_adicionales || []), ...(datos.comandos_estadia || []), ...(datos.comandos_contable || []), ...(datos.comandos_caja_temporal || []), ...(datos.comandos_supervisor || []), ...(datos.comandos_conteo || []), ...(datos.comandos_recepcion_boca || []), ...(datos.comandos_cierre_anular || []),
-      ...(datos.comandos_envios || []), ...(datos.comandos_envios_lote || [])];
+      ...(datos.comandos_envios || []), ...(datos.comandos_envios_lote || []), ...(datos.comandos_miramar || [])];
     for (const c of comandos.sort((a, b) => a.id - b.id)) {
       const r = await ejecutarComando(c);
       resumen.comandos++;

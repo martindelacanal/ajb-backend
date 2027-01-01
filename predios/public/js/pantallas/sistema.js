@@ -329,11 +329,72 @@
     return cargar();
   }, { admin: true, titulo: "Sistema" });
 
+  function editarHorarios(cf) {
+    var inicial = JSON.parse(cf.reservas_horarios);
+    var lista = h("div.columna");
+    var especiales = [];
+    function fila(datos, especial) {
+      var entradas = {};
+      function campo(k, titulo, tipo, paso) {
+        var el = P.input({ tipo: tipo, valor: datos[k], requerido: true, min: tipo === "number" ? "0" : undefined, step: paso });
+        if (tipo === "number") el.max = k.indexOf("tolerancia") === 0 ? 1439 : 100;
+        entradas[k] = el;
+        return P.campo(titulo, el);
+      }
+      var fechas = especial ? h("div.grilla.grilla-2", campo("desde", "Desde", "date"), campo("hasta", "Hasta inclusive", "date")) : null;
+      var vista = h("div.columna.horario-regla", fechas,
+        h("div.grilla.grilla-2", ["ingreso", "salida"].map(function (k) {
+          return h("div.columna",
+            campo(k, k === "ingreso" ? "Hora de ingreso" : "Hora de salida", "time"),
+            h("div.grilla.grilla-2",
+              campo("tolerancia_" + k, "Tolerancia (min)", "number", "1"),
+              campo("porcentaje_" + k, k === "ingreso" ? "Ingreso anticipado (%)" : "Salida tardía (%)", "number", "0.01")));
+        })), especial ? P.btn("Quitar período", { tipo: "texto", onclick: function () {
+          especiales.splice(especiales.indexOf(f), 1);
+          lista.removeChild(vista);
+        } }) : null);
+      var f = { vista: vista, entradas: entradas, leer: function () {
+        var salida = {};
+        Object.keys(entradas).forEach(function (k) {
+          var v = entradas[k];
+          salida[k] = v.type === "number" && v.value !== "" ? Number(v.value) : v.value;
+        });
+        return salida;
+      } };
+      return f;
+    }
+    var base = fila(inicial.base, false);
+    function sumar(d) {
+      var f = fila(d, true);
+      especiales.push(f);
+      lista.appendChild(f.vista);
+      return f;
+    }
+    inicial.periodos.forEach(sumar);
+    return {
+      vista: h("div.columna.horario-config",
+        h("h2.seccion-titulo", "Horarios y recargos de estadía"),
+        h("p.texto-3", "Si se supera la tolerancia, se cobra una sola vez el porcentaje de una noche promedio de alojamiento sin artículos. Dejá 0 % para no cobrar. Los horarios especiales reemplazan a los habituales en esas fechas."),
+        base.vista, lista, h("div.fila", P.btn("Agregar período especial", { onclick: function () {
+          sumar(base.leer()).entradas.desde.focus();
+        } }))),
+      leer: function () { return JSON.stringify({ base: base.leer(), periodos: especiales.map(function (r) { return r.leer(); }) }); }
+    };
+  }
+
   P.ruta.registrar(/^\/sistema\/configuracion$/, function (c) {
     solapas(c, "/sistema/configuracion");
-    return P.get("/config").then(function (r) {
-      var cf = r.config;
+    return Promise.all([P.get("/config"), P.opciones("bocas", true), P.opciones("cajas", true)]).then(function (datos) {
+      var cf = datos[0].config;
+      var horarios = cf.reservas_horarios && (P.estado.sesion.predio || {}).codigo === "MIRAMAR" ? editarHorarios(cf) : null;
+      var bocas = datos[1].filter(function (b) {
+        return datos[2].some(function (caja) { return Number(caja.boca_id) === Number(b.valor); });
+      });
+      if (cf.reservas_boca_id && !bocas.some(function (b) { return Number(b.valor) === Number(cf.reservas_boca_id); })) {
+        bocas.push({ valor: cf.reservas_boca_id, texto: "Boca sin cajas activas. Elegí otra." });
+      }
       var campos = {
+        reservas_boca_id: P.select(bocas, cf.reservas_boca_id, { vacio: "Todas las bocas habilitadas" }),
         nombre_predio: P.input({ valor: cf.nombre_predio, max: 120 }),
         razon_social: P.input({ valor: cf.razon_social, max: 160 }),
         cuit: P.input({ valor: cf.cuit, max: 13, inputmode: "numeric", documento: true }),
@@ -372,12 +433,14 @@
       [pruebaEtiqueta, campos.balanza_prefijo, campos.balanza_digitos_codigo].forEach(function (x) { x.addEventListener("input", probarEtiqueta); });
       c.appendChild(h("div.hoja.hoja-cuerpo",
         h("div.grilla.grilla-2",
+          P.campo("Boca de reservas y estadías", campos.reservas_boca_id, { ayuda: "Los cobros y devoluciones en efectivo de Recepción usan las cajas activas de esta boca." }),
           P.campo("Nombre del predio", campos.nombre_predio, { ayuda: "Aparece en el ingreso y en los tickets." }),
           P.campo("Razón social", campos.razon_social),
           P.campo("CUIT", campos.cuit), P.campo("Dirección", campos.direccion)),
         h("div", { style: { marginTop: "14px" } }, P.campo("Leyenda al pie del ticket", campos.leyenda_ticket)),
         h("div", { style: { marginTop: "14px" } }, P.campo("Texto de autorización del descuento de haberes", campos.texto_autorizacion, { ayuda: "Sale en el ticket de las compras con descuento y en la liquidación." })),
         h("div.grilla.grilla-2", { style: { marginTop: "14px" } }, P.campo("Minutos que dura una autorización aprobada", campos.minutos_permiso)),
+        horarios ? horarios.vista : null,
         h("h2.seccion-titulo", { style: { marginTop: "22px" } }, "Recibos y notas de crédito"),
         h("p.texto-3", "Salen en el encabezado de cada recibo y nota de crédito de la recepción, junto con la razón social, el CUIT, el nombre y la dirección del predio."),
         h("div.grilla.grilla-2",
@@ -403,6 +466,7 @@
         h("div.fila", { style: { marginTop: "18px", justifyContent: "flex-end" } }, P.btn("Guardar configuración", { tipo: "primario", icono: "check", onclick: function (ev) {
           var cuerpo = {};
           Object.keys(campos).forEach(function (k) { cuerpo[k] = campos[k].value; });
+          if (horarios) cuerpo.reservas_horarios = horarios.leer();
           cuerpo.conteo_tolerancia_peso = String(cuerpo.conteo_tolerancia_peso || "").replace(",", ".");
           cuerpo.conteo_cierre_activo = conteoActivo.input.checked ? "1" : "0";
           cuerpo.balanza_activa = balanzaActiva.input.checked ? "1" : "0";

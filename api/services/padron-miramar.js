@@ -13,7 +13,7 @@ const legajoActual = "IF(p.principal = 0, p.legajo, TRIM(u.legajo))";
 const nombreActual = "TRIM(CONCAT_WS(', ', NULLIF(TRIM(u.apellido), ''), NULLIF(TRIM(u.nombre), '')))";
 const consulta = (candidatos = "") => `SELECT u.id AS usuario_id, ${legajoActual} AS legajo,
     ${nombreActual} AS nombre, u.documento, u.departamental_id, p.cod_sit, p.dtal,
-    IF(u.rol_id = 2 AND u.habilitado = 'Y' AND u.usuario_familiar_id IS NULL, 1, p.afiliado) AS afiliado
+    IF(u.desafiliacion_en_proceso=1, 0, IF(u.rol_id = 2 AND u.habilitado = 'Y' AND u.usuario_familiar_id IS NULL, 1, p.afiliado)) AS afiliado
   FROM usuario u
   ${candidatos}
   LEFT JOIN usuario_padron p ON p.usuario_id = u.id

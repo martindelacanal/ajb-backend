@@ -14,7 +14,7 @@ const PREDIOS = {
       { nombre: "Comedor", origen: 1, destino: 1, cajas: ["Caja 1"] },
       { nombre: "Confitería", origen: 1, destino: 1, cajas: ["Caja 1"] },
       { nombre: "Eventos", origen: 1, destino: 1, cajas: ["Caja 1"] },
-      { nombre: "Proveeduría", origen: 1, destino: 1, cajas: ["Caja 1", "Caja 2"] },
+      { nombre: "Proveeduría", origen: 1, destino: 1, cajas: ["Caja 1"] },
       { nombre: "Recepción", origen: 1, destino: 1, cajas: ["Caja 1"] },
       { nombre: "Administración y dirigencia", origen: 0, destino: 1 },
       { nombre: "Cabañas", origen: 0, destino: 1 },

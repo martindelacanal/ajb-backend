@@ -174,6 +174,10 @@ function prepararOrden(actor, ruta, cuerpo, cuenta) {
         (Array.isArray(datos.lineas) && datos.lineas.some(l => l?.baja_automatica !== undefined))))) {
     actor.capacidad = "envios-lote-v1";
   }
+  if (ruta === "/productos/categoria/lote" || (ruta === "/config" && Object.keys(datos).some(k => k.startsWith("reservas_")))
+      || (ruta === "/recepcion/guardar" && (datos.convenio_id || datos.afiliado_verificado))) {
+    actor.capacidad = "miramar-reservas-v1";
+  }
   for (const secreto of ["clave", "admin_usuario", "admin_password"]) delete datos[secreto];
   if (ruta === "/sesion/clave") {
     actor.hash_clave_validada = clavesUsuario.hashDeCambio(cuenta, String(datos.actual || ""), datos.nueva);
@@ -465,6 +469,18 @@ function crearRouterAdmin() {
     } catch (e) { responderError(res, e); }
   });
 
+  router.get("/predios/:codigo/gestion", proteger, async (req, res) => {
+    try {
+      res.set("Cache-Control", "no-store");
+      res.json(await require("../services/miramar-gestion").leer(pool(), await predioDe(req)));
+    } catch (e) { responderError(res, e); }
+  });
+  router.put("/predios/:codigo/gestion", proteger, async (req, res) => {
+    try {
+      res.json(await require("../services/miramar-gestion").guardar(pool(), await predioDe(req), req.actor, req.body));
+    } catch (e) { responderError(res, e); }
+  });
+
   router.put("/predios/:codigo", proteger, async (req, res) => {
     try {
       const p = await predioDe(req);
@@ -544,6 +560,7 @@ function crearRouterAdmin() {
         comandos_cierre_anular: serializadas.filter(c => c.actor?.capacidad === "cierre-anular-v1"),
         comandos_envios: serializadas.filter(c => c.actor?.capacidad === "envios-almacen-v1"),
         comandos_envios_lote: serializadas.filter(c => c.actor?.capacidad === "envios-lote-v1"),
+        comandos_miramar: serializadas.filter(c => c.actor?.capacidad === "miramar-reservas-v1"),
       };
       if (req.query.codigo === "1") {
         const paquete = C.paqueteCodigo();
@@ -779,6 +796,7 @@ function crearRouterSync() {
              AND (? = 1 OR COALESCE(JSON_UNQUOTE(JSON_EXTRACT(actor, '$.capacidad')), '') <> 'cierre-anular-v1')
              AND (? = 1 OR COALESCE(JSON_UNQUOTE(JSON_EXTRACT(actor, '$.capacidad')), '') <> 'envios-almacen-v1')
              AND (? = 1 OR COALESCE(JSON_UNQUOTE(JSON_EXTRACT(actor, '$.capacidad')), '') <> 'envios-lote-v1')
+             AND (? = 1 OR COALESCE(JSON_UNQUOTE(JSON_EXTRACT(actor, '$.capacidad')), '') <> 'miramar-reservas-v1')
            ORDER BY id LIMIT 20`, [p.id, capacidades.includes("cuentas-predio-v1") ? 1 : 0,
              capacidades.includes("precios-boca-v1") ? 1 : 0, capacidades.includes("stock-predio-v2") ? 1 : 0,
              capacidades.includes("operacion-predio-v2") ? 1 : 0, capacidades.includes("recepcion-alquileres-v1") ? 1 : 0,
@@ -788,7 +806,7 @@ function crearRouterSync() {
              capacidades.includes("caja-temporal-v1") ? 1 : 0, capacidades.includes("supervisor-predio-v1") ? 1 : 0,
              capacidades.includes("conteo-balanza-v1") ? 1 : 0, capacidades.includes("recepcion-boca-v1") ? 1 : 0,
              capacidades.includes("cierre-anular-v1") ? 1 : 0, capacidades.includes("envios-almacen-v1") ? 1 : 0,
-             capacidades.includes("envios-lote-v1") ? 1 : 0]);
+             capacidades.includes("envios-lote-v1") ? 1 : 0, capacidades.includes("miramar-reservas-v1") ? 1 : 0]);
         if (filas.length) {
           await conexion.query(`UPDATE predio_comando SET estado = 'ENTREGADO', entregado_en = NOW(), intentos = intentos + 1 WHERE id IN (?)`, [filas.map(c => c.id)]);
         }
@@ -841,6 +859,7 @@ function crearRouterSync() {
           : puedeGestionarReservas(actor);
         if (!autorizado) throw U.error("La cuenta no tiene permiso de recepción sincronizado.", 403);
         clavesUsuario.exigirCambio(actor, "POST", "/recepcion");
+        if (accion === "paseDia") return require("../services/miramar-dia").emitir(conexion, predio, actor, req.body.datos || {});
         const capacidades = String(req.headers["x-predio-capacidades"] || "").split(",");
         if (!capacidades.includes("recepcion-salidas-v1") && (vehiculos || ["guardar", "confirmacion"].includes(accion))) {
           throw U.error("Actualizá el sistema local del predio para gestionar salidas y vehículos.", 409);
@@ -928,6 +947,8 @@ function crearRouterApp() {
 
   router.use(express.json({ limit: "3mb" }));
 
+  require("../services/miramar-dia").instalar(router, pool);
+
   async function autenticar(req, codigo) {
     const token = /^Bearer\s+(\S+)$/i.exec(req.headers.authorization || "")?.[1];
     if (!token) throw U.error("Abrí el predio desde el sistema general", 401, { codigo: "SIN_SESION" });
@@ -985,7 +1006,7 @@ function crearRouterApp() {
         const nombrePredio = config.find((c) => c.clave === "nombre_predio")?.valor || predio.nombre;
         const puestos = base.usuario.rol === "SUPERVISOR" ? await sesionPredio.puestosDisponibles(db, base, base.usuario.bocas) : [];
         return res.json({
-          usuario: base.usuario, puestos, puesto: null, predio: { nombre: nombrePredio }, remoto: await estadoRemoto(predio),
+          usuario: base.usuario, puestos, puesto: null, predio: { nombre: nombrePredio, codigo: predio.codigo }, remoto: await estadoRemoto(predio),
         });
       }
       if (metodo === "GET" && ruta === "/estado-remoto") {
@@ -1017,6 +1038,11 @@ function crearRouterApp() {
     }
     const ext = path.extname(archivo).toLowerCase();
     res.type(TIPOS_ESTATICOS[ext] || "application/octet-stream");
+    if (relativo === "dia.html" && codigo === "MIRAMAR") {
+      res.setHeader("Referrer-Policy", "no-referrer");
+      res.setHeader("Content-Security-Policy", "default-src 'self'; img-src 'self'; style-src 'self'; script-src 'self'; connect-src 'self'; font-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'none'");
+      return res.send(fs.readFileSync(archivo, "utf8").replace(/__VERSION__/g, encodeURIComponent(C.paqueteCodigo().version)));
+    }
     if (archivo.endsWith("index.html")) {
       res.setHeader("Permissions-Policy", "camera=(self), microphone=(), geolocation=()");
       const html = fs.readFileSync(archivo, "utf8")

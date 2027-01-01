@@ -118,7 +118,7 @@ const {
   resolverDescuentosSolicitados,
 } = require("../services/descuentos-reserva");
 const {
-  ESTADO_PENDIENTE_TITULAR, MENSAJE_CBU, esFamiliar, obtenerGrupoReserva, exigirCbu,
+  ESTADO_PENDIENTE_TITULAR, MENSAJE_CBU, esFamiliar, obtenerGrupoReserva, exigirAfiliacionVigente, exigirCbu,
   validarAdultoResponsable, registrarSolicitudTitular,
   asegurarSinSolicitudTitularPendiente, decidirSolicitudTitular, cerrarSolicitudesTitularDelSorteo,
   obtenerPersonasSolicitudes,
@@ -137,7 +137,7 @@ const {
 const { obtenerCargaReserva, obtenerCondicionesReserva } = require("../services/politica-cancelacion");
 const { avisarCancelacionAPedido, textoAvisoCancelacionAfiliadoStaff } = require("../services/reservas-cancelacion-avisos");
 const { obtenerMejorDescuentoAdicionalesDia } = require("../services/descuento-adicionales");
-const { validarRangosEdadTemporada } = require("../services/temporadas-edades");
+const { validarRangosEdadTemporada, tiposConEdadAutomatica } = require("../services/temporadas-edades");
 // Precios de adicionales por reglas (temporadas, bloques y catálogo del predio): el motor.
 const preciosAdicionales = require("../services/adicionales-precios");
 const {
@@ -6781,7 +6781,7 @@ async function resolverTitularReservaAlta(connection, cabecera, usuarioIdRaw, {
 
   const [usuariosTitulares] = await connection.query(
     `SELECT u.id, u.nombre, u.apellido, u.documento, u.usuario_familiar_id, u.departamental_id,
-            u.habilitado, u.cbu, u.email, u.es_familiar, u.parentesco_id, u.modulo_turismo, u.modulo_coseguro, r.nombre AS rol,
+            u.habilitado, u.desafiliacion_en_proceso, u.cbu, u.email, u.es_familiar, u.parentesco_id, u.modulo_turismo, u.modulo_coseguro, r.nombre AS rol,
             u.bloqueo_tipo, u.bloqueo_modulos, u.bloqueo_mensaje
        FROM usuario u
        INNER JOIN rol r ON r.id = u.rol_id
@@ -6833,6 +6833,7 @@ async function resolverTitularReservaAlta(connection, cabecera, usuarioIdRaw, {
   }
 
   const grupoReserva = await obtenerGrupoReserva(connection, usuarioTitular, { forUpdate: true });
+  exigirAfiliacionVigente(usuarioTitular, grupoReserva.titular);
   exigirAltaParaUsuario(usuarioTitular, "turismo");
   exigirAltaParaUsuario(grupoReserva.titular, "turismo");
   if (requiereCoseguro) {
@@ -7404,7 +7405,8 @@ async function resolverPersonasCotizacionAutorizadas(connection, cabecera, {
   }
 
   const [titulares] = await connection.query(
-    `SELECT u.id, u.habilitado, r.nombre AS rol, u.usuario_familiar_id, u.es_familiar, u.parentesco_id
+    `SELECT u.id, u.habilitado, r.nombre AS rol, u.usuario_familiar_id, u.es_familiar, u.parentesco_id,
+            u.desafiliacion_en_proceso
        FROM usuario u
        INNER JOIN rol r ON r.id = u.rol_id
       WHERE u.id = ?
@@ -7415,6 +7417,8 @@ async function resolverPersonasCotizacionAutorizadas(connection, cabecera, {
     throw crearErrorNegocio("El titular debe ser un afiliado habilitado", 422);
   }
 
+  const grupo = await obtenerGrupoReserva(connection, titulares[0]);
+  exigirAfiliacionVigente(titulares[0], grupo.titular);
   const { usuarioFamiliarPrincipalId, departamentalId } = await obtenerUsuarioPrincipalFamilia(
     connection,
     titularId
@@ -7428,6 +7432,9 @@ async function resolverPersonasCotizacionAutorizadas(connection, cabecera, {
     fechaIngreso,
   });
 }
+
+// Esta marca viaja entre los cálculos del servidor y nunca se recibe del cliente.
+const VINCULO_DIRECTO_VERIFICADO = Symbol("vinculoDirectoVerificado");
 
 function tipoPersonaEnIngreso(persona) {
   if (persona.edad < 2) return 5;
@@ -7472,16 +7479,17 @@ async function crearOBuscarUsuariosReserva(connection, personas, {
     const [existeUsuario] = await connection.query(
       personaId
         ? `SELECT id, documento, nombre, apellido, fecha_nacimiento, tipo_persona_id,
-                  parentesco_id, telefono, email
+                  parentesco_id, telefono, email, es_familiar
            FROM usuario WHERE id = ? LIMIT 1`
         : `SELECT id, documento, nombre, apellido, fecha_nacimiento, tipo_persona_id,
-                  parentesco_id, telefono, email
+                  parentesco_id, telefono, email, es_familiar
            FROM usuario WHERE documento = ? LIMIT 1`,
       [personaId || dni]
     );
 
     let usuarioId;
     let personaAutorizada;
+    let vinculoDirectoVerificado = false;
     if (existeUsuario.length > 0) {
       const usuarioExistente = existeUsuario[0];
       if (personaId && String(usuarioExistente.documento ?? "").trim() !== dni) {
@@ -7510,6 +7518,8 @@ async function crearOBuscarUsuariosReserva(connection, personas, {
         throw crearErrorNegocio(`La fecha de nacimiento de personas[${indice}] no es valida`, 409);
       }
       personaAutorizada.tipo_persona_id = tipoPersonaEnIngreso(personaAutorizada);
+      // Sólo se usa la relación que ya consta en el grupo autorizado, nunca la declarada en la consulta.
+      vinculoDirectoVerificado = usuarioExistente.es_familiar === "S" && [2, 3].includes(personaAutorizada.parentesco_id);
     } else {
       if (personaId) {
         throw crearErrorNegocio("La persona indicada no existe", 404);
@@ -7600,6 +7610,7 @@ async function crearOBuscarUsuariosReserva(connection, personas, {
 
     usuariosIds.push({
       ...personaAutorizada,
+      [VINCULO_DIRECTO_VERIFICADO]: vinculoDirectoVerificado,
       dni,
       usuario_id: usuarioId,
     });
@@ -8610,7 +8621,7 @@ async function calcularTarifaBaseReserva(connection, {
   const [recursosConfigurados] = await connection.query(
     `SELECT r.id, r.servicio_id, s.modelo_tarifa, s.unidad_cobro,
             s.propietario_departamental_id, s.permite_acompanantes
-            , s.anticipacion_minima_dias
+            , s.anticipacion_minima_dias, s.codigo AS codigo_servicio
        FROM recurso r INNER JOIN servicio s ON s.id = r.servicio_id
       WHERE r.id = ? AND r.activo = 1 AND s.activo = 1 AND s.estado_aprobacion = 'APROBADO'
       LIMIT 1`,
@@ -8666,6 +8677,13 @@ async function calcularTarifaBaseReserva(connection, {
     regimenIdNormalizado,
     fechaInicioNormalizada
   );
+  // Recepción ya resolvió el perfil. En Mi AJB la tarifa del grupo directo se
+  // aplica sólo al viaje a Miramar, sin convertir la ficha en cuenta de afiliado.
+  if (!recepcion && ["MIRAMAR_CAMPING", "MIRAMAR_CABANAS"].includes(recursoConfigurado.codigo_servicio)) {
+    for (const p of personasNormalizadas) {
+      if (p.tipo_persona_id === 2 && p[VINCULO_DIRECTO_VERIFICADO]) p.tipo_persona_id = 1;
+    }
+  }
   if (!temporadaTarifaId) {
     const tarifaGestionada = await calcularTarifaTemporadasGestionadas(connection, {
       recepcion,
@@ -11012,7 +11030,7 @@ router.put("/reserva/:id", verifyToken, async (req, res) => {
           `SELECT r.*, er.nombre AS estado_nombre,
                   u.departamental_id AS usuario_departamental_id,
                   u.documento AS usuario_documento,
-                  u.cbu AS usuario_cbu, u.usuario_familiar_id, u.es_familiar, u.parentesco_id,
+                  u.cbu AS usuario_cbu, u.usuario_familiar_id, u.es_familiar, u.parentesco_id, u.desafiliacion_en_proceso,
                   EXISTS(SELECT 1 FROM reserva_politica_cancelacion pc WHERE pc.reserva_id = r.id) AS tiene_politica_aceptada,
                   COALESCE(r.servicio_id, (SELECT rec.servicio_id FROM recurso rec WHERE rec.id = r.recurso_id)) AS servicio_original_id,
                   EXISTS(SELECT 1 FROM reserva_aprobacion_titular a WHERE a.reserva_id = r.id) AS tiene_aprobacion_titular,
@@ -11112,6 +11130,7 @@ router.put("/reserva/:id", verifyToken, async (req, res) => {
           usuario_familiar_id: reservaActual.usuario_familiar_id,
           es_familiar: reservaActual.es_familiar, parentesco_id: reservaActual.parentesco_id,
         }, { forUpdate: true });
+        exigirAfiliacionVigente(reservaActual, grupoEdicion.titular);
         exigirCbu(grupoEdicion);
 
         const numeroParcelaAnteriorRaw = reservaActual.numero_parcela;
@@ -16043,7 +16062,11 @@ router.post("/tabla/usuarios", verifyToken, async (req, res) => {
           DATE_FORMAT(u.fecha_nacimiento, '%d/%m/%Y') AS fecha_nacimiento,
           u.documento,
           COALESCE(u.legajo, '') AS legajo,
-          p.cod_sit, p.dtal, p.afiliado,
+          p.cod_sit, p.dtal, p.afiliado, u.desafiliacion_en_proceso,
+          (u.usuario_familiar_id IS NULL AND (u.rol_id=2 OR u.desafiliacion_en_proceso=1 OR
+             (p.afiliado=1 AND p.cod_sit <> '4'))) AS admite_desafiliacion,
+          (u.usuario_familiar_id IS NULL AND u.rol_id=4 AND u.desafiliacion_en_proceso=0
+            AND COALESCE(p.afiliado,0)=0) AS admite_convenios,
           u.habilitado,
           u.modulo_coseguro,
           u.departamental_id,
@@ -16081,6 +16104,8 @@ router.post("/tabla/usuarios", verifyToken, async (req, res) => {
         results: rows.map(({ cod_sit, dtal, afiliado, ...u }) => {
           const p = datosPadron({ cod_sit, dtal, afiliado });
           return { ...datosPublicosAcceso(u), situacion_padron: p.situacion,
+            desafiliacion_en_proceso: !!Number(u.desafiliacion_en_proceso),
+            admite_desafiliacion: !!Number(u.admite_desafiliacion), admite_convenios: !!Number(u.admite_convenios),
             departamental_padron: p.departamental_padron, afiliado_padron: p.afiliado };
         }),
         numOfPages,
@@ -16985,7 +17010,7 @@ function validarConfiguracionTemporada({
 
               const usaPorcentaje = normalizarBanderaPorcentaje(rangoEdad?.usa_porcentaje ?? rangoEdad?.usaPorcentaje);
               if (tipoPersonaId === 4 && usaPorcentaje) {
-                return `El precio de lista del recurso ${recursoId} no puede definirse como porcentaje`;
+                return `La tarifa particular del recurso ${recursoId} no puede definirse como porcentaje`;
               }
               const porcentajeRaw = rangoEdad?.porcentaje_descuento ?? rangoEdad?.porcentaje ?? rangoEdad?.porcentajeDescuento ?? (usaPorcentaje ? rangoEdad?.precio : 0);
               const porcentajePuntosBase = decimalAPuntosBase(porcentajeRaw);
@@ -17008,7 +17033,7 @@ function validarConfiguracionTemporada({
               if (!rangoEdad.usa_porcentaje) continue;
               const base = buscarPrecioListaPorCobertura(mapaPreciosLista, rangoEdad.edadMinima, rangoEdad.edadMaxima);
               if (!Number.isFinite(base) || decimalACentavos(base) === null) {
-                return `Falta un precio de lista que cubra el rango porcentual del recurso ${recursoId}`;
+                return `Falta una tarifa particular que cubra el rango porcentual del recurso ${recursoId}`;
               }
             }
           }
@@ -17326,7 +17351,7 @@ async function crearTemporadaTarifasDesdeConfiguracion(connection, {
 
           if (recurso.precio_por_persona !== false) {
             const mapaPreciosDeLista = construirMapaPreciosDeLista(fecha.tiposPersona);
-            for (const tipoPersona of fecha.tiposPersona || []) {
+            for (const tipoPersona of tiposConEdadAutomatica(fecha.tiposPersona)) {
               const tipoPersonaId = tipoPersona?.tipoPersonaId ?? tipoPersona?.tipo_persona_id;
               if (!tipoPersonaId || !Array.isArray(tipoPersona?.rangosEdad)) {
                 continue;
@@ -17589,7 +17614,7 @@ router.post("/temporada", verifyToken, async (req, res) => {
                 if (recurso.precio_por_persona) {
                   const mapaPreciosDeLista = construirMapaPreciosDeLista(fecha.tiposPersona);
                   // Procesar cada tipo de persona de la fecha
-                  for (const tipoPersona of fecha.tiposPersona) {
+                  for (const tipoPersona of tiposConEdadAutomatica(fecha.tiposPersona)) {
                     const tipoPersonaId = tipoPersona?.tipoPersonaId ?? tipoPersona?.tipo_persona_id;
                     if (!tipoPersonaId || !Array.isArray(tipoPersona?.rangosEdad)) {
                       continue;
@@ -18299,7 +18324,7 @@ router.put("/temporada/:id", verifyToken, async (req, res) => {
 
                   if (recurso.precio_por_persona) {
                     const mapaPreciosDeLista = construirMapaPreciosDeLista(fecha.tiposPersona);
-                    for (const tipoPersona of fecha.tiposPersona) {
+                    for (const tipoPersona of tiposConEdadAutomatica(fecha.tiposPersona)) {
                       const tipoPersonaId = tipoPersona?.tipoPersonaId ?? tipoPersona?.tipo_persona_id;
                       if (!tipoPersonaId || !Array.isArray(tipoPersona?.rangosEdad)) {
                         continue;

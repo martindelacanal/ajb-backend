@@ -783,6 +783,28 @@ function responderCotizacionTarifa({ configuracion = null } = {}) {
   };
 }
 
+test("tarifa/fechas corta el beneficio por desafiliación del titular aunque consulte su grupo", async () => {
+  for (const familiar of [false, true]) {
+    setDatabaseHandler(async sql => {
+      if (/SELECT u\.id, u\.habilitado, r\.nombre AS rol/i.test(sql)) {
+        assert.match(sql, /desafiliacion_en_proceso/);
+        return [[{ id: 100, habilitado: "Y", rol: "afiliado", usuario_familiar_id: familiar ? 200 : null,
+          parentesco_id: familiar ? 2 : 1, es_familiar: familiar ? "S" : "N", desafiliacion_en_proceso: familiar ? 0 : 1 }]];
+      }
+      if (/FROM usuario u INNER JOIN rol r/i.test(sql)) {
+        return [[{ id: 200, habilitado: "Y", rol: "afiliado", modulo_turismo: 1, desafiliacion_en_proceso: 1 }]];
+      }
+      throw new Error("La consulta debe finalizar antes de calcular precios");
+    });
+    const r = await request("/api/reserva/tarifa/fechas", {
+      method: "POST", token: tokenFor({ id: 100, rol: "afiliado", departamental_id: 7 }),
+      body: { fecha_inicio: "2099-01-10", fecha_fin: "2099-01-13", servicio_id: 1, recurso_id: 2,
+        personas: [{ id: 100, dni: "12345678" }] },
+    });
+    assert.equal(r.status, 403);
+  }
+});
+
 test("tarifa/fechas aplica visibilidad del titular y exige regimen solo en TEMPORADAS", async () => {
   const body = {
     fecha_inicio: "2099-01-10",

@@ -193,13 +193,13 @@ async function avisos(ctx) {
        WHERE x.predio_id = ? AND x.usuario_id = ? AND (x.estado = 'PENDIENTE'
          OR ((x.estado IN ('APROBADO', 'RECHAZADO') OR (x.estado = 'USADO' AND x.tipo = 'ANULAR_VENTA')) AND x.resuelto_fecha >= ?))
        ORDER BY x.id DESC LIMIT 10`, [pid, ctx.usuario.id, U.fechaHora(new Date(Date.now() - 2 * 3600000))]);
-    if (ctx.sesion?.caja_id) {
-      salida.apertura = await db.get(
-        `SELECT a.id, a.importe, a.verificacion FROM predio_apertura a WHERE a.predio_id=? AND a.caja_id=?
-         AND a.fecha=COALESCE((SELECT SUBSTR(t.inicio,1,10) FROM predio_turno t WHERE t.predio_id=? AND t.id=? AND t.estado='ABIERTO'), ?)
-         AND ${APERTURA_VIGENTE}`,
-        [pid, ctx.sesion.caja_id, pid, ctx.sesion.turno_id || -1, hoy]) || null;
-    }
+  }
+  if (ctx.sesion?.caja_id) {
+    salida.apertura = await db.get(
+      `SELECT a.id, a.importe, a.verificacion FROM predio_apertura a WHERE a.predio_id=? AND a.caja_id=?
+       AND a.fecha=COALESCE((SELECT SUBSTR(t.inicio,1,10) FROM predio_turno t WHERE t.predio_id=? AND t.id=? AND t.estado='ABIERTO'), ?)
+       AND ${APERTURA_VIGENTE}`,
+      [pid, ctx.sesion.caja_id, pid, ctx.sesion.turno_id || -1, hoy]) || null;
   }
   salida.total = salida.notificaciones_no_leidas + salida.permisos.length + salida.aperturas.length + salida.cierres_temporales + salida.solicitudes_despachar + salida.solicitudes_recibir;
   return salida;

@@ -20,6 +20,8 @@ async function escenario(t) {
   const admin = { db, pid: 1, codigoPredio: "MIRAMAR", modo: "local", origen: "LOCAL",
     usuario: { id: 1, rol: "ADMIN", nombre: "Admin" }, sesion: {} };
   await db.tx(tx => sembrarPredio(tx, admin, "MIRAMAR"));
+  const prov = await db.get("SELECT id FROM predio_boca WHERE nombre = ?", ["Proveeduría"]);
+  await N.insertar(db, admin, "predio_caja", { boca_id: prov.id, nombre: "Otra caja", activo: 1 });
   const producto = await post(admin, "/productos", { nombre: "Agua", destino: "VENTA_DIRECTA", precio_venta_manual: 100 });
   const cajas = await db.all(`SELECT c.id, c.boca_id, b.nombre FROM predio_caja c
     JOIN predio_boca b ON b.predio_id=c.predio_id AND b.id=c.boca_id ORDER BY c.id`);

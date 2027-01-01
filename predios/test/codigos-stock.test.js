@@ -431,7 +431,7 @@ test("dos cajas que intentan consumir la última unidad no venden ambas sin adve
   const p = await crear("Última unidad", "7790895000430");
   await mover(p.id, 1);
   await db.tx((tx) => N.guardarConfig(tx, ctx, "vender_sin_stock", "0"));
-  const segundaCaja = await db.get("SELECT id FROM predio_caja WHERE boca_id = ? AND id <> ? LIMIT 1", [boca.id, cajero.sesion.caja_id]);
+  const segundaCaja = { id: await N.insertar(db, ctx, "predio_caja", { boca_id: boca.id, nombre: "Otra caja", activo: 1 }) };
   const otra = { ...cajero, usuario: { ...cajero.usuario, id: 3 }, sesion: { ...cajero.sesion, caja_id: segundaCaja.id } };
   const cuerpo = { items: [{ producto_id: p.id, cantidad: 1 }], forma_pago: "QR" };
   const resultados = await Promise.allSettled([llamar(cajero, "POST", "/ventas", cuerpo), llamar(otra, "POST", "/ventas", cuerpo)]);

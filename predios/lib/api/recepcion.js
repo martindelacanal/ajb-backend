@@ -327,6 +327,14 @@ async function prepararCaja(t, ctx, b, corrige = null) {
     }
   }
   exigirBoca(ctx, ca.boca_id);
+  // Una corrección de Contable puede volver a la caja original de un recibo anterior al vínculo.
+  const vinculada = await require("../reservas-config").bocaReservas(t, ctx);
+  if (vinculada && vinculada !== Number(ca.boca_id) && !(corrige && await t.get(
+    "SELECT id FROM predio_caja_movimiento WHERE predio_id=? AND caja_id=? AND recibo=? LIMIT 1", [ctx.pid, cajaId, corrige]))) {
+    throw U.error("Elegí una caja de la boca vinculada a Reservas en Sistema.", 409);
+  }
+  const boca = await N.exigir(t, ctx, "predio_boca", ca.boca_id, "No encontramos la boca");
+  if (!Number(boca.activo)) throw U.error("La boca está inactiva.");
   if (!Number(ca.activo)) throw U.error("La caja está inactiva.");
   return { caja_id: cajaId, boca_id: ca.boca_id, turno_id: turnoDeCaja(ctx, cajaId), fecha: U.fechaHora() };
 }
@@ -640,6 +648,16 @@ async function verPlanilla(ctx) {
     }
   });
 }
+function origenPase(ctx) {
+  permiso(ctx);
+  if (ctx.codigoPredio !== "MIRAMAR" || ctx.origen !== "LOCAL") throw U.error("Los accesos del día se habilitan en Miramar.", 403);
+  const servidor = ctx.servicios?.agente?.estadoPublico?.().servidor;
+  if (!servidor) throw U.error("Vinculá el predio con Mi AJB.", 503);
+  const url = new URL(servidor);
+  if (url.protocol !== "https:" && !["localhost", "127.0.0.1"].includes(url.hostname)) throw U.error("Se requiere una conexión segura con Turismo.", 503);
+  return url.origin + url.pathname.replace(/\/$/, "") + "/predios-app/MIRAMAR/dia.html";
+}
+
 const rutas = ["opciones", "listar", "familia", "detalle", "movimientos"].map(accion => ({
   m: "GET",
   p: "/recepcion/" + accion,
@@ -655,6 +673,15 @@ const rutas = ["opciones", "listar", "familia", "detalle", "movimientos"].map(ac
   }
 }));
 rutas.push({
+  m: "GET", p: "/recepcion/pase-dia", soloLocal: true,
+  h: async ctx => ({ url: origenPase(ctx) })
+}, {
+  m: "POST", p: "/recepcion/pase-dia", soloLocal: true, escritura: true,
+  h: async ctx => {
+    origenPase(ctx);
+    return turismo(ctx.db, ctx, "paseDia", { dni: ctx.body.dni, perfil: ctx.body.perfil, verificado: ctx.body.verificado });
+  }
+}, {
   m: "GET",
   p: "/recepcion/vencidas",
   h: async ctx => {

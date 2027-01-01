@@ -64,8 +64,8 @@ async function escenario(t, { escritor = "LOCAL" } = {}) {
 async function ingresar(s) {
   return A.ingresarPredio({ db: s.pool, identificador: "adminlocal", predioCodigo: "MIRAMAR", password: "clave-fixture", jwtSecret: SECRET });
 }
-function pedir(s, token, ruta, cuerpo) {
-  return fetch(s.url + ruta, { method: cuerpo === undefined ? "GET" : "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, ...(cuerpo === undefined ? {} : { body: JSON.stringify(cuerpo) }) });
+function pedir(s, token, ruta, cuerpo, metodo = "POST") {
+  return fetch(s.url + ruta, { method: cuerpo === undefined ? "GET" : metodo, headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, ...(cuerpo === undefined ? {} : { body: JSON.stringify(cuerpo) }) });
 }
 
 test("Seguridad inicia sesión con alcance de predio y no puede ejecutar ni encolar operaciones administrativas", async t => {
@@ -291,6 +291,9 @@ test("los comandos de anulación, caja y liquidación esperan una notebook con l
     ["/caja/cierres/12/anular", { modo: "CONTAR", motivo: "Contó mal", efectivo_contado: 100, revision: "abc" }, "cierre-anular-v1"],
     ["/caja/cierres/12/definitivo", { recibido_ventas: 100 }, "caja-temporal-v1"],
     ["/envios", {}, "envios-almacen-v1"],
+    ["/config", { reservas_horarios: "{}" }, "miramar-reservas-v1"],
+    ["/config", { reservas_boca_id: "4" }, "miramar-reservas-v1"],
+    ["/productos/categoria/lote", {}, "miramar-reservas-v1"],
     ["/envios", { baja_automatica: true }, "envios-lote-v1"],
     ["/traspasos", { lineas: [{ baja_automatica: false }] }, "envios-lote-v1"],
     ["/envios/10/recibir", {}, "envios-lote-v1"],
@@ -300,8 +303,8 @@ test("los comandos de anulación, caja y liquidación esperan una notebook con l
     // Sin esos datos, la misma pantalla no espera a la versión nueva.
     ["/bocas", { nombre: "Depósito", sentido: "AMBOS" }, "precios-boca-v1"]
   ]) {
-    const r = await pedir(s, token, "/app/MIRAMAR/api" + ruta, datos);
-    assert.equal(r.status, 202);
+    const r = await pedir(s, token, "/app/MIRAMAR/api" + ruta, datos, capacidad === "miramar-reservas-v1" ? "PUT" : "POST");
+    assert.equal(r.status, 202, ruta);
     const orden = await s.db.get("SELECT actor FROM predio_comando WHERE ruta=? ORDER BY id DESC LIMIT 1", [ruta]);
     assert.equal(JSON.parse(orden.actor).capacidad, capacidad, ruta);
   }

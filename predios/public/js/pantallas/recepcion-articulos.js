@@ -8,7 +8,7 @@
     btn = R.btn, tabla = R.tabla, nuevaClave = R.nuevaClave, detalleArticulo = R.detalleArticulo, periodo = R.periodo;
 
   function selectorCaja(caja) {
-    P.opciones("cajas").then(function (xs) {
+    P.opciones("cajas_reserva", true).then(function (xs) {
       var asignada = P.puesto() && P.puesto().caja_id;
       if (!P.puedeGestionarCajas()) xs = xs.filter(function (x) { return asignada && String(x.valor) === String(asignada); });
       xs.forEach(function (x) {

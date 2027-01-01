@@ -175,6 +175,8 @@ async function bocaAlmacen(t, ctx) {
 }
 
 const CONFIG_POR_DEFECTO = {
+  reservas_horarios: require("./horarios-estadia").predeterminados,
+  reservas_boca_id: "",
   nombre_predio: "Camping Miramar",
   razon_social: "Asociación Judicial Bonaerense",
   cuit: "30-57416579-9",
@@ -206,7 +208,8 @@ async function leerConfig(t, ctx) {
   // Las claves internas y los comprobantes archivados nunca se envían como configuración.
   const filas = await t.all(`SELECT clave, valor FROM predio_config WHERE predio_id = ?
     AND clave NOT LIKE 'porcion.%' AND clave NOT LIKE 'boca.opciones.%' AND clave NOT LIKE 'usuario.envio.%'
-    AND clave NOT LIKE 'ajbgestion.%' AND clave <> 'vender_sin_stock'`, [ctx.pid]);
+    AND clave NOT LIKE 'ajbgestion.%' AND clave NOT LIKE 'producto.categoria.%' AND clave NOT LIKE 'migracion.%'
+    AND clave <> 'vender_sin_stock'`, [ctx.pid]);
   const config = { ...CONFIG_POR_DEFECTO };
   for (const f of filas) config[f.clave] = f.valor;
   return config;

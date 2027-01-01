@@ -24,6 +24,7 @@ const modulos = [
   require("./caja"),
   require("./afiliados"),
   require("./permisos"),
+  require("./proyeccion"),
   require("./conteo"),
   require("./pesables"),
 ];

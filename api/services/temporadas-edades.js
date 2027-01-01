@@ -45,7 +45,19 @@ function validarRangosEdadTemporada(tipoPersonaId, rangos) {
   return null;
 }
 
+// La pantalla de tarifas no requiere cargar un tipo de persona por la edad.
+// Al editar se conserva el rango histórico con sus importes, incluso si es pago.
+function tiposConEdadAutomatica(tipos) {
+  if (!Array.isArray(tipos) || !tipos.length) return [];
+  if (tipos.some(t => Number(t.tipoPersonaId ?? t.tipo_persona_id) === TIPO_PERSONA_BEBE)) return tipos;
+  return [...tipos, {
+    tipoPersonaId: TIPO_PERSONA_BEBE,
+    rangosEdad: [{ edadMinima: 0, edadMaxima: 1, precio: 0, usa_porcentaje: false }],
+  }];
+}
+
 module.exports = {
+  tiposConEdadAutomatica,
   EDAD_MINIMA_ADULTO,
   EDAD_MINIMA_MENOR,
   TIPO_PERSONA_BEBE,

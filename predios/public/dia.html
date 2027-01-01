@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="es-AR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#0d5482">
+  <title>Reserva para hoy · Miramar · AJB</title>
+  <link rel="icon" href="img/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="css/app.css?v=__VERSION__">
+  <link rel="stylesheet" href="css/dia.css?v=__VERSION__">
+  <script defer src="js/dia.js?v=__VERSION__"></script>
+</head>
+<body class="dia">
+  <main>
+    <header>
+      <img src="img/logo-isotipo-color.png" alt="AJB" width="54" height="54">
+      <div><strong>Predio de Miramar</strong><p id="fecha"></p></div>
+    </header>
+    <article class="hoja">
+      <h1 tabindex="-1">Reserva para hoy</h1>
+      <p id="perfil"></p>
+      <form id="ingresar" autocomplete="off" class="columna">
+        <label class="campo"><span class="campo-etiqueta">DNI del titular</span>
+          <input class="campo-control" inputmode="numeric" id="dni" required pattern="[0-9]{6,8}" maxlength="8" placeholder="Sin puntos">
+        </label>
+        <label class="campo"><span class="campo-etiqueta">Código de Recepción</span>
+          <input class="campo-control" required id="codigo" autocapitalize="characters" spellcheck="false" autocomplete="off" maxlength="14" minlength="12" placeholder="12 letras y números">
+          <span class="campo-ayuda">Pedilo en el mostrador con tu DNI. Sirve para una reserva y vence en 20 minutos o a medianoche.</span>
+        </label>
+        <button class="btn btn-primario">Ingresar</button>
+      </form>
+      <form id="cotizar" class="columna" hidden autocomplete="off">
+        <div id="persona" class="columna"></div>
+        <div id="opciones" class="columna"></div>
+        <div id="acompanantes" class="columna"></div>
+        <button type="button" id="agregar" class="btn btn-secundario">Agregar acompañante</button>
+        <button class="btn btn-primario">Revisar importe</button>
+      </form>
+      <section id="revision" hidden class="columna"></section>
+      <p id="problema" role="alert"></p>
+      <button class="btn btn-texto" id="salir" type="button" hidden>Salir de la reserva</button>
+      <noscript>Activá JavaScript para reservar o acercate a Recepción.</noscript>
+    </article>
+    <footer>Asociación Judicial Bonaerense</footer>
+  </main>
+</body>
+</html>

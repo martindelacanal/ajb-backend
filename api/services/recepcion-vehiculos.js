@@ -219,5 +219,5 @@ async function operar(c, predio, actor, accion, b = {}, { detalle } = {}) {
 
 module.exports = {
   acciones, permitir, gestiona: puedeGestionarReservas, operar, placa, vehiculosDe, vehiculoPresente, salidaAnterior,
-  normalizarVehiculos, describirVehiculo, MAX_VEHICULOS
+  normalizarVehiculos, describirVehiculo, MAX_VEHICULOS, emitirQr
 };

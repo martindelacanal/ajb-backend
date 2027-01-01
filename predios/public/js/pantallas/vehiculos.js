@@ -41,14 +41,14 @@
     }
     return /^[A-Za-z0-9_-]{32}$/.test(codigo) ? codigo : null;
   }
-  function dibujoQR(generar, token) {
+  function dibujoQR(generar, token, enlace) {
     var qr = generar(0, "M");
-    qr.addData(PREFIJO + token);
+    qr.addData(enlace || PREFIJO + token);
     qr.make();
     var lado = qr.getModuleCount();
     var svg = document.createElementNS(SVG, "svg");
     svg.setAttribute("viewBox", "0 0 " + (lado + 8) + " " + (lado + 8));
-    svg.setAttribute("aria-label", "Código QR de la reserva");
+    svg.setAttribute("aria-label", enlace ? "Acceso para reservar en el día" : "Código QR de la reserva");
     svg.setAttribute("role", "img");
     svg.setAttribute("shape-rendering", "crispEdges");
     var fondo = document.createElementNS(SVG, "rect");
@@ -130,6 +130,57 @@
       acciones: [P.btn("Cancelar", { onclick: function () { m.cerrar(); } }), imprimir]
     });
     return m;
+  };
+
+  P.pasesDelDia = function () {
+    var tipos = [
+      { valor: "afiliado", texto: "Afiliados AJB" },
+      { valor: "convenio", texto: "Convenios y SUTEBA" },
+      { valor: "particular", texto: "Particulares" }
+    ];
+    var perfil = P.select(tipos, "afiliado");
+    var dni = P.input({ inputmode: "numeric", max: 8, documento: true });
+    var verificado = P.check("Verifiqué el DNI y la condición del titular");
+    var respuesta = h("div", { role: "status" });
+    var muestra = h("div.qr-dia-muestra");
+    var enlaces = Promise.all([cargarScript("qrcode-generator-1.4.4.min.js", "qrcode"), P.get("/recepcion/pase-dia")]);
+    function cartel(r, t) {
+      return h("div.qr-dia-cartel", h("strong", t.texto), dibujoQR(r[0], null, r[1].url + "?perfil=" + t.valor),
+        h("span", "Reservá en Miramar para hoy"), h("small", "Pedí tu código en Recepción."));
+    }
+    function limpiar() { P.vaciar(respuesta); verificado.input.checked = false; }
+    function mostrar() {
+      limpiar();
+      enlaces.then(function (r) {
+        P.reemplazar(muestra, cartel(r, tipos.find(function (t) { return t.valor === perfil.value; })));
+      }).catch(P.error);
+    }
+    dni.oninput = limpiar;
+    perfil.onchange = mostrar;
+    mostrar();
+    var imprimir = P.btn("Imprimir los tres QR", { icono: "imprimir", onclick: function (e) {
+      P.ejecutar(e.currentTarget, function () { return enlaces.then(function (r) {
+        return P.imprimirHtml(h("div", tipos.map(function (t) { return cartel(r, t); })),
+          "body{margin:0;font:14pt sans-serif;text-align:center}.qr-dia-cartel{padding:3mm 0;border-bottom:1px dashed #aaa;break-inside:avoid}" +
+          "strong,small,span,svg{display:block;margin:auto}strong{font-size:18pt}svg{width:53mm;height:53mm}", "Miramar · Reservas para hoy");
+      }); }).catch(function () {});
+    } });
+    var emitir = P.btn("Generar código", { tipo: "primario", onclick: function (e) {
+      P.ejecutar(e.currentTarget, function () {
+        if (!/^\d{6,8}$/.test(dni.value.trim())) throw Error("Ingresá el DNI sin puntos.");
+        if (!verificado.input.checked) throw Error("Verificá el documento y la condición del titular.");
+        var d = dni.value.trim(), tipo = perfil.value;
+        P.vaciar(respuesta);
+        return P.post("/recepcion/pase-dia", { dni: d, perfil: tipo, verificado: true }).then(function (r) {
+          if (dni.value.trim() !== d || perfil.value !== tipo) return;
+          P.reemplazar(respuesta, h("strong.qr-dia-codigo", r.codigo.match(/.{4}/g).join(" ")),
+            h("p.texto-2", "Un solo uso. Vence en 20 minutos o a medianoche. Un código nuevo anula el anterior."));
+        });
+      }).catch(function () {});
+    } });
+    var m = P.modal({ titulo: "Reservar en el día", subtitulo: "El titular escanea el QR de su perfil y entra con DNI y código.",
+      contenido: h("div.columna", P.campo("Acceso", perfil), muestra, P.campo("DNI del titular", dni), verificado, respuesta),
+      acciones: [P.btn("Cerrar", { onclick: function () { m.cerrar(); } }), imprimir, emitir] });
   };
 
   function escanear(alEncontrar) {

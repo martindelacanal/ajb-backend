@@ -25,9 +25,13 @@ function preparar(t) {
   db.exec(`CREATE TABLE usuario (id INTEGER PRIMARY KEY, documento INTEGER UNIQUE, nombre TEXT, apellido TEXT, fecha_nacimiento TEXT,
     tipo_persona_id INTEGER DEFAULT 4, rol_id INTEGER DEFAULT 4, parentesco_id INTEGER DEFAULT 1, legajo TEXT,
     usuario_familiar_id INTEGER, es_familiar TEXT DEFAULT 'N', departamental_id INTEGER DEFAULT 9, habilitado TEXT DEFAULT 'N', email TEXT, telefono TEXT,
+    desafiliacion_en_proceso INTEGER DEFAULT 0, bloqueo_tipo TEXT, bloqueo_modulos TEXT, bloqueo_mensaje TEXT,
     area_turismo INTEGER DEFAULT 0, area_coseguro INTEGER DEFAULT 0,
     modulo_turismo INTEGER DEFAULT 0, modulo_coseguro INTEGER DEFAULT 0, modulo_olimpiadas INTEGER DEFAULT 0, password TEXT);
     CREATE TABLE usuario_padron (usuario_id INTEGER, legajo TEXT, principal INTEGER, creado INTEGER, afiliado INTEGER, cod_sit TEXT, dtal TEXT);
+    CREATE TABLE turismo_usuario_convenio(usuario_id INTEGER,convenio_id INTEGER,activo INTEGER);
+    CREATE TABLE turismo_convenio_predio(id INTEGER,predio_id INTEGER,nombre TEXT,descuento_pct REAL,activo INTEGER);
+    CREATE TABLE predio_config(predio_id INTEGER,clave TEXT,valor TEXT);
     CREATE TABLE recepcion_particular (usuario_id INTEGER PRIMARY KEY, predio_id INTEGER);
     INSERT INTO usuario(id,documento,nombre,apellido,legajo,password) VALUES(7,99000123,'Ana','Prueba','250','!sin-acceso:prueba');
     INSERT INTO usuario_padron VALUES(7,'250',1,1,1,'1','2'),(7,'350',0,0,1,'2','1'),(7,'450',0,1,0,'4','1');`);
@@ -42,7 +46,7 @@ function preparar(t) {
     if (sql.includes("FROM reserva_familiar rf")) return [[{ dni: persona.dni }]];
     if (/^INSERT INTO (historial_reserva|recepcion_reserva_evento)/.test(sql)) return [{ insertId: 13 }];
     if (/FROM (recepcion_reserva_evento|recepcion_reserva_recurso|reserva_adicional)\b/.test(sql)) return [[]];
-    const stmt = db.prepare(sql.replace(/ FOR UPDATE OF u$/, "")
+    const stmt = db.prepare(sql.replace(/ FOR (UPDATE( OF u)?|SHARE)$/, "")
       .replace("TRIM(LEADING '0' FROM TRIM(legajo))", "LTRIM(TRIM(legajo), '0')"));
     if (/^SELECT/.test(sql)) return [stmt.all(...params.flat())];
     const cambios = stmt.run(...params);
@@ -97,6 +101,31 @@ test("cotizar revierte los campos faltantes y confirmar conserva el usuario y la
   const otra = await llamar("familia", { q: "350" });
   assert.equal(otra.titular.id, 7);
   assert.equal(otra.titular.afiliado, 0);
+});
+
+test("el padrón requiere verificación expresa sin conceder acceso y la desafiliación prevalece", async t => {
+  const { db, llamar, resultados, estado } = preparar(t);
+  const datos = { ...reserva, afiliado_verificado: true, perfil_esperado: "AFILIADO" };
+  assert.equal((await llamar("familia", { q: persona.dni })).beneficios.acreditable, true);
+  const cot = await llamar("cotizar", datos);
+  assert.equal(cot.perfil_tarifa.codigo, "AFILIADO");
+  db.exec("UPDATE usuario SET desafiliacion_en_proceso=1 WHERE id=7");
+  await assert.rejects(llamar("guardar", { ...datos, cotizacion_esperada: cot.cotizacion_esperada }), /padrón/);
+  db.exec("UPDATE usuario SET desafiliacion_en_proceso=0 WHERE id=7");
+  await llamar("guardar", { ...datos, cotizacion_esperada: cot.cotizacion_esperada });
+  assert.equal(resultados.tarifa, 1);
+  assert.equal(estado().habilitado, "N");
+});
+
+test("convenios activos sólo en la ficha vinculada, excluyendo SUTEBA de afiliados AJB", async t => {
+  const { db, llamar } = preparar(t);
+  db.exec("INSERT INTO turismo_convenio_predio VALUES(1,1,'SUTEBA',15,1),(2,1,'Otro',20,1),(3,1,'Baja',10,0); INSERT INTO turismo_usuario_convenio VALUES(7,1,1),(7,3,1)");
+  assert.deepEqual((await llamar("familia", { q: "250" })).beneficios.convenios, []);
+  db.exec("UPDATE usuario_padron SET afiliado=0");
+  const opciones = (await llamar("familia", { q: "250" })).beneficios;
+  assert.equal(opciones.afiliado, false);
+  assert.deepEqual(opciones.convenios.map(t => t.nombre), ["SUTEBA"]);
+  await assert.rejects(llamar("cotizar", { ...reserva, convenio_id: 2 }), /tarifa/);
 });
 
 test("Recepción no puede completar otra cuenta ni sobrescribir los datos del padrón", async t => {

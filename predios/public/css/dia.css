@@ -1,0 +1,24 @@
+.dia { min-height: 100vh; background: var(--papel); color: var(--tinta); }
+.dia main { max-width: 570px; margin-inline: auto; padding: clamp(16px, 5vw, 32px) 16px; }
+.dia header { display: flex; align-items: center; gap: 14px; margin: 0 0 22px; }
+.dia header img { object-fit: contain; }
+.dia header strong { font-size: 19px; }
+.dia header p { margin: 3px 0 0; color: var(--texto-2); }
+.dia article { padding: clamp(18px, 5vw, 32px); }
+.dia h1 { margin: 0; font-size: clamp(24px, 6vw, 30px); line-height: 1.18; color: var(--azul-hondo); }
+.dia #perfil { margin: 6px 0 22px; font-weight: 700; color: var(--azul); }
+.dia .columna { gap: 18px; }
+.dia input, .dia select { font-size: 16px; min-width: 0; }
+.dia select.campo-control { -webkit-appearance: menulist; appearance: auto; padding-right: 8px; background-image: none; }
+.dia #codigo { text-transform: uppercase; letter-spacing: .06em; }
+.dia #codigo::placeholder { text-transform: none; letter-spacing: normal; }
+.dia .campo-ayuda, .dia footer { line-height: 1.5; color: var(--texto-2); }
+.dia .btn { min-height: 46px; white-space: normal; }
+.dia fieldset { margin: 0; border: 1px solid var(--borde-campo); padding: 12px; border-radius: 10px; min-width: 0; }
+.dia legend { padding: 0 5px; color: var(--azul); font-weight: 700; }
+.dia #problema { color: #962c2c; font-weight: 700; margin-bottom: 0; }
+.dia #salir { margin: 12px auto 0; display: block; }
+.dia .importe { font-size: 25px; color: var(--azul-hondo); }
+.dia #revision p { margin: 0; }
+.dia footer { margin-top: 20px; font-size: 13px; text-align: center; }
+.dia [hidden], .dia .columna:empty, .dia #problema:empty { display: none !important; }
