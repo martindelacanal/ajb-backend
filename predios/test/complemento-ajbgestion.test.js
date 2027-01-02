@@ -6,12 +6,12 @@ const { crearSqlite, asegurarEsquema } = require("../lib/db-sqlite");
 const { sembrarPredio } = require("../lib/semilla");
 const { importarInventario, ejecutarOrden } = require("../lib/inventario-ajbgestion");
 const { generarPar, firmar } = require("../lib/firma");
-const { simularCompras } = require("../lib/compras-ajbgestion");
+const { simularCompras, importarCompras } = require("../lib/compras-ajbgestion");
 const { IMPORTADOR } = require("../lib/importacion");
-const { ACCION, simular, importar } = require("../lib/complemento-ajbgestion");
+const { ACCION, BOLETAS, verificarLote, simular, importar } = require("../lib/complemento-ajbgestion");
 const N = require("../lib/negocio");
 
-async function escenario(t) {
+async function escenario(t, segundo = false) {
   t.mock.timers.enable({ apis: ["Date"], now: Date.parse("2026-12-29T12:00:00-03:00") });
   const db = crearSqlite(":memory:", { predioId: 1 });
   t.after(() => db.cerrar());
@@ -37,6 +37,11 @@ async function escenario(t) {
         destino: "Proveeduría", cantidad: 6, unidad: "UN", fecha: "2026-12-16" },
     ],
   };
+  if (segundo) {
+    inventario.movimientos[1].id = "C-3767-1";
+    inventario.movimientos.push({ id: "S-7217-2", tipo: "SALIDA", estado: "CONFIRMADO", producto_id: 2,
+      origen: "Almacén", cantidad: 2, unidad: "UN", fecha: "2026-12-16" });
+  }
   const corte = await importarInventario(ctx, inventario);
   await importarInventario(ctx, inventario, corte.revision);
   const id = await N.insertar(db, ctx, "predio_producto", { nombre: "Taza", codigo: "0004", precio_compra: 60,
@@ -66,6 +71,99 @@ async function escenario(t) {
     "compra", "compra_item", "solicitud", "outbox", "secuencia"].map(tabla => db.all("SELECT * FROM predio_" + tabla)));
   return { db, ctx, datos, foto, mover };
 }
+
+async function segundoLote(t) {
+  const ejemplo = await escenario(t, true);
+  const { db, ctx, datos } = ejemplo;
+  const ids = [3706, 3717, 3720, 3757, 3761];
+  const dias = [12, 14, 16, 27, 28];
+  for (const [i, h] of datos.cabeceras.entries()) {
+    for (const d of datos.renglones) if (d.CODIGO === h.CODIGO) d.CODIGO = ids[i];
+    h.CODIGO = ids[i];
+    h.FECHA_CARGA = "2026-11-" + dias[i];
+    if (i) h.PROVEEDOR = "Otro";
+    if (i >= 2) Object.assign(h, { FACTURA: null, FACTURA_FECHA: null, REMITO: "00010" + i, REMITO_FECHA: h.FECHA_CARGA });
+  }
+  datos.cabeceras[0].FACTURA_FECHA = "2026-07-10";
+  datos.diciembre = {
+    cabeceras: [{ ...datos.cabeceras[4], CODIGO: 3767, REMITO: "00007008", FECHA_CARGA: "2026-12-01", IMPORTE_TOTAL: 800 }],
+    renglones: [{ ...datos.renglones[1], CODIGO: 3767, CANTIDAD: 8 }],
+  };
+  const archivo = await simularCompras(db, datos.diciembre);
+  await importarCompras(ctx, datos.diciembre, archivo.revision);
+  await N.auditar(db, ctx, ACCION, "stock", null, {
+    archivo: "2a1b593cad090e652c5660f4c451893f1f0a7e46b794b1ad53480d36c5c7d2a8",
+  });
+  datos.entregas.push({ ...datos.entregas[2], pedido: 7217, destino: "Eventos", cantidad: 4 });
+  datos.ventas = [10, 20].map((cantidad, i) => ({ id: "v" + i, producto_id: 1, boca: "Galpón", fecha: "2026-11-19", cantidad }));
+  // Dos precios, una sola ficha. Una presentación anterior sin operaciones pasa a kilos.
+  datos.renglones[4].CANTIDAD = 7;
+  datos.renglones.push({ ...datos.renglones[4], CANTIDAD: 3, PRECIO_UNITARIO: 120 });
+  datos.cabeceras[4].IMPORTE_TOTAL += 60;
+  datos.productos[4].costo_repetido = 120;
+  datos.productos[3].actual.destino = "VENTA_DIRECTA";
+  Object.assign(datos.productos[3], { nombre: "Insumo por kg", unidad: "KG", destino: "USO_INTERNO", precio_venta: 0 });
+  datos.renglones[3].PRODUCTO = datos.productos[3].nombre;
+  return ejemplo;
+}
+
+test("segundo lote: remitos, salida parcial de diciembre, ventas limitadas al recibo y cantidades por presentación", async t => {
+  const { db, ctx, datos, foto } = await segundoLote(t);
+  const antes = await foto();
+  const plan = await simular(db, datos);
+  assert.deepEqual(await foto(), antes);
+  assert.equal(plan.accion, BOLETAS);
+  assert.ok(BOLETAS.length <= 60);
+  assert.equal(plan.resumen.cubiertas_por_otras_compras, 8);
+  assert.equal(plan.resumen.eventos, 13);
+  assert.equal(plan.resumen.ventas, 2);
+  assert.equal(plan.resumen.incorporadas, 19);
+  assert.equal(plan.resumen.kilos_incorporados, 10);
+  assert.equal(plan.facturas[0].fecha_factura, "2026-07-10");
+  assert.equal(plan.facturas[4].items, 2);
+  assert.equal(plan.saldos.filter(s => s.ref === 5).length, 1);
+  assert.equal(plan.saldos.find(s => s.ref === 5).cantidad, 9);
+  assert.equal(plan.saldos.find(s => s.ref === 2).cantidad, 8);
+  assert.ok(!plan.saldos.some(s => s.boca === 12));
+  await importar(ctx, datos, plan.revision);
+  const ficha = await db.get("SELECT nombre,unidad,destino,precio_venta FROM predio_producto WHERE codigo='0004'");
+  assert.deepEqual({ ...ficha }, { nombre: "Insumo por kg", unidad: "KG", destino: "USO_INTERNO", precio_venta: 0 });
+  assert.equal((await db.get("SELECT precio_compra FROM predio_producto WHERE codigo='0005'")).precio_compra, 120);
+  assert.equal((await db.get("SELECT COUNT(*) n FROM predio_config WHERE clave LIKE 'ajbgestion.compra.%'")).n, 6);
+  const final = await foto();
+  assert.equal((await importar(ctx, datos, plan.revision)).repetido, true);
+  assert.deepEqual(await foto(), final);
+});
+
+test("el segundo lote exige el primero, el remito exacto y fichas sin uso para cambiar la presentación", async t => {
+  const { db, ctx, datos } = await segundoLote(t);
+  assert.throws(() => verificarLote(datos), /archivo no coincide/);
+  await assert.rejects(simularCompras(db, datos), /corte de diciembre/);
+  const otraFecha = structuredClone(datos);
+  otraFecha.cabeceras[0].FECHA_CARGA = "2026-11-10";
+  await assert.rejects(simular(db, otraFecha), /ajena al complemento/);
+  const otroRemito = structuredClone(datos);
+  otroRemito.diciembre.renglones[0].CANTIDAD++;
+  await assert.rejects(simular(db, otroRemito), /otros datos/);
+  const repetido = structuredClone(datos);
+  delete repetido.productos[4].costo_repetido;
+  await assert.rejects(simular(db, repetido), /repetido sin conciliar/);
+  await db.tx(tx => N.moverStock(tx, ctx, { bocaId: 1, productoId: datos.productos[3].actual.id, cantidad: 1, tipo: "COMPRA" }));
+  await assert.rejects(simular(db, datos), /presentación/);
+  await db.run("DELETE FROM predio_config WHERE clave='ajbgestion.compra.1/3767'");
+  await assert.rejects(simular(db, datos), /Falta el remito/);
+  await db.run("DELETE FROM predio_auditoria WHERE accion=?", [ACCION]);
+  await assert.rejects(simular(db, datos), /primer complemento/);
+});
+
+test("detecta remitos ya cargados para el segundo proveedor aunque cambie el relleno con ceros", async t => {
+  const { db, ctx, datos, foto } = await segundoLote(t);
+  const proveedor = await N.insertar(db, ctx, "predio_proveedor", { razon_social: "OTRO", activo: 1 });
+  await N.insertar(db, ctx, "predio_compra", { proveedor_id: proveedor, boca_id: 1, estado: "TEMPORAL", remito: "102" });
+  const antes = await foto();
+  await assert.rejects(simular(db, datos), /ya figura/);
+  assert.deepEqual(await foto(), antes);
+});
 
 test("complementa las entregas sin duplicar recepciones, altas manuales ni descontar de nuevo los envíos cubiertos", async t => {
   const { db, ctx, datos, foto } = await escenario(t);

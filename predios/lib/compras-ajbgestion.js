@@ -6,6 +6,12 @@ const U = require("./util");
 const N = require("./negocio");
 // Un documento por clave del almacén replicado, sin cambiar el modelo del grupo LAN.
 const PREFIJO = "ajbgestion.compra.";
+// La selección es por fecha de carga en Access. El remito 3767 es del corte
+// ordinario de diciembre y se verifica por separado, nunca se vuelve a archivar.
+const CARGAS_NOVIEMBRE = new Map([
+  [3706, "2026-11-12"], [3717, "2026-11-14"], [3720, "2026-11-16"],
+  [3757, "2026-11-27"], [3761, "2026-11-28"],
+]);
 
 function origenListado(_query, ctx) {
   const campos = ["codigo", "boca_id", "fecha_carga", "fecha_factura", "fecha_remito", "proveedor",
@@ -59,7 +65,9 @@ function convertir(datos, almacen, noviembre = false) {
     exigir(!compras.has(ref), "Comprobante duplicado en el origen " + ref);
     const carga = fecha(h.FECHA_CARGA);
     if (noviembre) {
-      exigir(carga?.slice(0, 10) === "2026-11-10" && h.ID_EMPRESA === 1 && h.CODIGO >= 3701 && h.CODIGO <= 3705,
+      const dia = datos.diciembre ? CARGAS_NOVIEMBRE.get(h.CODIGO)
+        : h.CODIGO >= 3701 && h.CODIGO <= 3705 ? "2026-11-10" : null;
+      exigir(dia && carga?.slice(0, 10) === dia && h.ID_EMPRESA === 1,
         "Compra ajena al complemento de noviembre " + ref);
     } else {
       exigir(carga && carga >= "2026-12-01", "Compra fuera del corte de diciembre " + ref);

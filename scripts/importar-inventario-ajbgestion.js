@@ -37,7 +37,7 @@ async function prepararOperacion(t, datos, revision, central, opciones) {
     descripcion = plan.accion;
   } else if (noviembre) {
     plan = await complemento.simular(t, complemento.verificarLote(datos));
-    descripcion = complemento.ACCION;
+    descripcion = plan.accion;
   } else if (compras) {
     plan = await simularCompras(t, datos);
     descripcion = "Compras de AJBGestion desde el 01/12/2026";

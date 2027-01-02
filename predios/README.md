@@ -225,14 +225,27 @@ inventario. La notebook archiva cada documento en una clave interna replicada
 la importación omite comprobantes idénticos y rechaza datos contradictorios.
 Comprobar el acuse de la orden y comparar cantidades y huellas con la réplica.
 
-### Compra de Torres y Liva de noviembre de 2026
+### Comprobantes de noviembre de 2026
 
-El complemento de Miramar incorpora los cinco comprobantes del 4 y 5 de noviembre
+El primer complemento de Miramar incorpora los cinco comprobantes del 4 y 5 de noviembre
 que se cargaron en AJBGestion el 10 de noviembre. Se consultan por proveedor en
 **Compras → Sistema anterior**. Si se filtra por fecha de carga, incluir el día 10.
 El corte general de diciembre sigue vigente.
 
-El archivo privado reúne el inventario original, las cabeceras y los renglones,
+El segundo lote incorpora las facturas 3706 y 3717 y los remitos 3720, 3757 y 3761
+de Torres y Liva y Papelera Miramar. Se buscan por número anterior o proveedor.
+La factura 3706 conserva su emisión de julio y su carga del 12 de noviembre.
+El remito 3767 se cargó el 1 de diciembre y debe coincidir con el ya archivado.
+Para ver los seis juntos por fecha de carga, incluir desde el 12/11 hasta el 01/12.
+
+Este lote requiere el recibo del primero, que ya distribuyó las esponjas. Del envío
+7217 a Eventos sólo queda por descontar la parte sin cubrir en diciembre. Las ventas
+de Confitería consumen como máximo la cantidad recibida hasta cada fecha. Los dos
+renglones de la misma bolsa mantienen sus precios en la 3717 y se suman en stock.
+Las presentaciones por unidad, bulto o kilo se actualizan sólo en fichas importadas
+sin uso local. La auditoría separa unidades y kilos, con un recibo por lote.
+
+Cada archivo privado reúne el inventario original, las cabeceras y los renglones,
 las fichas cotejadas, las entregas confirmadas y las altas manuales identificadas.
 La central y la notebook comprueban su huella. Usar el respaldo y los controles
 del inventario inicial. Simular con el siguiente comando en el backend publicado.
@@ -243,7 +256,7 @@ node scripts/importar-inventario-ajbgestion.js --completar-noviembre --archivo c
 
 Si figura aplicado, conservar el recibo de auditoría. Para la primera ejecución,
 cotejar cada cantidad por boca y agregar `--aplicar REVISION` a la simulación.
-La orden firmada archiva las facturas y suma sólo lo pendiente en una transacción.
+La orden firmada archiva los comprobantes y suma sólo lo pendiente en una transacción.
 Conserva las recepciones ya acreditadas, las altas manuales y las salidas cubiertas
 por otras compras. Las entregas a Eventos se descuentan de Almacén sin sumar stock
 en Eventos. No se vuelven a despachar los pedidos. Verificar el acuse, los saldos
